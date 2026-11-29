@@ -3,6 +3,7 @@ package fault
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -57,6 +58,34 @@ func (d Details) MarshalJSON() ([]byte, error) {
 	}
 	b.WriteByte('}')
 	return b.Bytes(), nil
+}
+
+// UnmarshalJSON decodes an object of strings, keeping its key order, so a
+// consumer decoding an envelope reads the details as they were written.
+func (d *Details) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil {
+		return err
+	} else if tok != json.Delim('{') {
+		return fmt.Errorf("fault: details must be a JSON object, got %v", tok)
+	}
+	var out Details
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		var value string
+		if err := dec.Decode(&value); err != nil {
+			return fmt.Errorf("fault: detail %q: %w", tok, err)
+		}
+		out = append(out, [2]string{tok.(string), value})
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	*d = out
+	return nil
 }
 
 func (d Details) valid() Details {

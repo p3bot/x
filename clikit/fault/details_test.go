@@ -190,3 +190,28 @@ func TestAmbiguous(t *testing.T) {
 		})
 	}
 }
+
+func TestDetailsRoundTrip(t *testing.T) {
+	want := fault.ErrorPayload{Code: "LOCKED", Message: "locked", Fix: "wait",
+		Details: fault.Details{{"zeta", "1"}, {"alpha", "a\"b"}, {"mid", "x"}}}
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got fault.ErrorPayload
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Details, want.Details) {
+		t.Errorf("Details = %v, want %v", got.Details, want.Details)
+	}
+}
+
+func TestDetailsUnmarshalRejects(t *testing.T) {
+	for _, in := range []string{`[]`, `{"pid":4121}`, `{"pid":"4121"`, `"x"`} {
+		var d fault.Details
+		if err := json.Unmarshal([]byte(in), &d); err == nil {
+			t.Errorf("Unmarshal(%s) = %v, want an error", in, d)
+		}
+	}
+}
