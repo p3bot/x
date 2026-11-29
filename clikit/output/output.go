@@ -109,8 +109,8 @@ func (o *Output) renderPage(p Page) error {
 
 // Err writes err's payload and returns an error that wraps err, fixes the
 // exit code at the payload's, and is marked printed. In text mode the payload
-// goes to stderr as "Error: <message>" with Code, Accepted, Retry after, and
-// Fix lines; with JSON on it is one envelope on stdout, falling back to the
+// goes to stderr as "Error: <message>" with Code, Accepted, Retry after, one
+// line per detail, and Fix last; with JSON on it is one envelope on stdout, falling back to the
 // text form when stdout fails. An error already printed is returned
 // unchanged, and nil returns nil.
 func (o *Output) Err(err error) error {
@@ -119,38 +119,25 @@ func (o *Output) Err(err error) error {
 	}
 	p := fault.Payload(err)
 	if !o.modes.JSON() || o.writeEnvelope(envelope{Status: statusError, Error: p}) != nil {
-		labels, values := []string{"Code"}, []string{p.Code}
+		lines := [][2]string{{"Code", p.Code}}
 		if len(p.ValidValues) > 0 {
-			labels, values = append(labels, "Accepted"), append(values, strings.Join(p.ValidValues, ", "))
-		}
-		if p.RetryAfter != "" {
-			labels, values = append(labels, "Retry after"), append(values, p.RetryAfter)
-		}
-		if p.Fix != "" {
-			labels, values = append(labels, "Fix"), append(values, p.Fix)
+			lines = append(lines, [2]string{"Accepted", strings.Join(p.ValidValues, ", ")})
 		}
 		writeDiagnostic(o.stderr, o.errStyle.Sprint("Error: "+cleanText(p.Message))+"\n")
-		o.writeDetail(labels, values)
+		o.writeDetail(append(lines, tail(p.RetryAfter, p.Details, p.Fix)...))
 	}
 	return fault.MarkPrinted(fault.WithFinalExit(p.Exit(), err))
 }
 
-// Warning writes w to stderr unless quiet, with its Retry after and Fix when
-// set. A warning that belongs to a result rides in Data instead, which puts it
+// Warning writes w to stderr unless quiet, with its Retry after, details, and
+// Fix when set. A warning that belongs to a result rides in Data instead, which puts it
 // in the envelope when JSON is on.
 func (o *Output) Warning(w fault.WarningPayload) {
 	if o.modes.Quiet() {
 		return
 	}
-	var labels, values []string
-	if w.RetryAfter != "" {
-		labels, values = append(labels, "Retry after"), append(values, w.RetryAfter)
-	}
-	if w.Fix != "" {
-		labels, values = append(labels, "Fix"), append(values, w.Fix)
-	}
 	writeDiagnostic(o.stderr, o.warnStyle.Sprint("Warning: "+cleanText(w.Message))+"\n")
-	o.writeDetail(labels, values)
+	o.writeDetail(tail(w.RetryAfter, w.Details, w.Fix))
 }
 
 // Notice writes msg to stderr as one line for a human, unless quiet or JSON is
@@ -171,14 +158,30 @@ func (o *Output) Hint(msg string) {
 	writeDiagnostic(o.stderr, o.dimStyle.Sprint("Hint: "+cleanText(msg))+"\n")
 }
 
-// writeDetail writes indented, aligned "label: value" lines to stderr.
-func (o *Output) writeDetail(labels, values []string) {
-	width := 0
-	for _, l := range labels {
-		width = max(width, len(l))
+// tail returns the lines errors and warnings share, in order: Retry after,
+// the details, then Fix, which stays last as the action to take.
+func tail(retryAfter string, details fault.Details, fix string) [][2]string {
+	var lines [][2]string
+	if retryAfter != "" {
+		lines = append(lines, [2]string{"Retry after", retryAfter})
 	}
-	for i, l := range labels {
-		writeDiagnostic(o.stderr, o.dimStyle.Sprint(fmt.Sprintf("  %-*s %s", width+1, l+":", cleanText(values[i])))+"\n")
+	lines = append(lines, details.Lines()...)
+	if fix != "" {
+		lines = append(lines, [2]string{"Fix", fix})
+	}
+	return lines
+}
+
+// writeDetail writes indented, aligned "label: value" lines to stderr.
+func (o *Output) writeDetail(lines [][2]string) {
+	rows := make([][]string, len(lines))
+	for i, l := range lines {
+		rows[i] = []string{l[0] + ":", cleanText(l[1])}
+	}
+	var b strings.Builder
+	_ = writeAligned(&b, rows, 1) // a strings.Builder never fails a write
+	for line := range strings.Lines(b.String()) {
+		writeDiagnostic(o.stderr, o.dimStyle.Sprint("  "+strings.TrimSuffix(line, "\n"))+"\n")
 	}
 }
 

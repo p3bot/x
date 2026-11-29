@@ -15,6 +15,7 @@ type Error struct {
 	fix         string
 	validValues []string
 	retryAfter  string
+	details     [][2]string
 	exitCode    int
 	cause       error
 }
@@ -44,6 +45,9 @@ func (e *Error) ValidValues() []string { return slices.Clone(e.validValues) }
 // RetryAfter returns the retry hint in the duration grammar, or "".
 func (e *Error) RetryAfter() string { return e.retryAfter }
 
+// Details returns a copy of the facts set by WithDetails.
+func (e *Error) Details() [][2]string { return slices.Clone(e.details) }
+
 // ExitCode returns the domain exit code set by WithDomainExitCode, or 0.
 func (e *Error) ExitCode() int { return e.exitCode }
 
@@ -58,6 +62,14 @@ func (e *Error) WithValidValues(values ...string) *Error {
 func (e *Error) WithRetryAfter(d string) *Error {
 	c := *e
 	c.retryAfter = d
+	return &c
+}
+
+// WithDetails returns a copy of e that carries the key-value pairs as its
+// details, in order; see Details for the rules a pair follows.
+func (e *Error) WithDetails(pairs ...[2]string) *Error {
+	c := *e
+	c.details = slices.Clone(pairs)
 	return &c
 }
 

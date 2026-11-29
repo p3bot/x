@@ -15,7 +15,7 @@ clikit packages:
 
 | Package | What it provides |
 | --- | --- |
-| `clikit/fault` | Exit code constants, the error and warning payloads, the canonical error-code table, the coded-error interfaces, and `fault.ExitCode(err)` for `main` |
+| `clikit/fault` | Exit code constants, the error and warning payloads with their details, the canonical error-code table, the coded-error interfaces, `fault.Ambiguous` for an input that matches more than one item, and `fault.ExitCode(err)` for `main` |
 | `clikit/mode` | Detection of interactive, decorated, animated, and debug modes from flags and the environment, and the colour switch for `fatih/color` |
 | `clikit/output` | An `Output` value per invocation that writes results, errors, warnings, notices, hints, and progress in text or JSON |
 | `clikit/interrupt` | `interrupt.Run` for `main`: a context cancelled by SIGINT or SIGTERM, a second signal that kills, and the 128+signum exit code |
@@ -41,16 +41,40 @@ Require the module; `@latest` resolves to the newest tagged version:
 go get github.com/p3bot/x@latest
 ```
 
-A coded error needs no import of clikit. Any error type that implements `Code() string` becomes an error payload, and may add any of `Fix() string`, `ValidValues() []string`, `RetryAfter() string`, and `ExitCode() int`:
+A coded error needs no import of clikit. Any error type that implements `Code() string` becomes an error payload, and may add any of `Fix() string`, `ValidValues() []string`, `RetryAfter() string`, `ExitCode() int`, and `Details() [][2]string`:
 
 ```go
-type lockedError struct{ branch string }
+type lockedError struct {
+	branch  string
+	holder  string
+	expires time.Time
+}
 
 func (e lockedError) Error() string { return e.branch + " is locked" }
 func (e lockedError) Code() string  { return "BRANCH_LOCKED" }
 func (e lockedError) Fix() string   { return "mycli unlock " + e.branch }
 func (e lockedError) ExitCode() int { return 5 }
 ```
+
+Details are the facts an agent needs to act on the error, as ordered snake_case key-value pairs. Text output renders each as a labelled line before `Fix`, and JSON as an object under `details`:
+
+```go
+func (e lockedError) Details() [][2]string {
+	return [][2]string{{"holder", e.holder}, {"expires", e.expires.Format(time.RFC3339)}}
+}
+```
+
+A domain code is declared once, by the package that raises it, with `fault.MustDomain`. The declaration binds the exit code and fails at start for a canonical name, a name another linked package already owns, or an exit code outside the taxonomy. A CLI returns a shared module's coded errors unchanged and never declares their codes again:
+
+```go
+var codeBranchLocked = fault.MustDomain("BRANCH_LOCKED", fault.ExitConflict)
+
+func errLocked(branch string) error {
+	return codeBranchLocked.New(branch+" is locked", "mycli unlock "+branch)
+}
+```
+
+An input that matches more than one item is `fault.Ambiguous`, which lists up to `fault.MaxCandidates` candidates as valid values and reports a larger set as a count, so every CLI reports ambiguity the same way.
 
 A CLI's `main` hands the signal-aware run to `fault.ExitCode`, which decides the exit code for errors and signals alike:
 

@@ -28,7 +28,7 @@ GOWORK=off go mod tidy
 
 ## Coded-error contract
 
-`clikit/fault` defines one-method optional interfaces: `Code() string`, `Fix() string`, `ValidValues() []string`, `RetryAfter() string`, `ExitCode() int`.
+`clikit/fault` defines one-method optional interfaces: `Code() string`, `Fix() string`, `ValidValues() []string`, `RetryAfter() string`, `ExitCode() int`, `Details() [][2]string`.
 
 - Frozen from `v0.1.0`, v0 included. Never rename, retype, or merge a method. A new payload property is a new one-method interface
 - Signatures use predeclared types only, so packages outside fault implement them without importing it
@@ -60,6 +60,8 @@ Any other directory is held to the standard library until it gets its own rule. 
 - Pure Go, no cgo. Must compile for linux, darwin, and windows
 - No package-level mutable state in `output`. A CLI builds one `Output` per invocation
 - `interrupt` holds no package state; `fault.ExitCode` stays the single exit decision `main` makes
+- `fault`'s only mutable state is the domain code registry, written by `MustDomain` while packages initialise, so two linked packages cannot own one code
+- A domain code belongs to the package that raises it. A future x package that raises domain codes gets a depguard rule allowing `clikit/fault`
 - Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process
 - `atomicfile` never creates directories; the caller (or `xdg.Ensure`) does
 - `skill` has no code-mapping function: its errors carry codes through fault's interfaces, and its tests assert the payloads through `fault.Payload`

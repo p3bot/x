@@ -19,6 +19,7 @@ func TestCanonicalTable(t *testing.T) {
 		"OUTPUT_REQUIRED":     {2, false},
 		"INVALID_FIELDS":      {2, false},
 		"INVALID_COLOR":       {2, false},
+		"AMBIGUOUS":           {2, false},
 		"BAD_REQUEST":         {2, false},
 		"AGENT_UNKNOWN":       {2, false},
 		"NO_SKILLS_CONCEPT":   {2, false},

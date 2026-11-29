@@ -322,7 +322,10 @@ type failWriter struct{}
 func (failWriter) Write([]byte) (int, error) { return 0, errWrite }
 
 func TestWarningsNoticesHints(t *testing.T) {
-	w := fault.WarningPayload{Code: "FLAG_DEPRECATED", Message: "--max is deprecated", Fix: "use --limit"}
+	w := fault.WarningPayload{
+		Code: "FLAG_DEPRECATED", Message: "--max is deprecated", Fix: "use --limit",
+		Details: fault.Details{{"replacement", "--limit"}},
+	}
 	tests := []struct {
 		name       string
 		modes      mode.Modes
@@ -330,7 +333,7 @@ func TestWarningsNoticesHints(t *testing.T) {
 	}{
 		{
 			name: "text shows all",
-			wantStderr: "Warning: --max is deprecated\n  Fix: use --limit\n" +
+			wantStderr: "Warning: --max is deprecated\n  Replacement: --limit\n  Fix:         use --limit\n" +
 				"Warning: slow\n  Retry after: 5s\n" +
 				"heads up\nHint: try --help\n",
 		},
@@ -338,7 +341,7 @@ func TestWarningsNoticesHints(t *testing.T) {
 		{
 			name:       "JSON keeps stderr warnings and drops notices and hints",
 			modes:      modesFor(t, mode.Flags{JSON: true}, mode.Env{}),
-			wantStderr: "Warning: --max is deprecated\n  Fix: use --limit\nWarning: slow\n  Retry after: 5s\n",
+			wantStderr: "Warning: --max is deprecated\n  Replacement: --limit\n  Fix:         use --limit\nWarning: slow\n  Retry after: 5s\n",
 		},
 	}
 	for _, tt := range tests {
@@ -411,6 +414,32 @@ func TestErrText(t *testing.T) {
 				"  Retry after: 30s\n" +
 				"  Fix:         wait 30s and retry\n",
 			wantExit: fault.ExitTransient,
+		},
+		{
+			name: "details follow retry after and precede fix",
+			err: func(*testing.T) error {
+				return fault.New("LOCKED", "store is locked", "wait until 10:02").
+					WithDomainExitCode(fault.ExitConflict).WithRetryAfter("2h").
+					WithDetails([2]string{"holder", "grant@laptop"}, [2]string{"checkout_path", "/tmp/a\tb"}, [2]string{"Bad", "dropped"})
+			},
+			wantStderr: "Error: store is locked\n" +
+				"  Code:          LOCKED\n" +
+				"  Retry after:   2h\n" +
+				"  Holder:        grant@laptop\n" +
+				"  Checkout path: /tmp/a b\n" +
+				"  Fix:           wait until 10:02\n",
+			wantExit: fault.ExitConflict,
+		},
+		{
+			name: "ambiguous input lists its candidates",
+			err: func(*testing.T) error {
+				return fault.Ambiguous("document", "store", []string{"designs/store", "designs/store-lock"}, "demo get <one of the accepted values>", "")
+			},
+			wantStderr: "Error: ambiguous document \"store\": 2 matches\n" +
+				"  Code:     AMBIGUOUS\n" +
+				"  Accepted: designs/store, designs/store-lock\n" +
+				"  Fix:      demo get <one of the accepted values>\n",
+			wantExit: fault.ExitUsage,
 		},
 		{
 			name:       "unclassified error without a fix",
@@ -587,6 +616,20 @@ func TestJSONErr(t *testing.T) {
 	}
 	if strings.Contains(h.stdout.String(), "\x1b[") {
 		t.Error("JSON stdout carries escapes")
+	}
+}
+
+func TestJSONErrDetails(t *testing.T) {
+	h := newHarness(modesFor(t, mode.Flags{JSON: true}, mode.Env{}))
+	_ = h.out.Err(fault.New("LOCKED", "locked", "wait").WithDetails([2]string{"holder", "ann"}, [2]string{"pid", "4121"}))
+	env := decodeEnvelope(t, h.stdout.Bytes())
+	errObj, _ := env["error"].(map[string]any)
+	want := map[string]any{"holder": "ann", "pid": "4121"}
+	if !reflect.DeepEqual(errObj["details"], want) {
+		t.Errorf("error.details = %v, want %v", errObj["details"], want)
+	}
+	if h.stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", h.stderr.String())
 	}
 }
 

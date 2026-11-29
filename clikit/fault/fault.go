@@ -1,9 +1,10 @@
 // Package fault holds the p3bot CLI error contract: process exit codes, the
-// error and warning payloads, the canonical code table, and the coded-error
-// interfaces any package can implement to describe its errors.
+// error and warning payloads, the canonical code table, domain code
+// declarations, and the coded-error interfaces any package can implement to
+// describe its errors.
 //
-// The coded-error interfaces (Coder, Fixer, ValidValuer, RetryAfterer, and
-// ExitCoder) are frozen from v0.1.0, v0 included. A method is never
+// The coded-error interfaces (Coder, Fixer, ValidValuer, RetryAfterer,
+// ExitCoder, and Detailer) are frozen from v0.1.0, v0 included. A method is never
 // renamed, retyped, or merged into another interface, and a new payload
 // property arrives as a new one-method interface. Implementers outside this
 // package satisfy them structurally, so any change would silently stop their
@@ -40,6 +41,7 @@ const (
 	CodeOutputRequired     = "OUTPUT_REQUIRED"     // Binary output under --json without --output
 	CodeInvalidFields      = "INVALID_FIELDS"      // Unknown --fields name; valid values list the field set
 	CodeInvalidColor       = "INVALID_COLOR"       // --color outside auto, always, never
+	CodeAmbiguous          = "AMBIGUOUS"           // A name, prefix, or fragment matches more than one item; see Ambiguous
 	CodeBadRequest         = "BAD_REQUEST"         // Upstream rejected the request as malformed
 	CodeAgentUnknown       = "AGENT_UNKNOWN"       // A skill command named an agent the catalog does not know
 	CodeNoSkillsConcept    = "NO_SKILLS_CONCEPT"   // Named agent has no skills directory
@@ -78,6 +80,7 @@ var canonicalExit = map[string]int{
 	CodeOutputRequired:     ExitUsage,
 	CodeInvalidFields:      ExitUsage,
 	CodeInvalidColor:       ExitUsage,
+	CodeAmbiguous:          ExitUsage,
 	CodeBadRequest:         ExitUsage,
 	CodeAgentUnknown:       ExitUsage,
 	CodeNoSkillsConcept:    ExitUsage,
@@ -131,6 +134,12 @@ type RetryAfterer interface {
 	RetryAfter() string
 }
 
+// Detailer is implemented by a coded error with facts an agent needs to act
+// on it, as ordered key-value pairs; see Details for the rules a pair follows.
+type Detailer interface {
+	Details() [][2]string
+}
+
 // ExitCoder is implemented by a coded error whose domain code has its own
 // exit code. It is ignored for a canonical code, whose exit code always comes
 // from the table.
@@ -151,6 +160,7 @@ type ErrorPayload struct {
 	Fix         string   `json:"fix"`
 	ValidValues []string `json:"valid_values,omitempty"`
 	RetryAfter  string   `json:"retry_after,omitempty"`
+	Details     Details  `json:"details,omitzero"`
 	// ExitCode is a domain code's own exit code. It is ignored for a
 	// canonical code, and zero means ExitFailure.
 	ExitCode int `json:"-"`
@@ -158,10 +168,11 @@ type ErrorPayload struct {
 
 // WarningPayload is a non-fatal condition reported alongside a success.
 type WarningPayload struct {
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-	Fix        string `json:"fix,omitempty"`
-	RetryAfter string `json:"retry_after,omitempty"`
+	Code       string  `json:"code"`
+	Message    string  `json:"message"`
+	Fix        string  `json:"fix,omitempty"`
+	RetryAfter string  `json:"retry_after,omitempty"`
+	Details    Details `json:"details,omitzero"`
 }
 
 // Exit returns the process exit code for p: the table's code for a canonical
@@ -193,9 +204,9 @@ func (p ErrorPayload) MarshalJSON() ([]byte, error) {
 // Payload derives the payload describing err, or returns nil for a nil err.
 //
 // The message is the whole err's text, so context added with %w survives. The
-// code, fix, valid values, retry hint, and domain exit code all come from the
-// first error in the chain that implements Coder, so a payload never mixes
-// fields from different errors. With no Coder in the chain the code is
+// code, fix, valid values, retry hint, details, and domain exit code all come
+// from the first error in the chain that implements Coder, so a payload never
+// mixes fields from different errors. With no Coder in the chain the code is
 // CodeUnknown.
 func Payload(err error) *ErrorPayload {
 	if err == nil {
@@ -223,6 +234,9 @@ func Payload(err error) *ErrorPayload {
 	}
 	if r, ok := coded.(RetryAfterer); ok {
 		p.RetryAfter = r.RetryAfter()
+	}
+	if d, ok := coded.(Detailer); ok {
+		p.Details = slices.Clone(Details(d.Details()))
 	}
 	if e, ok := coded.(ExitCoder); ok {
 		p.ExitCode = e.ExitCode()
