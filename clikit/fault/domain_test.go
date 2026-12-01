@@ -3,7 +3,6 @@ package fault_test
 import (
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/p3bot/x/clikit/fault"
@@ -29,7 +28,6 @@ func TestMustDomainRejects(t *testing.T) {
 		want       string
 	}{
 		{"canonical name", fault.CodeConflict, fault.ExitConflict, "shadows a canonical code"},
-		{"declared twice", "TEST_LOCKED", fault.ExitConflict, "declared twice"},
 		{"lowercase", "test_lower", fault.ExitUsage, "UPPER_SNAKE_CASE"},
 		{"double underscore", "TEST__X", fault.ExitUsage, "UPPER_SNAKE_CASE"},
 		{"trailing underscore", "TEST_X_", fault.ExitUsage, "UPPER_SNAKE_CASE"},
@@ -49,20 +47,5 @@ func TestMustDomainRejects(t *testing.T) {
 			}()
 			fault.MustDomain(tt.code, tt.exit)
 		})
-	}
-}
-
-// runs keeps names unique when -count reruns tests in one process, since a
-// declared name stays taken.
-var runs atomic.Int64
-
-func TestMustDomainRejectedNameStaysFree(t *testing.T) {
-	name := fmt.Sprintf("TEST_RETRIED_%d", runs.Add(1))
-	func() {
-		defer func() { _ = recover() }()
-		fault.MustDomain(name, 42)
-	}()
-	if c := fault.MustDomain(name, fault.ExitUsage); c.Exit() != fault.ExitUsage {
-		t.Errorf("Exit() = %d, want %d", c.Exit(), fault.ExitUsage)
 	}
 }

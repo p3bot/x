@@ -3,7 +3,6 @@ package fault
 import (
 	"fmt"
 	"slices"
-	"sync"
 )
 
 // DomainCode is a domain error code bound to the exit code a failure with it
@@ -18,41 +17,31 @@ type DomainCode struct {
 // without success.
 var domainExits = []int{ExitFailure, ExitUsage, ExitNotFound, ExitPermission, ExitConflict, ExitTransient, ExitConfig}
 
-// declared holds every domain code declared in the process, so two packages
-// linked into one binary cannot both own a name. It is written only while
-// packages initialise.
-var (
-	declaredMu sync.Mutex
-	declared   = map[string]bool{}
-)
+func isDomainExit(exit int) bool { return slices.Contains(domainExits, exit) }
 
-// MustDomain declares the domain code name with its exit code, and panics
-// when name is not UPPER_SNAKE_CASE, is canonical, was declared before in
-// this process, or exit is outside the taxonomy. Call it only in a
-// package-level declaration, so a bad code fails every run and test at start
-// instead of reaching an agent with the wrong exit code.
+// MustDomain returns the domain code name bound to exit, and panics when name
+// is not UPPER_SNAKE_CASE, is canonical, or exit is outside the taxonomy. Call
+// it only in a package-level declaration, so a bad code fails every run and
+// test at start instead of reaching an agent with the wrong exit code.
+//
+// A name declared twice is not detected. Single ownership of a code is a rule
+// each author keeps, and a repeat with a different exit code is not reported.
 func MustDomain(name string, exit int) DomainCode {
-	if err := declareDomain(name, exit); err != nil {
+	if err := validateDomain(name, exit); err != nil {
 		panic(err)
 	}
 	return DomainCode{name: name, exit: exit}
 }
 
-func declareDomain(name string, exit int) error {
+func validateDomain(name string, exit int) error {
 	switch {
 	case !upperSnake(name):
 		return fmt.Errorf("fault: domain code %q is not UPPER_SNAKE_CASE", name)
 	case IsCanonical(name):
 		return fmt.Errorf("fault: domain code %q shadows a canonical code", name)
-	case !slices.Contains(domainExits, exit):
+	case !isDomainExit(exit):
 		return fmt.Errorf("fault: domain code %q has exit code %d, want one of %v", name, exit, domainExits)
 	}
-	declaredMu.Lock()
-	defer declaredMu.Unlock()
-	if declared[name] {
-		return fmt.Errorf("fault: domain code %q is declared twice", name)
-	}
-	declared[name] = true
 	return nil
 }
 
@@ -74,7 +63,7 @@ func upperSnake(s string) bool {
 
 // New returns an error with c's code and exit code, message, and fix.
 func (c DomainCode) New(message, fix string) *Error {
-	return New(c.name, message, fix).WithDomainExitCode(c.exit)
+	return &Error{code: c.name, message: message, fix: fix, exitCode: c.exit}
 }
 
 // String returns the code as it appears in an error payload.

@@ -21,7 +21,8 @@ type Error struct {
 }
 
 // New returns an error with code, message, and fix. A canonical code takes its
-// exit code from the table; a domain code sets one with WithDomainExitCode.
+// exit code from the table; any other code exits ExitFailure. Build an error
+// with a domain code's own exit code with DomainCode.New.
 func New(code, message, fix string) *Error {
 	return &Error{code: code, message: message, fix: fix}
 }
@@ -48,7 +49,7 @@ func (e *Error) RetryAfter() string { return e.retryAfter }
 // Details returns a copy of the facts set by WithDetails.
 func (e *Error) Details() [][2]string { return slices.Clone(e.details) }
 
-// ExitCode returns the domain exit code set by WithDomainExitCode, or 0.
+// ExitCode returns the exit code of the DomainCode that built e, or 0.
 func (e *Error) ExitCode() int { return e.exitCode }
 
 // WithValidValues returns a copy of e that lists the accepted values.
@@ -70,14 +71,6 @@ func (e *Error) WithRetryAfter(d string) *Error {
 func (e *Error) WithDetails(pairs ...[2]string) *Error {
 	c := *e
 	c.details = slices.Clone(pairs)
-	return &c
-}
-
-// WithDomainExitCode returns a copy of e with a domain exit code. The code is
-// ignored when e's code is canonical.
-func (e *Error) WithDomainExitCode(code int) *Error {
-	c := *e
-	c.exitCode = code
 	return &c
 }
 

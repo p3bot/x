@@ -65,7 +65,7 @@ func (e lockedError) Details() [][2]string {
 }
 ```
 
-A domain code is declared once, by the package that raises it, with `fault.MustDomain`. The declaration binds the exit code and fails at start for a canonical name, a name another linked package already owns, or an exit code outside the taxonomy. A CLI returns a shared module's coded errors unchanged and never declares their codes again:
+A domain code is declared once, by the package that raises it, with `fault.MustDomain`. The declaration binds the exit code and fails at start for a name that is not UPPER_SNAKE_CASE, a canonical name, or an exit code outside the taxonomy. `DomainCode.New` is the only way a `fault.Error` carries a domain exit code, and `ErrorPayload.Exit` turns a domain exit code outside the taxonomy into 1, including one from a hand-written `ExitCode()` method. `fault` does not detect a name declared twice: single ownership is a rule each author keeps, and a repeat with a different exit code is not reported. A CLI returns a shared module's coded errors unchanged and never declares their codes again:
 
 ```go
 var codeBranchLocked = fault.MustDomain("BRANCH_LOCKED", fault.ExitConflict)

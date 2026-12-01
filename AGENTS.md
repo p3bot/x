@@ -61,8 +61,9 @@ Any other directory is held to the standard library until it gets its own rule. 
 - Pure Go, no cgo. Must compile for linux, darwin, and windows
 - No package-level mutable state in `output`. A CLI builds one `Output` per invocation
 - `interrupt` holds no package state; `fault.ExitCode` stays the single exit decision `main` makes
-- `fault`'s only mutable state is the domain code registry, written by `MustDomain` while packages initialise, so two linked packages cannot own one code
+- `fault` holds no mutable package state. `ErrorPayload.Exit` holds every payload-derived exit code to the taxonomy, whoever implements `ExitCoder`; `MustDomain` rejects a bad code earlier, at declaration; `WithFinalExit` pins a decided code, such as 128+signum, unchecked
 - A domain code belongs to the package that raises it. A future x package that raises domain codes gets a depguard rule allowing `clikit/fault`
+- Adding a canonical code breaks any CLI that declared the same name with `MustDomain`: it panics at start. Check the CLIs before adding one, and release it as a breaking change
 - Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process
 - `atomicfile` and `filelock` never create directories; the caller (or `xdg.Ensure`) does. `filelock` never deletes its lock file
 - `skill` has no code-mapping function: its errors carry codes through fault's interfaces, and its tests assert the payloads through `fault.Payload`

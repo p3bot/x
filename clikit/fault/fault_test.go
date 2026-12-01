@@ -119,10 +119,10 @@ func TestPayload(t *testing.T) {
 		{
 			name: "fault error with every property",
 			err: fault.New("RATE_LIMITED", "slow down", "wait and retry").
-				WithRetryAfter("1m").WithValidValues("x").WithDomainExitCode(fault.ExitUsage),
+				WithRetryAfter("1m").WithValidValues("x"),
 			want: fault.ErrorPayload{
 				Code: "RATE_LIMITED", Message: "slow down", Fix: "wait and retry",
-				ValidValues: []string{"x"}, RetryAfter: "1m", ExitCode: fault.ExitUsage,
+				ValidValues: []string{"x"}, RetryAfter: "1m",
 			},
 			exit: fault.ExitTransient,
 		},
@@ -191,6 +191,35 @@ func TestExitCode(t *testing.T) {
 	}
 }
 
+func TestErrorPayloadExit(t *testing.T) {
+	tests := []struct {
+		name string
+		p    fault.ErrorPayload
+		want int
+	}{
+		{"canonical code ignores its exit code", fault.ErrorPayload{Code: "NOT_FOUND", ExitCode: fault.ExitConflict}, fault.ExitNotFound},
+		{"domain code without an exit code fails", fault.ErrorPayload{Code: "QUEUE_BUSY"}, fault.ExitFailure},
+		{"domain code keeps a taxonomy exit code", fault.ErrorPayload{Code: "QUEUE_BUSY", ExitCode: fault.ExitConfig}, fault.ExitConfig},
+		{"domain code outside the taxonomy fails", fault.ErrorPayload{Code: "QUEUE_BUSY", ExitCode: 42}, fault.ExitFailure},
+		{"negative domain exit code fails", fault.ErrorPayload{Code: "QUEUE_BUSY", ExitCode: -1}, fault.ExitFailure},
+		{"signal-range domain exit code fails", fault.ErrorPayload{Code: "QUEUE_BUSY", ExitCode: 130}, fault.ExitFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.p.Exit(); got != tt.want {
+				t.Errorf("Exit() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestExitCodeIgnoresExitCoderOutsideTaxonomy(t *testing.T) {
+	err := fmt.Errorf("run: %w", &domainErr{code: "INNER_DOMAIN", exit: 42})
+	if got := fault.ExitCode(err); got != fault.ExitFailure {
+		t.Errorf("ExitCode() = %d, want %d", got, fault.ExitFailure)
+	}
+}
+
 func TestWithFinalExitKeepsChain(t *testing.T) {
 	err := fault.WithFinalExit(fault.ExitUsage, fmt.Errorf("open: %w", fs.ErrNotExist))
 	if !errors.Is(err, fs.ErrNotExist) {
@@ -236,8 +265,8 @@ func TestMarkPrinted(t *testing.T) {
 func TestErrorWithReturnsCopies(t *testing.T) {
 	base := fault.New("CONFLICT", "busy", "wait")
 	cause := errors.New("cause")
-	_ = base.WithCause(cause).WithValidValues("a").WithRetryAfter("5s").WithDomainExitCode(9)
-	if base.Unwrap() != nil || base.ValidValues() != nil || base.RetryAfter() != "" || base.ExitCode() != 0 {
+	_ = base.WithCause(cause).WithValidValues("a").WithRetryAfter("5s").WithDetails([2]string{"k", "v"})
+	if base.Unwrap() != nil || base.ValidValues() != nil || base.RetryAfter() != "" || base.Details() != nil {
 		t.Errorf("With methods mutated the receiver: %+v", base)
 	}
 	derived := base.WithCause(cause)

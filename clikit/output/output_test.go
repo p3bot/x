@@ -369,6 +369,8 @@ func TestWarningsNoticesHints(t *testing.T) {
 	}
 }
 
+var codeLocked = fault.MustDomain("LOCKED", fault.ExitConflict)
+
 type domainErr struct{}
 
 func (domainErr) Error() string { return "branch is locked" }
@@ -418,8 +420,7 @@ func TestErrText(t *testing.T) {
 		{
 			name: "details follow retry after and precede fix",
 			err: func(*testing.T) error {
-				return fault.New("LOCKED", "store is locked", "wait until 10:02").
-					WithDomainExitCode(fault.ExitConflict).WithRetryAfter("2h").
+				return codeLocked.New("store is locked", "wait until 10:02").WithRetryAfter("2h").
 					WithDetails([2]string{"holder", "grant@laptop"}, [2]string{"checkout_path", "/tmp/a\tb"}, [2]string{"Bad", "dropped"})
 			},
 			wantStderr: "Error: store is locked\n" +

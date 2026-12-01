@@ -142,7 +142,7 @@ type Detailer interface {
 
 // ExitCoder is implemented by a coded error whose domain code has its own
 // exit code. It is ignored for a canonical code, whose exit code always comes
-// from the table.
+// from the table, and an exit code outside the taxonomy reads as ExitFailure.
 type ExitCoder interface {
 	ExitCode() int
 }
@@ -162,7 +162,8 @@ type ErrorPayload struct {
 	RetryAfter  string   `json:"retry_after,omitempty"`
 	Details     Details  `json:"details,omitzero"`
 	// ExitCode is a domain code's own exit code. It is ignored for a
-	// canonical code, and zero means ExitFailure.
+	// canonical code, and zero or a code outside the taxonomy means
+	// ExitFailure.
 	ExitCode int `json:"-"`
 }
 
@@ -176,12 +177,14 @@ type WarningPayload struct {
 }
 
 // Exit returns the process exit code for p: the table's code for a canonical
-// code, else p.ExitCode when set, else ExitFailure.
+// code, else p.ExitCode when it is a domain exit code, else ExitFailure. Every
+// payload-derived exit code passes through it, so an ExitCoder outside this
+// package cannot end a run with a code agents do not know.
 func (p ErrorPayload) Exit() int {
 	if exit, ok := canonicalExit[p.Code]; ok {
 		return exit
 	}
-	if p.ExitCode != 0 {
+	if isDomainExit(p.ExitCode) {
 		return p.ExitCode
 	}
 	return ExitFailure
