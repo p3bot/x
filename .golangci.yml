@@ -27,11 +27,19 @@ linters:
           list-mode: strict
           files:
             - "**/clikit/**"
+            - "!**/clikit/filelock/**"
           allow:
             - $gostd
             - github.com/fatih/color
             - golang.org/x/term
             - github.com/p3bot/x/clikit/
+        clikit-filelock:
+          list-mode: strict
+          files:
+            - "**/clikit/filelock/**"
+          allow:
+            - $gostd
+            - github.com/p3bot/x/clikit/filelock
         skill:
           list-mode: strict
           files:

@@ -8,7 +8,7 @@ The repository is one Go module, `github.com/p3bot/x`, versioned as a whole. Its
 
 | Group | Import path | Purpose |
 | --- | --- | --- |
-| clikit | `github.com/p3bot/x/clikit/...` | The tool-agnostic parts of the p3bot CLI design: exit codes and error payloads, runtime modes, and output |
+| clikit | `github.com/p3bot/x/clikit/...` | The tool-agnostic parts of the p3bot CLI design: exit codes and error payloads, runtime modes, output, signals, durations, versions, user directories, and atomic file writes and locks |
 | skill | `github.com/p3bot/x/skill/...` | Agent skill install, list, and uninstall for a CLI, on top of the agent catalog and installed-agent detection |
 
 clikit packages:
@@ -23,6 +23,7 @@ clikit packages:
 | `clikit/version` | The reported version from a CLI's ldflags value or the module build info, plus the VCS revision and time for diagnostics |
 | `clikit/xdg` | Per-user config, data, state, and cache directories with macOS defaults, and system config lookup across `$XDG_CONFIG_DIRS` |
 | `clikit/atomicfile` | Replace a file through a temp file and rename, so readers never see a partial write |
+| `clikit/filelock` | An exclusive cross-process lock on a named file, with a context-aware blocking acquire and a non-blocking try, on flock(2) or Windows `LockFileEx` |
 
 skill packages:
 

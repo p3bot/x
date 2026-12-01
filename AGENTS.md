@@ -7,7 +7,7 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | Path | Contents |
 | --- | --- |
 | `go.mod` | The single module, `go 1.27`. Never add a `go.mod` below the root |
-| `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile` |
+| `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock` |
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
 | `.golangci.yml` | golangci-lint v2 config |
 
@@ -51,6 +51,7 @@ The module is released with a root `vX.Y.Z` tag, starting at `v0.1.0`. The `v` i
 The depguard rules in `.golangci.yml` are the allowlist, and `golangci-lint run` enforces it:
 
 - `clikit/...` imports the standard library, `golang.org/x/term`, `github.com/fatih/color`, and other `clikit` packages; never `skill`
+- `clikit/filelock` imports only the standard library (its tests also import the package itself); it has its own rule, and the `clikit` rule excludes it
 - `skill/...` imports the standard library, `github.com/goccy/go-yaml`, `clikit/atomicfile`, and other `skill` packages; its tests may also import `clikit/fault`
 
 Any other directory is held to the standard library until it gets its own rule. No package imports cobra, pflag, agentdex, or any CLI repository. Widening a rule needs owner approval.
@@ -63,7 +64,7 @@ Any other directory is held to the standard library until it gets its own rule. 
 - `fault`'s only mutable state is the domain code registry, written by `MustDomain` while packages initialise, so two linked packages cannot own one code
 - A domain code belongs to the package that raises it. A future x package that raises domain codes gets a depguard rule allowing `clikit/fault`
 - Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process
-- `atomicfile` never creates directories; the caller (or `xdg.Ensure`) does
+- `atomicfile` and `filelock` never create directories; the caller (or `xdg.Ensure`) does. `filelock` never deletes its lock file
 - `skill` has no code-mapping function: its errors carry codes through fault's interfaces, and its tests assert the payloads through `fault.Payload`
 - Text output, error rendering, and field selection get the design and test effort; keep the JSON envelope minimal
 - MPL-2.0. Scoped Commits messages. No `Co-Authored-By` trailers
