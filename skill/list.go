@@ -2,7 +2,6 @@ package skill
 
 import (
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -16,18 +15,29 @@ type Copy struct {
 	Agents []string
 }
 
-// List returns the installed copies at loc, sorted by path: every candidate
-// root of an installed agent with a skills concept that holds the skill's
-// SKILL.md as a regular file. It is empty, not an error, when nothing is
-// installed or no agent is.
+// List returns the owned copies at loc, sorted by path: every candidate root
+// of an installed agent with a skills concept whose <root>/<id> passes the
+// ownership rule that Install and Uninstall apply. A foreign copy is not
+// listed. It is empty, not an error, when nothing is installed or no agent is,
+// and returns the error when a skill directory cannot be inspected.
 func (s Skill) List(env catalog.Env, loc Location) ([]Copy, error) {
 	if err := s.check(loc); err != nil {
 		return nil, err
 	}
+	owned := make(map[string]bool)
 	claims := make(map[string][]string)
 	for _, d := range installedSet(env) {
 		for _, root := range candidateRoots(scopeAt(d, loc)) {
-			if s.present(root) {
+			isOwned, seen := owned[root]
+			if !seen {
+				st, err := s.inspect(filepath.Join(root, s.id))
+				if err != nil {
+					return nil, err
+				}
+				isOwned = st.kind == ownedCopy
+				owned[root] = isOwned
+			}
+			if isOwned {
 				claims[root] = append(claims[root], d.Agent.ID)
 			}
 		}
@@ -37,10 +47,4 @@ func (s Skill) List(env catalog.Env, loc Location) ([]Copy, error) {
 		copies = append(copies, Copy{Path: filepath.Join(root, s.id, FileName), Agents: claims[root]})
 	}
 	return copies, nil
-}
-
-// present reports whether <root>/<id>/SKILL.md is a regular file.
-func (s Skill) present(root string) bool {
-	info, err := os.Stat(filepath.Join(root, s.id, FileName))
-	return err == nil && info.Mode().IsRegular()
 }

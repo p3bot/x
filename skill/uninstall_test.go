@@ -155,6 +155,38 @@ func TestUninstallClaimedRootWithoutCopyIsAbsent(t *testing.T) {
 	}
 }
 
+// A claimed root is never touched, so anything there is Kept, whoever owns it.
+func TestUninstallKeepsAnythingAtClaimedRoot(t *testing.T) {
+	tests := []struct {
+		name  string
+		plant func(t *testing.T, dir string)
+	}{
+		{"foreign copy", func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "SKILL.md"), "---\nname: webctl\n---\n", 0o644)
+		}},
+		{"empty directory", func(t *testing.T, dir string) {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newEnv(t, "codex", "amp")
+			dir := home(env, ".agents/skills/tk")
+			tt.plant(t, dir)
+			got, err := newSkill(t).Uninstall(env, skill.Global, []string{"codex"})
+			if err != nil {
+				t.Fatalf("Uninstall: %v", err)
+			}
+			want := skill.Removal{Outcome: skill.Kept, Dir: dir, Reason: "claimed by amp"}
+			if len(got) == 0 || got[0] != want {
+				t.Errorf("Uninstall = %+v, want first %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestUninstallKeepsSymlinkedSkillDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on Windows")

@@ -3,6 +3,7 @@ package skill
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -69,9 +70,12 @@ func (s Skill) Uninstall(env catalog.Env, loc Location, agents []string) ([]Remo
 	for _, root := range slices.Sorted(maps.Keys(roots)) {
 		dir := filepath.Join(root, s.id)
 		if claimants := claimantsOf(outside, loc, root); len(claimants) > 0 {
+			// A claimed root is never touched, so whose copy it holds does not matter.
 			r := Removal{Outcome: Absent, Dir: dir}
-			if s.present(root) {
+			if _, err := os.Lstat(dir); err == nil {
 				r = Removal{Outcome: Kept, Dir: dir, Reason: "claimed by " + strings.Join(claimants, ",")}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return out, err
 			}
 			out = append(out, r)
 			continue
@@ -110,39 +114,24 @@ func sameDir(a, b string) bool {
 	return aerr == nil && berr == nil && os.SameFile(ai, bi)
 }
 
-// removeOwned deletes dir when it holds SKILL.md alone and that file is
+// removeOwned deletes dir when it holds SKILL.md alone and that copy is
 // owned, and reports why it kept dir otherwise.
 func (s Skill) removeOwned(dir string) (Removal, error) {
 	kept := func(reason string) (Removal, error) {
 		return Removal{Outcome: Kept, Dir: dir, Reason: reason}, nil
 	}
-	exists, reason, err := skillDirState(dir)
+	st, err := s.inspect(dir)
 	switch {
 	case err != nil:
 		return Removal{}, err
-	case !exists:
+	case st.kind == noEntry:
 		return Removal{Outcome: Absent, Dir: dir}, nil
-	case reason != "":
-		return kept(reason)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return Removal{}, err
-	}
-	if len(entries) != 1 || entries[0].Name() != FileName {
+	case st.kind == foreignCopy:
+		return kept(st.reason)
+	case st.kind == bareDir || !st.alone:
 		return kept("directory does not hold " + FileName + " alone")
 	}
-	if !entries[0].Type().IsRegular() {
-		return kept(FileName + " is not a regular file")
-	}
 	file := filepath.Join(dir, FileName)
-	data, reason, err := s.foreignReason(file)
-	if err != nil {
-		return Removal{}, err
-	}
-	if reason != "" {
-		return kept(reason)
-	}
 	// Two removes, not RemoveAll: a file created in dir since the check makes
 	// the second fail rather than deleting a file the skill does not own.
 	if err := os.Remove(file); err != nil {
@@ -150,7 +139,7 @@ func (s Skill) removeOwned(dir string) (Removal, error) {
 	}
 	if err := os.Remove(dir); err != nil {
 		// Without SKILL.md every later run would keep dir as not owned.
-		if restoreErr := atomicfile.Write(file, data, 0o644); restoreErr != nil {
+		if restoreErr := atomicfile.Write(file, st.data, 0o644); restoreErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore after failed removal: %w", restoreErr))
 		}
 		return Removal{}, err

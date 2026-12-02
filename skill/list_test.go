@@ -1,9 +1,13 @@
 package skill_test
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/p3bot/x/skill"
@@ -44,5 +48,87 @@ func TestListEmpty(t *testing.T) {
 				t.Errorf("List = %+v, %v; want empty and nil", got, err)
 			}
 		})
+	}
+}
+
+// TestListOmitsForeignCopies locks List to the ownership rule Install and
+// Uninstall apply, so list never reports a copy they refuse.
+func TestListOmitsForeignCopies(t *testing.T) {
+	tests := []struct {
+		name  string
+		plant func(t *testing.T, dir string)
+	}{
+		{"other name", func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "SKILL.md"), "---\nname: webctl\n---\n", 0o644)
+		}},
+		{"no frontmatter", func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "SKILL.md"), "# tk\n", 0o644)
+		}},
+		{"symlinked skill dir", func(t *testing.T, dir string) {
+			if runtime.GOOS == "windows" {
+				t.Skip("symlinks need privileges on Windows")
+			}
+			target := filepath.Join(t.TempDir(), "tk")
+			writeFile(t, filepath.Join(target, "SKILL.md"), testText, 0o644)
+			if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, dir); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newEnv(t, "claude-code")
+			tt.plant(t, home(env, ".claude/skills/tk"))
+			got, err := newSkill(t).List(env, skill.Global)
+			if err != nil || len(got) != 0 {
+				t.Errorf("List = %+v, %v; want empty and nil", got, err)
+			}
+		})
+	}
+}
+
+func TestListReportsUninspectableDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory modes do not refuse reads on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	env := newEnv(t, "claude-code")
+	dir := home(env, ".claude/skills/tk")
+	writeFile(t, filepath.Join(dir, "SKILL.md"), testText, 0o644)
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	got, err := newSkill(t).List(env, skill.Global)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Errorf("List = %+v, %v; want an error matching os.ErrPermission", got, err)
+	}
+}
+
+// An unreadable SKILL.md reaches the caller as the raw *fs.PathError from every
+// operation, with no package-internal wrapper around it.
+func TestUnreadableCopyErrorIsRaw(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes do not refuse reads on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file modes")
+	}
+	env := newEnv(t, "claude-code")
+	file := home(env, ".claude/skills/tk/SKILL.md")
+	writeFile(t, file, testText, 0o000)
+	t.Cleanup(func() { _ = os.Chmod(file, 0o644) })
+	s := newSkill(t)
+	_, listErr := s.List(env, skill.Global)
+	_, uninstallErr := s.Uninstall(env, skill.Global, nil)
+	for name, err := range map[string]error{"List": listErr, "Uninstall": uninstallErr} {
+		if !errors.Is(err, fs.ErrPermission) || fmt.Sprintf("%T", err) != "*fs.PathError" {
+			t.Errorf("%s error = %#v, want a bare *fs.PathError", name, err)
+		}
 	}
 }
