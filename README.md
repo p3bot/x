@@ -18,7 +18,7 @@ clikit packages:
 | `clikit/fault` | Exit code constants, the error and warning payloads with their details, the canonical error-code table, the coded-error interfaces, `fault.Ambiguous` for an input that matches more than one item, and `fault.ExitCode(err)` for `main` |
 | `clikit/mode` | Detection of interactive, decorated, animated, and debug modes from flags and the environment, and the colour switch for `fatih/color` |
 | `clikit/output` | An `Output` value per invocation that writes results, errors, warnings, notices, hints, and progress in text or JSON |
-| `clikit/interrupt` | `interrupt.Run` for `main`: a context cancelled by SIGINT or SIGTERM, a second signal that kills, and the 128+signum exit code |
+| `clikit/interrupt` | `interrupt.Run` for `main`: a context cancelled by SIGINT or SIGTERM, a second signal that kills, and the 128+signum exit code; `interrupt.Outcome` so an interrupted run reports `INTERRUPTED` |
 | `clikit/duration` | Parse and format the duration grammar (`30s`, `1h30m`, `7d`, `0`), and a flag value for cobra/pflag |
 | `clikit/version` | The reported version from a CLI's ldflags value or the module build info, plus the VCS revision and time for diagnostics |
 | `clikit/xdg` | Per-user config, data, state, and cache directories with macOS defaults, and system config lookup across `$XDG_CONFIG_DIRS` |
@@ -42,7 +42,7 @@ Require the module; `@latest` resolves to the newest tagged version:
 go get github.com/p3bot/x@latest
 ```
 
-A coded error needs no import of clikit. Any error type that implements `Code() string` becomes an error payload, and may add any of `Fix() string`, `ValidValues() []string`, `RetryAfter() string`, `ExitCode() int`, and `Details() [][2]string`:
+A coded error needs no import of clikit. Any error type that implements `Code() string` becomes an error payload; a code that is not UPPER_SNAKE_CASE reads as `UNKNOWN`. It may add any of `Fix() string`, `ValidValues() []string`, `RetryAfter() string`, `ExitCode() int`, and `Details() [][2]string`:
 
 ```go
 type lockedError struct {
@@ -77,12 +77,20 @@ func errLocked(branch string) error {
 
 An input that matches more than one item is `fault.Ambiguous`, which lists up to `fault.MaxCandidates` candidates as valid values and reports a larger set as a count, so every CLI reports ambiguity the same way.
 
-A CLI's `main` hands the signal-aware run to `fault.ExitCode`, which decides the exit code for errors and signals alike:
+A CLI's `main` hands the signal-aware run to `fault.ExitCode`, which decides the exit code for errors and signals alike. The CLI prints its errors through its `Output` and turns off cobra's own error printing (`SilenceErrors`), so each error is printed once; `main` prints any error that still reaches it unprinted, as plain text on stderr, so none is lost. An exit code fixed earlier, such as 128+signum, survives that print:
 
 ```go
 func main() {
-	os.Exit(fault.ExitCode(interrupt.Run(cli.Execute)))
+	err := interrupt.Run(cli.Execute)
+	err = output.New(os.Stdout, os.Stderr, mode.Modes{}).Err(err)
+	os.Exit(fault.ExitCode(err))
 }
+```
+
+Work usually returns the cancellation error it saw when a signal arrives. The error boundary passes its error through `interrupt.Outcome`, so an interrupted run reports the `INTERRUPTED` code, owned by `clikit/interrupt`, rather than an `UNKNOWN` cancellation; the process still exits 128+signum:
+
+```go
+return out.Err(interrupt.Outcome(ctx, err))
 ```
 
 A CLI's skill commands are thin calls into `skill`. Its errors already carry their code and fix, so the CLI's error boundary passes them through.

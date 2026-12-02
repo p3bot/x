@@ -21,8 +21,9 @@ type Error struct {
 }
 
 // New returns an error with code, message, and fix. A canonical code takes its
-// exit code from the table; any other code exits ExitFailure. Build an error
-// with a domain code's own exit code with DomainCode.New.
+// exit code from the table; any other code exits ExitFailure, and one that is
+// not UPPER_SNAKE_CASE reads as CodeUnknown in its payload. Build an error with
+// a domain code's own exit code with DomainCode.New.
 func New(code, message, fix string) *Error {
 	return &Error{code: code, message: message, fix: fix}
 }

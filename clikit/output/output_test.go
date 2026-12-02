@@ -488,6 +488,19 @@ func TestErrOnce(t *testing.T) {
 	}
 }
 
+// An exit code fixed before the print, as Run fixes 128+signum, is not
+// recomputed from the payload.
+func TestErrKeepsFixedExit(t *testing.T) {
+	h := newHarness(mode.Modes{})
+	err := h.out.Err(fault.WithFinalExit(130, fault.New("NOT_FOUND", "missing", "list")))
+	if got := fault.ExitCode(err); got != 130 {
+		t.Errorf("ExitCode = %d, want 130", got)
+	}
+	if !strings.Contains(h.stderr.String(), "NOT_FOUND") {
+		t.Errorf("stderr = %q, want the payload printed", h.stderr.String())
+	}
+}
+
 func TestDecoration(t *testing.T) {
 	err := fault.New("NOT_FOUND", "missing", "list")
 	plain := newHarness(mode.Modes{})

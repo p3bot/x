@@ -4,18 +4,23 @@ package interrupt_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/interrupt"
+	"github.com/p3bot/x/clikit/mode"
+	"github.com/p3bot/x/clikit/output"
 )
 
 // These tests signal the test process itself, so none may run in parallel:
@@ -39,15 +44,17 @@ func waitDone(t *testing.T, done <-chan struct{}) {
 
 func TestRunSignal(t *testing.T) {
 	tests := []struct {
-		name     string
-		sig      syscall.Signal
-		ret      error
-		wantExit int
+		name        string
+		sig         syscall.Signal
+		ret         error
+		wantExit    int
+		wantPrinted bool
 	}{
-		{"SIGINT, work returns nil", syscall.SIGINT, nil, 130},
-		{"SIGTERM, work returns nil", syscall.SIGTERM, nil, 143},
-		{"SIGINT, work returns ctx.Err", syscall.SIGINT, context.Canceled, 130},
-		{"SIGTERM, work returns a coded error", syscall.SIGTERM, fault.New("WAIT_TIMEOUT", "gave up", "retry"), 143},
+		{"SIGINT, work returns nil", syscall.SIGINT, nil, 130, true},
+		{"SIGTERM, work returns nil", syscall.SIGTERM, nil, 143, true},
+		{"SIGINT, work returns ctx.Err", syscall.SIGINT, context.Canceled, 130, false},
+		{"SIGTERM, work returns a coded error", syscall.SIGTERM, fault.New("WAIT_TIMEOUT", "gave up", "retry"), 143, false},
+		{"SIGINT, work returns a printed error", syscall.SIGINT, fault.MarkPrinted(context.Canceled), 130, true},
 	}
 	for _, tt := range tests {
 		var cause error
@@ -71,6 +78,59 @@ func TestRunSignal(t *testing.T) {
 		if got := fault.ExitCode(err); got != tt.wantExit {
 			t.Errorf("%s: exit %d, want %d", tt.name, got, tt.wantExit)
 		}
+		if got := fault.IsPrinted(err); got != tt.wantPrinted {
+			t.Errorf("%s: IsPrinted = %v, want %v", tt.name, got, tt.wantPrinted)
+		}
+		if code := fault.Payload(err).Code; code != "INTERRUPTED" {
+			t.Errorf("%s: payload code = %q, want INTERRUPTED", tt.name, code)
+		}
+	}
+}
+
+// TestBoundaryReportsInterrupt runs the documented flow: work returns the
+// cancellation it saw, and the error boundary prints it through Outcome.
+func TestBoundaryReportsInterrupt(t *testing.T) {
+	modes, err := mode.Detect("tk", mode.Flags{JSON: true}, mode.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	out := output.New(&stdout, &stderr, modes)
+	err = interrupt.Run(func(ctx context.Context) error {
+		signalSelf(t, syscall.SIGINT)
+		waitDone(t, ctx.Done())
+		return out.Err(interrupt.Outcome(ctx, ctx.Err()))
+	})
+	var env struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	if jerr := json.Unmarshal(stdout.Bytes(), &env); jerr != nil || env.Error.Code != "INTERRUPTED" {
+		t.Errorf("stdout = %q (%v), want an envelope with code INTERRUPTED", stdout.String(), jerr)
+	}
+	if got := fault.ExitCode(err); got != 130 {
+		t.Errorf("exit %d, want 130", got)
+	}
+	if !fault.IsPrinted(err) {
+		t.Error("Run's error is not marked printed after the boundary printed it")
+	}
+}
+
+// TestMainPrintsUnprintedInterrupt runs the documented main: work returns a
+// cancellation it never printed, and main's last-resort print reports the
+// interrupt without losing 128+signum.
+func TestMainPrintsUnprintedInterrupt(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	err := interrupt.Run(func(ctx context.Context) error {
+		signalSelf(t, syscall.SIGTERM)
+		waitDone(t, ctx.Done())
+		return ctx.Err()
+	})
+	err = output.New(&stdout, &stderr, mode.Modes{}).Err(err)
+	if got := fault.ExitCode(err); got != 143 {
+		t.Errorf("exit %d, want 143", got)
+	}
+	if !strings.Contains(stderr.String(), "INTERRUPTED") || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q; want the INTERRUPTED error on stderr only", stdout.String(), stderr.String())
 	}
 }
 

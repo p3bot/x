@@ -117,6 +117,27 @@ func TestPayload(t *testing.T) {
 			exit: fault.ExitFailure,
 		},
 		{
+			name: "local type with a code that is not UPPER_SNAKE_CASE reads as unknown",
+			err:  fixOnly{code: "branch_locked", fix: "f"},
+			want: fault.ErrorPayload{Code: fault.CodeUnknown, Message: "fix only failed", Fix: "f"},
+			exit: fault.ExitFailure,
+		},
+		{
+			name: "fault error with a malformed code reads as unknown",
+			err:  fault.New("Not-Found", "missing", "list"),
+			want: fault.ErrorPayload{Code: fault.CodeUnknown, Message: "missing", Fix: "list"},
+			exit: fault.ExitFailure,
+		},
+		{
+			name: "malformed code exits 1 whatever its exit code",
+			err:  &domainErr{code: "locked", exit: fault.ExitConflict},
+			want: fault.ErrorPayload{
+				Code: fault.CodeUnknown, Message: "domain failed", Fix: "inner fix",
+				ValidValues: []string{"a", "b"}, RetryAfter: "30s", ExitCode: fault.ExitConflict,
+			},
+			exit: fault.ExitFailure,
+		},
+		{
 			name: "fault error with every property",
 			err: fault.New("RATE_LIMITED", "slow down", "wait and retry").
 				WithRetryAfter("1m").WithValidValues("x"),

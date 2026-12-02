@@ -108,10 +108,12 @@ func (o *Output) renderPage(p Page) error {
 }
 
 // Err writes err's payload and returns an error that wraps err, fixes the
-// exit code at the payload's, and is marked printed. In text mode the payload
-// goes to stderr as "Error: <message>" with Code, Accepted, Retry after, one
-// line per detail, and Fix last; with JSON on it is one envelope on stdout, falling back to the
-// text form when stdout fails. An error already printed is returned
+// exit code at fault.ExitCode(err), and is marked printed. An exit code
+// already fixed in err's chain, such as 128+signum, stands; otherwise the
+// payload's applies. In text mode the payload goes to stderr as
+// "Error: <message>" with Code, Accepted, Retry after, one line per detail,
+// and Fix last; with JSON on it is one envelope on stdout, falling back to
+// the text form when stdout fails. An error already printed is returned
 // unchanged, and nil returns nil.
 func (o *Output) Err(err error) error {
 	if err == nil || fault.IsPrinted(err) {
@@ -126,7 +128,7 @@ func (o *Output) Err(err error) error {
 		writeDiagnostic(o.stderr, o.errStyle.Sprint("Error: "+cleanText(p.Message))+"\n")
 		o.writeDetail(append(lines, tail(p.RetryAfter, p.Details, p.Fix)...))
 	}
-	return fault.MarkPrinted(fault.WithFinalExit(p.Exit(), err))
+	return fault.MarkPrinted(fault.WithFinalExit(fault.ExitCode(err), err))
 }
 
 // Warning writes w to stderr unless quiet, with its Retry after, details, and

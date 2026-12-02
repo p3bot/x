@@ -110,9 +110,10 @@ func IsCanonical(code string) bool {
 	return ok
 }
 
-// Coder is implemented by an error that carries a payload code. The first
-// error in a chain that implements Coder is the payload's single source:
-// the other interfaces are read from that same error only.
+// Coder is implemented by an error that carries a payload code, which must be
+// UPPER_SNAKE_CASE. The first error in a chain that implements Coder is the
+// payload's single source: the other interfaces are read from that same error
+// only.
 type Coder interface {
 	Code() string
 }
@@ -210,7 +211,8 @@ func (p ErrorPayload) MarshalJSON() ([]byte, error) {
 // code, fix, valid values, retry hint, details, and domain exit code all come
 // from the first error in the chain that implements Coder, so a payload never
 // mixes fields from different errors. With no Coder in the chain the code is
-// CodeUnknown.
+// CodeUnknown, and so is a code that is not UPPER_SNAKE_CASE, empty included,
+// whoever implements Coder; the error's other fields are still read.
 func Payload(err error) *ErrorPayload {
 	if err == nil {
 		return nil
@@ -223,7 +225,7 @@ func Payload(err error) *ErrorPayload {
 		}
 		return p
 	}
-	if code := coded.Code(); code != "" {
+	if code := coded.Code(); upperSnake(code) {
 		p.Code = code
 	}
 	if p.Message == "" {
