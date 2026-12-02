@@ -13,7 +13,8 @@ import (
 // through the method set clikit's fault package reads.
 var (
 	// ErrUnknownAgent is a named agent the catalog does not know. Code
-	// AGENT_UNKNOWN; the valid values are the catalog's agent ids.
+	// AGENT_UNKNOWN; the valid values are the ids of the catalog agents with a
+	// skills concept.
 	ErrUnknownAgent = errors.New("unknown agent")
 	// ErrNoSkillsConcept is a named agent with no skills roots in the
 	// catalog. Code NO_SKILLS_CONCEPT.
@@ -79,10 +80,12 @@ func (s Skill) manualFix() string {
 }
 
 func (s Skill) errUnknownAgent(op operation, id string) error {
-	agents := catalog.Agents()
-	known := make([]string, len(agents))
-	for i, a := range agents {
-		known[i] = a.ID
+	// Valid values are the ids agent selection accepts, not every catalog id.
+	var known []string
+	for _, a := range catalog.Agents() {
+		if hasSkillsConcept(a) {
+			known = append(known, a.ID)
+		}
 	}
 	return &codedError{
 		sentinel: ErrUnknownAgent,

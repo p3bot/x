@@ -40,10 +40,18 @@ func assertPayload(t *testing.T, err, sentinel error, code string, exit int, fix
 	}
 }
 
-func catalogIDs() []string {
+// skillsAgentIDs returns the ids agent selection accepts: those with a skills
+// root at either location.
+func skillsAgentIDs(t *testing.T) []string {
+	t.Helper()
 	var ids []string
 	for _, a := range catalog.Agents() {
-		ids = append(ids, a.ID)
+		if a.Skills.Global.Primary() != "" || a.Skills.Local.Primary() != "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	if slices.Contains(ids, "aider") || !slices.Contains(ids, "claude-code") {
+		t.Fatalf("skills agent ids %q: want claude-code and not aider", ids)
 	}
 	return ids
 }
@@ -67,9 +75,9 @@ func TestAgentSelectionErrors(t *testing.T) {
 		valid    []string
 	}{
 		{"install unknown agent", install(newEnv(t), "codex", "nope"), skill.ErrUnknownAgent,
-			"AGENT_UNKNOWN", "tk skill install <agent>", catalogIDs()},
+			"AGENT_UNKNOWN", "tk skill install <agent>", skillsAgentIDs(t)},
 		{"uninstall unknown agent", uninstall(newEnv(t), "nope"), skill.ErrUnknownAgent,
-			"AGENT_UNKNOWN", "tk skill uninstall <agent>", catalogIDs()},
+			"AGENT_UNKNOWN", "tk skill uninstall <agent>", skillsAgentIDs(t)},
 		{"install no skills concept", install(newEnv(t), "aider"), skill.ErrNoSkillsConcept,
 			"NO_SKILLS_CONCEPT", manual, nil},
 		{"uninstall no skills concept", uninstall(newEnv(t), "aider"), skill.ErrNoSkillsConcept,
