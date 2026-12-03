@@ -36,6 +36,8 @@ func (e *domainErr) ValidValues() []string { return []string{"a", "b"} }
 func (e *domainErr) RetryAfter() string    { return "30s" }
 func (e *domainErr) ExitCode() int         { return e.exit }
 
+var testPartial = fault.MustDomain("PARTIAL_FAILURE", fault.ExitFailure)
+
 func TestPayload(t *testing.T) {
 	inner := &domainErr{code: "INNER_DOMAIN", exit: fault.ExitConflict}
 	tests := []struct {
@@ -53,25 +55,25 @@ func TestPayload(t *testing.T) {
 		{
 			name: "plain error is unknown",
 			err:  errors.New("boom"),
-			want: fault.ErrorPayload{Code: fault.CodeUnknown, Message: "boom"},
+			want: fault.ErrorPayload{Code: fault.CodeUnknown.String(), Message: "boom"},
 			exit: fault.ExitFailure,
 		},
 		{
 			name: "empty message is described by type",
 			err:  errors.New(""),
-			want: fault.ErrorPayload{Code: fault.CodeUnknown, Message: "unclassified failure (*errors.errorString)"},
+			want: fault.ErrorPayload{Code: fault.CodeUnknown.String(), Message: "unclassified failure (*errors.errorString)"},
 			exit: fault.ExitFailure,
 		},
 		{
 			name: "coded error with an empty message names its code",
-			err:  fault.New("NOT_FOUND", "", "list pages"),
-			want: fault.ErrorPayload{Code: "NOT_FOUND", Message: "NOT_FOUND failure with no message (*fault.Error)", Fix: "list pages"},
+			err:  fault.CodeNotFound.New("", "list pages"),
+			want: fault.ErrorPayload{Code: "NOT_FOUND", Message: "NOT_FOUND failure with no message (*fault.Error)", Fix: "list pages", ExitCode: fault.ExitNotFound},
 			exit: fault.ExitNotFound,
 		},
 		{
 			name: "wrapped coded error keeps the whole message and the inner code",
-			err:  fmt.Errorf("context: %w", fault.New("NOT_FOUND", "page missing", "list pages")),
-			want: fault.ErrorPayload{Code: "NOT_FOUND", Message: "context: page missing", Fix: "list pages"},
+			err:  fmt.Errorf("context: %w", fault.CodeNotFound.New("page missing", "list pages")),
+			want: fault.ErrorPayload{Code: "NOT_FOUND", Message: "context: page missing", Fix: "list pages", ExitCode: fault.ExitNotFound},
 			exit: fault.ExitNotFound,
 		},
 		{
@@ -93,15 +95,15 @@ func TestPayload(t *testing.T) {
 			exit: fault.ExitUsage,
 		},
 		{
-			name: "unlisted code without an exit code exits 1",
-			err:  fault.New("SOMETHING_ODD", "odd", "look closer"),
-			want: fault.ErrorPayload{Code: "SOMETHING_ODD", Message: "odd", Fix: "look closer"},
+			name: "domain code without an exit code exits 1",
+			err:  fixOnly{code: "SOMETHING_ODD", fix: "look closer"},
+			want: fault.ErrorPayload{Code: "SOMETHING_ODD", Message: "fix only failed", Fix: "look closer"},
 			exit: fault.ExitFailure,
 		},
 		{
 			name: "outer coded wrapper does not inherit the inner error's fields",
-			err:  fault.New("PARTIAL_FAILURE", "some failed", "retry the failed ones").WithCause(inner),
-			want: fault.ErrorPayload{Code: "PARTIAL_FAILURE", Message: "some failed", Fix: "retry the failed ones"},
+			err:  testPartial.New("some failed", "retry the failed ones").WithCause(inner),
+			want: fault.ErrorPayload{Code: "PARTIAL_FAILURE", Message: "some failed", Fix: "retry the failed ones", ExitCode: fault.ExitFailure},
 			exit: fault.ExitFailure,
 		},
 		{
@@ -113,37 +115,37 @@ func TestPayload(t *testing.T) {
 		{
 			name: "empty code reads as unknown",
 			err:  fixOnly{fix: "f"},
-			want: fault.ErrorPayload{Code: fault.CodeUnknown, Message: "fix only failed", Fix: "f"},
+			want: fault.ErrorPayload{Code: fault.CodeUnknown.String(), Message: "fix only failed", Fix: "f"},
 			exit: fault.ExitFailure,
 		},
 		{
 			name: "local type with a code that is not UPPER_SNAKE_CASE reads as unknown",
 			err:  fixOnly{code: "branch_locked", fix: "f"},
-			want: fault.ErrorPayload{Code: fault.CodeUnknown, Message: "fix only failed", Fix: "f"},
+			want: fault.ErrorPayload{Code: fault.CodeUnknown.String(), Message: "fix only failed", Fix: "f"},
 			exit: fault.ExitFailure,
 		},
 		{
-			name: "fault error with a malformed code reads as unknown",
-			err:  fault.New("Not-Found", "missing", "list"),
-			want: fault.ErrorPayload{Code: fault.CodeUnknown, Message: "missing", Fix: "list"},
+			name: "zero Code reads as unknown",
+			err:  fault.Code{}.New("missing", "list"),
+			want: fault.ErrorPayload{Code: fault.CodeUnknown.String(), Message: "missing", Fix: "list"},
 			exit: fault.ExitFailure,
 		},
 		{
 			name: "malformed code exits 1 whatever its exit code",
 			err:  &domainErr{code: "locked", exit: fault.ExitConflict},
 			want: fault.ErrorPayload{
-				Code: fault.CodeUnknown, Message: "domain failed", Fix: "inner fix",
+				Code: fault.CodeUnknown.String(), Message: "domain failed", Fix: "inner fix",
 				ValidValues: []string{"a", "b"}, RetryAfter: "30s", ExitCode: fault.ExitConflict,
 			},
 			exit: fault.ExitFailure,
 		},
 		{
 			name: "fault error with every property",
-			err: fault.New("RATE_LIMITED", "slow down", "wait and retry").
+			err: fault.CodeRateLimited.New("slow down", "wait and retry").
 				WithRetryAfter("1m").WithValidValues("x"),
 			want: fault.ErrorPayload{
 				Code: "RATE_LIMITED", Message: "slow down", Fix: "wait and retry",
-				ValidValues: []string{"x"}, RetryAfter: "1m",
+				ValidValues: []string{"x"}, RetryAfter: "1m", ExitCode: fault.ExitTransient,
 			},
 			exit: fault.ExitTransient,
 		},
@@ -178,7 +180,7 @@ func TestPayloadNil(t *testing.T) {
 
 func TestPayloadClonesValidValues(t *testing.T) {
 	values := []string{"a"}
-	err := fault.New("INVALID_FIELDS", "bad", "fix").WithValidValues(values...)
+	err := fault.CodeInvalidFields.New("bad", "fix").WithValidValues(values...)
 	values[0] = "changed"
 	p := fault.Payload(err)
 	p.ValidValues[0] = "mutated"
@@ -188,7 +190,7 @@ func TestPayloadClonesValidValues(t *testing.T) {
 }
 
 func TestExitCode(t *testing.T) {
-	coded := fault.New("NOT_FOUND", "missing", "list")
+	coded := fault.CodeNotFound.New("missing", "list")
 	tests := []struct {
 		name string
 		err  error
@@ -198,7 +200,7 @@ func TestExitCode(t *testing.T) {
 		{"plain error fails", errors.New("x"), fault.ExitFailure},
 		{"exit-carrying error alone", fault.WithFinalExit(130, nil), 130},
 		{"exit-carrying error beats a coded error beneath it", fault.WithFinalExit(130, coded), 130},
-		{"exit-carrying error found under a coded wrapper", fault.New("CONFLICT", "c", "f").WithCause(fault.WithFinalExit(143, coded)), 143},
+		{"exit-carrying error found under a coded wrapper", fault.CodeConflict.New("c", "f").WithCause(fault.WithFinalExit(143, coded)), 143},
 		{"exit-carrying error found through %w", fmt.Errorf("run: %w", fault.WithFinalExit(fault.ExitUsage, coded)), fault.ExitUsage},
 		{"first exit-carrying error wins", fault.WithFinalExit(4, fault.WithFinalExit(5, nil)), 4},
 		{"printed marker alone does not change the code", fault.MarkPrinted(coded), fault.ExitNotFound},
@@ -255,7 +257,7 @@ func TestWithFinalExitKeepsChain(t *testing.T) {
 }
 
 func TestMarkPrinted(t *testing.T) {
-	base := fault.New("NOT_FOUND", "missing", "list")
+	base := fault.CodeNotFound.New("missing", "list")
 	tests := []struct {
 		name string
 		err  error
@@ -284,7 +286,7 @@ func TestMarkPrinted(t *testing.T) {
 }
 
 func TestErrorWithReturnsCopies(t *testing.T) {
-	base := fault.New("CONFLICT", "busy", "wait")
+	base := fault.CodeConflict.New("busy", "wait")
 	cause := errors.New("cause")
 	_ = base.WithCause(cause).WithValidValues("a").WithRetryAfter("5s").WithDetails([2]string{"k", "v"})
 	if base.Unwrap() != nil || base.ValidValues() != nil || base.RetryAfter() != "" || base.Details() != nil {

@@ -19,8 +19,9 @@ var (
 	// ErrNoSkillsConcept is a named agent with no skills roots in the
 	// catalog. Code NO_SKILLS_CONCEPT.
 	ErrNoSkillsConcept = errors.New("agent has no skills concept")
-	// ErrNoSkillsRoot is a target with no skills root at the location, or a
-	// root that refuses writes. Code NO_SKILLS_ROOT.
+	// ErrNoSkillsRoot is a location whose home or working directory is unknown,
+	// a target with no skills root at the location, or a root that refuses
+	// writes. Code NO_SKILLS_ROOT.
 	ErrNoSkillsRoot = errors.New("no writable skills root")
 	// ErrNoAgents is an empty default set: no installed agent has a skills
 	// concept. Code NO_AGENTS.
@@ -111,6 +112,20 @@ func (s Skill) errNoSkillsRoot(message string, cause error) error {
 		code:     codeNoSkillsRoot,
 		message:  message,
 		fix:      s.manualFix(),
+		cause:    cause,
+	}
+}
+
+func errNoBaseDir(loc Location, name, dir, fix string, cause error) error {
+	message := fmt.Sprintf("%v skills roots need an absolute %s directory, got %q", loc, name, dir)
+	if cause != nil {
+		message += ": " + cause.Error()
+	}
+	return &codedError{
+		sentinel: ErrNoSkillsRoot,
+		code:     codeNoSkillsRoot,
+		message:  message,
+		fix:      fix,
 		cause:    cause,
 	}
 }

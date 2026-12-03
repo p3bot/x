@@ -76,6 +76,7 @@ func TestInteractive(t *testing.T) {
 		{name: "--no-input", flags: mode.Flags{NoInput: true}, stdin: true},
 		{name: "--json", flags: mode.Flags{JSON: true}, stdin: true},
 		{name: "env no input", vars: map[string]string{"MY_CLI_NO_INPUT": "yes"}, stdin: true},
+		{name: "flag wins over a false env", flags: mode.Flags{NoInput: true}, vars: map[string]string{"MY_CLI_NO_INPUT": "0"}, stdin: true},
 		{name: "env no input false", vars: map[string]string{"MY_CLI_NO_INPUT": "0"}, stdin: true, want: true},
 		{name: "quiet still prompts", flags: mode.Flags{Quiet: true}, stdin: true, want: true},
 	}
@@ -163,6 +164,7 @@ func TestDetectErrors(t *testing.T) {
 	}{
 		{name: "invalid colour", flags: mode.Flags{Color: "yes"}, code: "INVALID_COLOR", exit: 2, wantDecorate: true},
 		{name: "invalid no-input env", vars: map[string]string{"DEMO_NO_INPUT": "maybe"}, code: "CONFIG_INVALID", exit: 78, wantDecorate: true},
+		{name: "invalid no-input env ignored under --no-input", flags: mode.Flags{NoInput: true}, vars: map[string]string{"DEMO_NO_INPUT": "maybe"}, wantDecorate: true},
 		{name: "invalid debug env", vars: map[string]string{"DEMO_DEBUG": "2"}, code: "CONFIG_INVALID", exit: 78, wantDecorate: true},
 		{name: "invalid debug env ignored under --debug", flags: mode.Flags{Debug: true}, vars: map[string]string{"DEMO_DEBUG": "2"}, wantDecorate: true},
 	}

@@ -6,26 +6,17 @@ import (
 	"slices"
 )
 
-// Error is a coded error built by New. It implements every coded-error
+// Error is a coded error built by Code.New. It implements every coded-error
 // interface, so Payload reads all of its fields. Its With methods return a
 // modified copy, so a package-level Error is safe to derive from.
 type Error struct {
-	code        string
+	code        Code
 	message     string
 	fix         string
 	validValues []string
 	retryAfter  string
 	details     [][2]string
-	exitCode    int
 	cause       error
-}
-
-// New returns an error with code, message, and fix. A canonical code takes its
-// exit code from the table; any other code exits ExitFailure, and one that is
-// not UPPER_SNAKE_CASE reads as CodeUnknown in its payload. Build an error with
-// a domain code's own exit code with DomainCode.New.
-func New(code, message, fix string) *Error {
-	return &Error{code: code, message: message, fix: fix}
 }
 
 // Error returns the message.
@@ -35,7 +26,7 @@ func (e *Error) Error() string { return e.message }
 func (e *Error) Unwrap() error { return e.cause }
 
 // Code returns the payload code.
-func (e *Error) Code() string { return e.code }
+func (e *Error) Code() string { return e.code.name }
 
 // Fix returns the next command or action.
 func (e *Error) Fix() string { return e.fix }
@@ -50,8 +41,8 @@ func (e *Error) RetryAfter() string { return e.retryAfter }
 // Details returns a copy of the facts set by WithDetails.
 func (e *Error) Details() [][2]string { return slices.Clone(e.details) }
 
-// ExitCode returns the exit code of the DomainCode that built e, or 0.
-func (e *Error) ExitCode() int { return e.exitCode }
+// ExitCode returns the exit code of the Code that built e.
+func (e *Error) ExitCode() int { return e.code.exit }
 
 // WithValidValues returns a copy of e that lists the accepted values.
 func (e *Error) WithValidValues(values ...string) *Error {

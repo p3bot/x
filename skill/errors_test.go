@@ -114,7 +114,7 @@ func TestOtherErrorsPassThrough(t *testing.T) {
 	if !errors.As(err, &pathErr) || pathErr.Path != dir {
 		t.Fatalf("Uninstall error = %v, want the *os.PathError for %s", err, dir)
 	}
-	if code := fault.Payload(err).Code; code != fault.CodeUnknown {
+	if code := fault.Payload(err).Code; code != fault.CodeUnknown.String() {
 		t.Errorf("code = %q, want %q", code, fault.CodeUnknown)
 	}
 }

@@ -43,8 +43,10 @@ type Removal struct {
 //
 // An I/O error returns the removals already made with the error. A copy whose
 // directory cannot be removed keeps its SKILL.md, so uninstall can be retried.
+//
+// It returns ErrNoSkillsRoot when env lacks the directory loc's roots start from.
 func (s Skill) Uninstall(env catalog.Env, loc Location, agents []string) ([]Removal, error) {
-	if err := s.check(loc); err != nil {
+	if err := s.check(env, loc); err != nil {
 		return nil, err
 	}
 	targets, err := s.selectTargets(env, opUninstall, agents)

@@ -51,7 +51,7 @@ The module is released with a root `vX.Y.Z` tag, starting at `v0.1.0`. The `v` i
 The depguard rules in `.golangci.yml` are the allowlist, and `golangci-lint run` enforces it:
 
 - `clikit/...` imports the standard library, `golang.org/x/term`, `github.com/fatih/color`, and other `clikit` packages; never `skill`
-- `clikit/filelock` imports only the standard library (its tests also import the package itself); it has its own rule, and the `clikit` rule excludes it
+- `clikit/filelock` imports only the standard library and `golang.org/x/sys/windows` (its tests also import the package itself); it has its own rule, and the `clikit` rule excludes it
 - `skill/...` imports the standard library, `github.com/goccy/go-yaml`, `clikit/atomicfile`, and other `skill` packages; its tests may also import `clikit/fault`
 
 Any other directory is held to the standard library until it gets its own rule. No package imports cobra, pflag, agentdex, or any CLI repository. Widening a rule needs owner approval.
@@ -61,7 +61,7 @@ Any other directory is held to the standard library until it gets its own rule. 
 - Pure Go, no cgo. Must compile for linux, darwin, and windows
 - No package-level mutable state in `output`. A CLI builds one `Output` per invocation
 - `interrupt` holds no mutable package state; `fault.ExitCode` stays the single exit decision `main` makes
-- `fault` holds no mutable package state. `ErrorPayload.Exit` holds every payload-derived exit code to the taxonomy, whoever implements `ExitCoder`, and `Payload` reads a code that is not UPPER_SNAKE_CASE as `UNKNOWN`, whoever implements `Coder`; `MustDomain` rejects both earlier, at declaration; `WithFinalExit` pins a decided code, such as 128+signum, unchecked
+- `fault` changes no package state after start. The `Code` variables are never reassigned. `ErrorPayload.Exit` holds every payload-derived exit code to the taxonomy, whoever implements `ExitCoder`, and `Payload` reads a code that is not UPPER_SNAKE_CASE as `UNKNOWN`, whoever implements `Coder`; `MustDomain` rejects both earlier, at declaration; `WithFinalExit` pins a decided code, such as 128+signum, unchecked
 - A domain code belongs to the package that raises it. A future x package that raises domain codes gets a depguard rule allowing `clikit/fault`
 - Adding a canonical code breaks any CLI that declared the same name with `MustDomain`: it panics at start. Check the CLIs before adding one, and release it as a breaking change
 - Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process

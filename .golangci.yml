@@ -39,6 +39,7 @@ linters:
             - "**/clikit/filelock/**"
           allow:
             - $gostd
+            - golang.org/x/sys/windows
             - github.com/p3bot/x/clikit/filelock
         skill:
           list-mode: strict

@@ -265,7 +265,7 @@ func TestSelectFieldsNoKnownFields(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "declares no fields") {
 			t.Errorf("SelectFields(%v, nil) err = %v, want the no-fields error", requested, err)
 		}
-		if p := fault.Payload(err); p.Code != fault.CodeUnknown {
+		if p := fault.Payload(err); p.Code != fault.CodeUnknown.String() {
 			t.Errorf("SelectFields(%v, nil) code = %s, want %s", requested, p.Code, fault.CodeUnknown)
 		}
 	}
@@ -409,7 +409,7 @@ func TestErrText(t *testing.T) {
 		{
 			name: "retry hint",
 			err: func(*testing.T) error {
-				return fault.New("RATE_LIMITED", "API rate limit exceeded", "wait 30s and retry").WithRetryAfter("30s")
+				return fault.CodeRateLimited.New("API rate limit exceeded", "wait 30s and retry").WithRetryAfter("30s")
 			},
 			wantStderr: "Error: API rate limit exceeded\n" +
 				"  Code:        RATE_LIMITED\n" +
@@ -477,7 +477,7 @@ func TestErrOnce(t *testing.T) {
 	if h.out.Err(nil) != nil {
 		t.Error("Err(nil) != nil")
 	}
-	first := h.out.Err(fault.New("NOT_FOUND", "missing", "list"))
+	first := h.out.Err(fault.CodeNotFound.New("missing", "list"))
 	h.stderr.Reset()
 	again := h.out.Err(fmt.Errorf("outer: %w", first))
 	if h.stderr.Len() != 0 {
@@ -492,7 +492,7 @@ func TestErrOnce(t *testing.T) {
 // recomputed from the payload.
 func TestErrKeepsFixedExit(t *testing.T) {
 	h := newHarness(mode.Modes{})
-	err := h.out.Err(fault.WithFinalExit(130, fault.New("NOT_FOUND", "missing", "list")))
+	err := h.out.Err(fault.WithFinalExit(130, fault.CodeNotFound.New("missing", "list")))
 	if got := fault.ExitCode(err); got != 130 {
 		t.Errorf("ExitCode = %d, want 130", got)
 	}
@@ -502,7 +502,7 @@ func TestErrKeepsFixedExit(t *testing.T) {
 }
 
 func TestDecoration(t *testing.T) {
-	err := fault.New("NOT_FOUND", "missing", "list")
+	err := fault.CodeNotFound.New("missing", "list")
 	plain := newHarness(mode.Modes{})
 	_ = plain.out.Err(err)
 	plain.out.Hint("h")
@@ -635,7 +635,7 @@ func TestJSONErr(t *testing.T) {
 
 func TestJSONErrDetails(t *testing.T) {
 	h := newHarness(modesFor(t, mode.Flags{JSON: true}, mode.Env{}))
-	_ = h.out.Err(fault.New("LOCKED", "locked", "wait").WithDetails([2]string{"holder", "ann"}, [2]string{"pid", "4121"}))
+	_ = h.out.Err(codeLocked.New("locked", "wait").WithDetails([2]string{"holder", "ann"}, [2]string{"pid", "4121"}))
 	env := decodeEnvelope(t, h.stdout.Bytes())
 	errObj, _ := env["error"].(map[string]any)
 	want := map[string]any{"holder": "ann", "pid": "4121"}
@@ -650,7 +650,7 @@ func TestJSONErrDetails(t *testing.T) {
 func TestJSONErrFallsBackToStderr(t *testing.T) {
 	var stderr bytes.Buffer
 	out := output.New(failWriter{}, &stderr, modesFor(t, mode.Flags{JSON: true}, mode.Env{}))
-	err := out.Err(fault.New("CONFLICT", "busy", "retry later"))
+	err := out.Err(fault.CodeConflict.New("busy", "retry later"))
 	if !strings.HasPrefix(stderr.String(), "Error: busy\n") {
 		t.Errorf("stderr = %q", stderr.String())
 	}
@@ -747,7 +747,7 @@ func TestHostileValues(t *testing.T) {
 		t.Errorf("stdout\n got: %q\nwant: %q", got, wantStdout)
 	}
 
-	_ = h.out.Err(fault.New("UPSTREAM_REJECTED", "server said: \x1b[31mno\nCode: FAKE", "retry\nFix: rm -rf").WithValidValues("a\tb"))
+	_ = h.out.Err(fault.CodeUpstreamRejected.New("server said: \x1b[31mno\nCode: FAKE", "retry\nFix: rm -rf").WithValidValues("a\tb"))
 	h.out.Warning(fault.WarningPayload{Message: "w\r\nWarning: fake", Fix: "f\x07"})
 	h.out.Notice("saved x\x1b[2J\nError: fake")
 	h.out.Hint("open evil\u202etxt.exe")

@@ -12,7 +12,7 @@ import (
 )
 
 func TestRunWithoutSignal(t *testing.T) {
-	coded := fault.New("NOT_FOUND", "no such ticket", "tk list")
+	coded := fault.CodeNotFound.New("no such ticket", "tk list")
 	tests := []struct {
 		name     string
 		ret      error
@@ -80,25 +80,57 @@ func TestOutcome(t *testing.T) {
 	cancel(sig)
 	cancelled, cancelPlain := context.WithCancel(context.Background())
 	cancelPlain()
-	failure := errors.New("read: context canceled")
+	failure := errors.New("disk full")
 	printed := fault.MarkPrinted(failure)
+	coded := fault.CodeNotFound.New("gone", "list").WithCause(failure)
+	both := errors.Join(context.Canceled, failure)
+	carried := interrupt.Outcome(signalled, failure)
 
-	tests := []struct {
+	for _, tt := range []struct {
 		name string
 		ctx  context.Context
 		err  error
-		want error
 	}{
-		{"no signal keeps the error", context.Background(), failure, failure},
-		{"plain cancellation keeps the error", cancelled, failure, failure},
-		{"signal replaces the error", signalled, failure, sig},
-		{"signal replaces a coded error", signalled, fault.New("NOT_FOUND", "gone", "list"), sig},
-		{"signal keeps a nil error", signalled, nil, nil},
-		{"signal keeps a printed error", signalled, printed, printed},
+		{"no signal", context.Background(), failure},
+		{"plain cancellation", cancelled, failure},
+		{"nil error", signalled, nil},
+		{"printed error", signalled, printed},
+		{"error Outcome already returned", signalled, carried},
+		{"wrapped error Outcome already returned", signalled, fmt.Errorf("sync: %w", carried)},
+	} {
+		if got := interrupt.Outcome(tt.ctx, tt.err); got != tt.err { //nolint:errorlint // identity is the contract
+			t.Errorf("%s: Outcome = %v, want %v unchanged", tt.name, got, tt.err)
+		}
 	}
-	for _, tt := range tests {
-		if got := interrupt.Outcome(tt.ctx, tt.err); !errors.Is(got, tt.want) || fmt.Sprintf("%T", got) != fmt.Sprintf("%T", tt.want) {
-			t.Errorf("%s: Outcome = %v, want %v", tt.name, got, tt.want)
+
+	const base = "interrupted by signal 15 (terminated)"
+	for _, tt := range []struct {
+		name  string
+		err   error
+		want  string
+		wraps error
+	}{
+		{"cancellation", context.Canceled, base, sig},
+		{"wrapped cancellation", fmt.Errorf("fetch: %w", context.Canceled), base, sig},
+		{"cancellation cause", fmt.Errorf("fetch: %w", sig), base, sig},
+		{"joined cancellations", errors.Join(context.Canceled, sig), base, sig},
+		{"coded cancellation", fault.CodeNotFound.New("gone", "list").WithCause(context.Canceled), base, sig},
+		{"failure", fmt.Errorf("saving: %w", failure), base + ": saving: disk full", failure},
+		{"deadline", context.DeadlineExceeded, base + ": context deadline exceeded", context.DeadlineExceeded},
+		{"coded failure", coded, base + ": gone", failure},
+		{"coded error over one Outcome returned", fault.CodeNotFound.New("gone", "list").WithCause(carried), base + ": gone", failure},
+		{"cancellation and failure", both, base + ": context canceled\ndisk full", failure},
+	} {
+		got := interrupt.Outcome(signalled, tt.err)
+		if got.Error() != tt.want || !errors.Is(got, tt.wraps) {
+			t.Errorf("%s: Outcome = %q, want %q wrapping %v", tt.name, got, tt.want, tt.wraps)
+		}
+		if !errors.Is(got, context.Cause(signalled)) || errors.Is(got, &interrupt.Error{Signal: syscall.SIGINT}) {
+			t.Errorf("%s: Outcome = %v, want a match for SIGTERM only", tt.name, got)
+		}
+		p := fault.Payload(got)
+		if p.Code != "INTERRUPTED" || p.Exit() != fault.ExitFailure {
+			t.Errorf("%s: payload code %s exit %d, want INTERRUPTED exit 1", tt.name, p.Code, p.Exit())
 		}
 	}
 }

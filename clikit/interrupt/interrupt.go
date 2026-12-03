@@ -41,13 +41,66 @@ var codeInterrupted = fault.MustDomain("INTERRUPTED", fault.ExitFailure)
 // Error reports that a signal interrupted the run. It is the cancellation
 // cause of the context Run passes to work, so code inside work detects an
 // interrupt on any derived context with errors.As(context.Cause(ctx), &e).
-// It is a coded error with the INTERRUPTED code.
+// It is a coded error with the INTERRUPTED code. The one Outcome or Run returns
+// also wraps and shows the error work returned, unless that only reports the
+// cancellation.
 type Error struct {
 	Signal syscall.Signal
+	work   error
 }
 
 func (e *Error) Error() string {
-	return fmt.Sprintf("interrupted by signal %d (%s)", int(e.Signal), e.Signal)
+	msg := fmt.Sprintf("interrupted by signal %d (%s)", int(e.Signal), e.Signal)
+	if e.work != nil {
+		msg += ": " + e.work.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the error work returned, or nil when it had none to add.
+func (e *Error) Unwrap() error { return e.work }
+
+// Is reports whether target is an interrupt by the same signal, so an *Error
+// carrying work's error still matches the cancellation cause.
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && t.Signal == e.Signal
+}
+
+// withWork returns e carrying err, or e when err adds nothing to it. An err that
+// already reports an interrupt and its failure is returned unchanged.
+func (e *Error) withWork(err error) error {
+	if err == nil || onlyCancellation(err) {
+		return e
+	}
+	prior, ok := errors.AsType[*Error](err)
+	if ok && prior.work != nil && fault.Payload(err).Code == codeInterrupted.String() {
+		return err
+	}
+	return &Error{Signal: e.Signal, work: err}
+}
+
+// onlyCancellation reports whether every innermost error of err is a
+// cancellation, so a failure joined to one is not mistaken for it.
+func onlyCancellation(err error) bool {
+	switch u := err.(type) { //nolint:errorlint // visits each error in the tree itself
+	case interface{ Unwrap() []error }:
+		errs := u.Unwrap()
+		for _, e := range errs {
+			if !onlyCancellation(e) {
+				return false
+			}
+		}
+		return len(errs) > 0
+	case interface{ Unwrap() error }:
+		if inner := u.Unwrap(); inner != nil {
+			return onlyCancellation(inner)
+		}
+	}
+	if e, ok := errors.AsType[*Error](err); ok {
+		return e.work == nil
+	}
+	return errors.Is(err, context.Canceled)
 }
 
 // Code returns INTERRUPTED.
@@ -60,15 +113,18 @@ func (e *Error) Fix() string { return "rerun the command to finish the interrupt
 func (e *Error) ExitCode() int { return codeInterrupted.Exit() }
 
 // Outcome returns the error the CLI's error boundary reports for err, which
-// work returned under ctx: the *Error that cancelled ctx when a signal did,
-// else err. A nil err, or one already printed, is returned unchanged, because
-// work has then already reported its outcome.
+// work returned under ctx.
+//
+// A nil err, or one already printed, is returned unchanged, because work has
+// then already reported its outcome. Otherwise, when a signal cancelled ctx,
+// Outcome returns the *Error that did, carrying err unless err only reports
+// the cancellation. Otherwise it returns err.
 func Outcome(ctx context.Context, err error) error {
 	if err == nil || fault.IsPrinted(err) {
 		return err
 	}
 	if e, ok := errors.AsType[*Error](context.Cause(ctx)); ok {
-		return e
+		return e.withWork(err)
 	}
 	return err
 }
@@ -77,6 +133,7 @@ func Outcome(ctx context.Context, err error) error {
 //
 // When a signal was caught, Run returns its *Error with the exit code pinned
 // at 128+signum by fault.WithFinalExit, whatever work returned, nil included.
+// It carries an unprinted error from work as Outcome's does.
 // That error is marked printed when work returned nil or a printed error,
 // since work has then already reported its outcome. Otherwise Run returns
 // work's error unchanged. Signal handling is process-wide, so Run must not be
@@ -113,11 +170,11 @@ func Run(work func(ctx context.Context) error) error {
 	}
 
 	if e, ok := errors.AsType[*Error](context.Cause(ctx)); ok {
-		final := fault.WithFinalExit(128+int(e.Signal), e)
+		exit := 128 + int(e.Signal)
 		if err == nil || fault.IsPrinted(err) {
-			return fault.MarkPrinted(final)
+			return fault.MarkPrinted(fault.WithFinalExit(exit, e))
 		}
-		return final
+		return fault.WithFinalExit(exit, e.withWork(err))
 	}
 	return err
 }

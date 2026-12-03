@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/p3bot/x/skill/catalog"
@@ -209,9 +208,9 @@ func TestDetectAll(t *testing.T) {
 }
 
 func TestProcessEnv(t *testing.T) {
-	env, err := catalog.ProcessEnv()
-	if err != nil {
-		t.Fatalf("ProcessEnv: %v", err)
+	env := catalog.ProcessEnv()
+	if env.HomeErr != nil || env.WorkingDirErr != nil {
+		t.Fatalf("ProcessEnv errors: home %v, working directory %v", env.HomeErr, env.WorkingDirErr)
 	}
 	home, _ := os.UserHomeDir()
 	wd, _ := os.Getwd()
@@ -230,13 +229,33 @@ func TestProcessEnvUnreadableHome(t *testing.T) {
 		t.Skip("os.UserHomeDir does not read HOME")
 	}
 	t.Setenv("HOME", "")
-	env, err := catalog.ProcessEnv()
-	if err == nil || !strings.Contains(err.Error(), "home directory") {
-		t.Errorf("ProcessEnv error = %v, want one naming the home directory", err)
+	env := catalog.ProcessEnv()
+	if env.HomeErr == nil || env.WorkingDirErr != nil {
+		t.Errorf("ProcessEnv errors: home %v, working directory %v; want only a home error", env.HomeErr, env.WorkingDirErr)
 	}
 	wd, _ := os.Getwd()
 	if env.Home != "" || env.WorkingDir != wd || env.GOOS != runtime.GOOS || env.LookPath == nil {
 		t.Errorf("ProcessEnv() = %+v, want no home, working directory %q, GOOS %q, and a lookup", env, wd, runtime.GOOS)
+	}
+}
+
+func TestProcessEnvUnreadableWorkingDir(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("other systems may still resolve or refuse to remove the working directory")
+	}
+	dir := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(dir)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	env := catalog.ProcessEnv()
+	if env.WorkingDir != "" || env.WorkingDirErr == nil || env.Home != home || env.HomeErr != nil {
+		t.Errorf("ProcessEnv() = %+v, want home %q, no working directory, and only a working directory error", env, home)
 	}
 }
 

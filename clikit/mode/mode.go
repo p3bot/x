@@ -78,8 +78,7 @@ func (e Env) Bool(name string) (bool, error) {
 	case "1", "true", "yes":
 		return true, nil
 	default:
-		return false, fault.New(fault.CodeConfigInvalid,
-			name+" has invalid value (expected one of: 1, 0, true, false, yes, no)",
+		return false, fault.CodeConfigInvalid.New(name+" has invalid value (expected one of: 1, 0, true, false, yes, no)",
 			"unset "+name+" or set it to 1/true/yes/0/false/no",
 		).WithValidValues("1", "0", "true", "false", "yes", "no")
 	}
@@ -123,9 +122,11 @@ func (m Modes) Debug() bool { return m.debug }
 // <CLI>_NO_INPUT and <CLI>_DEBUG with dashes in the name read as underscores.
 //
 // An invalid flags.Color is an INVALID_COLOR error and a malformed CLI-owned
-// variable a CONFIG_INVALID error. On those errors the returned Modes still
-// carry the decoration decision, with an invalid colour read as auto, so the
-// caller can render the error itself as decorated as it should be.
+// variable a CONFIG_INVALID error, unless the matching flag is set, which
+// decides the mode without reading the variable. On those errors the returned
+// Modes still carry the decoration decision, with an invalid colour read as
+// auto, so the caller can render the error itself as decorated as it should
+// be.
 func Detect(cli string, flags Flags, env Env) (Modes, error) {
 	if cli == "" {
 		return Modes{}, errors.New("mode: empty CLI name")
@@ -143,19 +144,25 @@ func Detect(cli string, flags Flags, env Env) (Modes, error) {
 	}
 
 	prefix := strings.ToUpper(strings.ReplaceAll(cli, "-", "_")) + "_"
-	noInput, err := env.Bool(prefix + "NO_INPUT")
+	noInput, err := flagOrEnv(flags.NoInput, env, prefix+"NO_INPUT")
 	if err != nil {
 		return m, err
 	}
-	m.interactive = env.StdinTerminal && !flags.NoInput && !flags.JSON && !noInput
+	m.interactive = env.StdinTerminal && !flags.JSON && !noInput
 
-	m.debug = flags.Debug
-	if !m.debug {
-		if m.debug, err = env.Bool(prefix + "DEBUG"); err != nil {
-			return m, err
-		}
+	if m.debug, err = flagOrEnv(flags.Debug, env, prefix+"DEBUG"); err != nil {
+		return m, err
 	}
 	return m, nil
+}
+
+// flagOrEnv returns true when flag is set, without reading name, so a flag
+// overrides even a malformed variable.
+func flagOrEnv(flag bool, env Env, name string) (bool, error) {
+	if flag {
+		return true, nil
+	}
+	return env.Bool(name)
 }
 
 func validateColor(cli, value string) error {
@@ -163,8 +170,7 @@ func validateColor(cli, value string) error {
 	case "", ColorAuto, ColorAlways, ColorNever:
 		return nil
 	default:
-		return fault.New(fault.CodeInvalidColor,
-			"--color must be one of: auto, always, never",
+		return fault.CodeInvalidColor.New("--color must be one of: auto, always, never",
 			cli+" --color=auto",
 		).WithValidValues(ColorAuto, ColorAlways, ColorNever)
 	}

@@ -34,16 +34,16 @@ func TestPayloadDetails(t *testing.T) {
 		},
 		{
 			name: "fault error supplies details",
-			err:  fault.New("CHECKED_OUT", "live checkout", "check it in").WithDetails([2]string{"checkout_path", "/tmp/c"}),
+			err:  testLocked.New("live checkout", "check it in").WithDetails([2]string{"checkout_path", "/tmp/c"}),
 			want: fault.Details{{"checkout_path", "/tmp/c"}},
 		},
 		{
 			name: "outer coded error does not inherit inner details",
-			err:  fault.New("CONTENDED", "retries exhausted", "retry").WithCause(&lockedErr{}),
+			err:  testLocked.New("retries exhausted", "retry").WithCause(&lockedErr{}),
 		},
 		{
 			name: "an error without details has none",
-			err:  fault.New("NOT_FOUND", "missing", "list"),
+			err:  fault.CodeNotFound.New("missing", "list"),
 		},
 	}
 	for _, tt := range tests {
@@ -57,7 +57,7 @@ func TestPayloadDetails(t *testing.T) {
 
 func TestErrorDetailsAreCopies(t *testing.T) {
 	pairs := [][2]string{{"holder", "ann"}}
-	base := fault.New("LOCKED", "locked", "wait")
+	base := testLocked.New("locked", "wait")
 	err := base.WithDetails(pairs...)
 	pairs[0][1] = "mutated"
 	err.Details()[0][1] = "mutated"
@@ -157,7 +157,7 @@ func TestAmbiguous(t *testing.T) {
 			name:       "candidates within the bound are the valid values, in rank order",
 			candidates: []string{"designs/store", "designs/store-lock"},
 			want: fault.ErrorPayload{
-				Code: fault.CodeAmbiguous, Message: `ambiguous document "store": 2 matches`, Fix: "pick",
+				Code: fault.CodeAmbiguous.String(), ExitCode: fault.ExitUsage, Message: `ambiguous document "store": 2 matches`, Fix: "pick",
 				ValidValues: []string{"designs/store", "designs/store-lock"},
 			},
 		},
@@ -165,7 +165,7 @@ func TestAmbiguous(t *testing.T) {
 			name:       "exactly the bound is still listed",
 			candidates: many[:fault.MaxCandidates],
 			want: fault.ErrorPayload{
-				Code: fault.CodeAmbiguous, Message: `ambiguous document "store": 10 matches`, Fix: "pick",
+				Code: fault.CodeAmbiguous.String(), ExitCode: fault.ExitUsage, Message: `ambiguous document "store": 10 matches`, Fix: "pick",
 				ValidValues: many[:fault.MaxCandidates],
 			},
 		},
@@ -173,7 +173,7 @@ func TestAmbiguous(t *testing.T) {
 			name:       "over the bound reports only the count",
 			candidates: many,
 			want: fault.ErrorPayload{
-				Code: fault.CodeAmbiguous, Message: `ambiguous document "store": 11 matches`, Fix: "narrow",
+				Code: fault.CodeAmbiguous.String(), ExitCode: fault.ExitUsage, Message: `ambiguous document "store": 11 matches`, Fix: "narrow",
 				Details: fault.Details{{"matches", "11"}},
 			},
 		},

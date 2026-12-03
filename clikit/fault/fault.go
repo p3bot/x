@@ -31,36 +31,36 @@ const (
 	ExitConfig     = 78 // Configuration error (sysexits EX_CONFIG)
 )
 
-// Canonical error codes, verbatim from the p3bot CLI design. Each has a fixed
-// exit code and transient value in the canonical table; any other code is a
-// domain code that sets its own exit code.
-const (
-	CodeInvalidArgument    = "INVALID_ARGUMENT"    // Unknown command or flag, malformed flag value, or wrong argument count
-	CodeInputRequired      = "INPUT_REQUIRED"      // Required flag or argument missing with interactive mode off
-	CodeEnvRequired        = "ENV_REQUIRED"        // Required environment variable unset
-	CodeOutputRequired     = "OUTPUT_REQUIRED"     // Binary output under --json without --output
-	CodeInvalidFields      = "INVALID_FIELDS"      // Unknown --fields name; valid values list the field set
-	CodeInvalidColor       = "INVALID_COLOR"       // --color outside auto, always, never
-	CodeAmbiguous          = "AMBIGUOUS"           // A name, prefix, or fragment matches more than one item; see Ambiguous
-	CodeBadRequest         = "BAD_REQUEST"         // Upstream rejected the request as malformed
-	CodeAgentUnknown       = "AGENT_UNKNOWN"       // A skill command named an agent the catalog does not know
-	CodeNoSkillsConcept    = "NO_SKILLS_CONCEPT"   // Named agent has no skills directory
-	CodeNoSkillsRoot       = "NO_SKILLS_ROOT"      // No writable skills root for the target set
-	CodeNoAgents           = "NO_AGENTS"           // No installed agent has a skills concept
-	CodeNotFound           = "NOT_FOUND"           // Resource does not exist
-	CodeUnauthenticated    = "UNAUTHENTICATED"     // No credentials available
-	CodeAuthExpired        = "AUTH_EXPIRED"        // Credentials present but expired or revoked
-	CodePermissionDenied   = "PERMISSION_DENIED"   // Authenticated but not allowed
-	CodeConflict           = "CONFLICT"            // Resource state prevents the operation
-	CodeCursorInvalid      = "CURSOR_INVALID"      // Pagination cursor invalid, expired, or bound to another query
-	CodeRateLimited        = "RATE_LIMITED"        // Upstream quota hit; retry after when known
-	CodeUpstreamError      = "UPSTREAM_ERROR"      // Upstream failed transiently (timeout, unavailable, 5xx)
-	CodeWaitTimeout        = "WAIT_TIMEOUT"        // --wait reached --timeout; the job ID stays in the response
-	CodeCatalogUnavailable = "CATALOG_UNAVAILABLE" // Agent catalog could not be loaded
-	CodeUnknown            = "UNKNOWN"             // Failure the CLI could not classify; also the code of an error that carries none
-	CodeUpstreamRejected   = "UPSTREAM_REJECTED"   // Upstream refused the request for a reason not covered above
-	CodeCatalogInvalid     = "CATALOG_INVALID"     // Agent catalog loaded but failed validation
-	CodeConfigInvalid      = "CONFIG_INVALID"      // Config file, profile store, or CLI-owned env var is malformed
+// Canonical error codes, verbatim from the p3bot CLI design, each with its fixed
+// exit code. Any other code is a domain code, declared with MustDomain. They are
+// never reassigned.
+var (
+	CodeInvalidArgument    = Code{"INVALID_ARGUMENT", ExitUsage}        // Unknown command or flag, malformed flag value, or wrong argument count
+	CodeInputRequired      = Code{"INPUT_REQUIRED", ExitUsage}          // Required flag or argument missing with interactive mode off
+	CodeEnvRequired        = Code{"ENV_REQUIRED", ExitUsage}            // Required environment variable unset
+	CodeOutputRequired     = Code{"OUTPUT_REQUIRED", ExitUsage}         // Binary output under --json without --output
+	CodeInvalidFields      = Code{"INVALID_FIELDS", ExitUsage}          // Unknown --fields name; valid values list the field set
+	CodeInvalidColor       = Code{"INVALID_COLOR", ExitUsage}           // --color outside auto, always, never
+	CodeAmbiguous          = Code{"AMBIGUOUS", ExitUsage}               // A name, prefix, or fragment matches more than one item; see Ambiguous
+	CodeBadRequest         = Code{"BAD_REQUEST", ExitUsage}             // Upstream rejected the request as malformed
+	CodeAgentUnknown       = Code{"AGENT_UNKNOWN", ExitUsage}           // A skill command named an agent the catalog does not know
+	CodeNoSkillsConcept    = Code{"NO_SKILLS_CONCEPT", ExitUsage}       // Named agent has no skills directory
+	CodeNoSkillsRoot       = Code{"NO_SKILLS_ROOT", ExitUsage}          // No writable skills root for the target set
+	CodeNoAgents           = Code{"NO_AGENTS", ExitUsage}               // No installed agent has a skills concept
+	CodeNotFound           = Code{"NOT_FOUND", ExitNotFound}            // Resource does not exist
+	CodeUnauthenticated    = Code{"UNAUTHENTICATED", ExitPermission}    // No credentials available
+	CodeAuthExpired        = Code{"AUTH_EXPIRED", ExitPermission}       // Credentials present but expired or revoked
+	CodePermissionDenied   = Code{"PERMISSION_DENIED", ExitPermission}  // Authenticated but not allowed
+	CodeConflict           = Code{"CONFLICT", ExitConflict}             // Resource state prevents the operation
+	CodeCursorInvalid      = Code{"CURSOR_INVALID", ExitConflict}       // Pagination cursor invalid, expired, or bound to another query
+	CodeRateLimited        = Code{"RATE_LIMITED", ExitTransient}        // Upstream quota hit; retry after when known
+	CodeUpstreamError      = Code{"UPSTREAM_ERROR", ExitTransient}      // Upstream failed transiently (timeout, unavailable, 5xx)
+	CodeWaitTimeout        = Code{"WAIT_TIMEOUT", ExitTransient}        // --wait reached --timeout; the job ID stays in the response
+	CodeCatalogUnavailable = Code{"CATALOG_UNAVAILABLE", ExitTransient} // Agent catalog could not be loaded
+	CodeUnknown            = Code{"UNKNOWN", ExitFailure}               // Failure the CLI could not classify; also the code of an error that carries none
+	CodeUpstreamRejected   = Code{"UPSTREAM_REJECTED", ExitFailure}     // Upstream refused the request for a reason not covered above
+	CodeCatalogInvalid     = Code{"CATALOG_INVALID", ExitFailure}       // Agent catalog loaded but failed validation
+	CodeConfigInvalid      = Code{"CONFIG_INVALID", ExitConfig}         // Config file, profile store, or CLI-owned env var is malformed
 )
 
 // Canonical warning codes, verbatim from the p3bot CLI design. A warning never
@@ -71,40 +71,48 @@ const (
 	WarningDeprecatedField = "DEPRECATED_FIELD" // An envelope field will be removed or renamed; fix shows the new shape
 )
 
-// canonicalExit is the canonical code table. A domain code must not appear
-// here, and warning codes never do.
-var canonicalExit = map[string]int{
-	CodeInvalidArgument:    ExitUsage,
-	CodeInputRequired:      ExitUsage,
-	CodeEnvRequired:        ExitUsage,
-	CodeOutputRequired:     ExitUsage,
-	CodeInvalidFields:      ExitUsage,
-	CodeInvalidColor:       ExitUsage,
-	CodeAmbiguous:          ExitUsage,
-	CodeBadRequest:         ExitUsage,
-	CodeAgentUnknown:       ExitUsage,
-	CodeNoSkillsConcept:    ExitUsage,
-	CodeNoSkillsRoot:       ExitUsage,
-	CodeNoAgents:           ExitUsage,
-	CodeNotFound:           ExitNotFound,
-	CodeUnauthenticated:    ExitPermission,
-	CodeAuthExpired:        ExitPermission,
-	CodePermissionDenied:   ExitPermission,
-	CodeConflict:           ExitConflict,
-	CodeCursorInvalid:      ExitConflict,
-	CodeRateLimited:        ExitTransient,
-	CodeUpstreamError:      ExitTransient,
-	CodeWaitTimeout:        ExitTransient,
-	CodeCatalogUnavailable: ExitTransient,
-	CodeUnknown:            ExitFailure,
-	CodeUpstreamRejected:   ExitFailure,
-	CodeCatalogInvalid:     ExitFailure,
-	CodeConfigInvalid:      ExitConfig,
+// canonicalExit is the canonical code table, by name. A domain code must not
+// appear here, and warning codes never do.
+var canonicalExit = exitsByName(
+	CodeInvalidArgument,
+	CodeInputRequired,
+	CodeEnvRequired,
+	CodeOutputRequired,
+	CodeInvalidFields,
+	CodeInvalidColor,
+	CodeAmbiguous,
+	CodeBadRequest,
+	CodeAgentUnknown,
+	CodeNoSkillsConcept,
+	CodeNoSkillsRoot,
+	CodeNoAgents,
+	CodeNotFound,
+	CodeUnauthenticated,
+	CodeAuthExpired,
+	CodePermissionDenied,
+	CodeConflict,
+	CodeCursorInvalid,
+	CodeRateLimited,
+	CodeUpstreamError,
+	CodeWaitTimeout,
+	CodeCatalogUnavailable,
+	CodeUnknown,
+	CodeUpstreamRejected,
+	CodeCatalogInvalid,
+	CodeConfigInvalid,
+)
+
+func exitsByName(codes ...Code) map[string]int {
+	exits := make(map[string]int, len(codes))
+	for _, c := range codes {
+		exits[c.name] = c.exit
+	}
+	return exits
 }
 
 // IsCanonical reports whether code is in the canonical table, and so takes its
 // exit code from the table whatever ExitCode its error reports. A CLI's tests
-// use it to check that none of its domain codes shadows a canonical one.
+// use it to check that none of its hand-written codes shadows a canonical one.
 func IsCanonical(code string) bool {
 	_, ok := canonicalExit[code]
 	return ok
@@ -217,7 +225,7 @@ func Payload(err error) *ErrorPayload {
 	if err == nil {
 		return nil
 	}
-	p := &ErrorPayload{Code: CodeUnknown, Message: err.Error()}
+	p := &ErrorPayload{Code: CodeUnknown.name, Message: err.Error()}
 	coded, ok := errors.AsType[codedError](err)
 	if !ok {
 		if p.Message == "" {

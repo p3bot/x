@@ -1,6 +1,7 @@
 package skill_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/skill"
 	"github.com/p3bot/x/skill/catalog"
 )
@@ -114,6 +116,68 @@ func TestZeroSkillAndBadLocation(t *testing.T) {
 	}
 	if _, err := newSkill(t).Install(env, skill.Location(7), nil); err == nil {
 		t.Error("Install with an unknown Location succeeded")
+	}
+}
+
+func TestMissingBaseDir(t *testing.T) {
+	homeErr, wdErr := errors.New("home unreadable"), errors.New("working directory unreadable")
+	tests := []struct {
+		name  string
+		loc   skill.Location
+		edit  func(*catalog.Env)
+		fix   string // empty: the operations succeed
+		cause error
+		text  string
+	}{
+		{"no home", skill.Global, func(e *catalog.Env) { e.Home, e.HomeErr, e.GOOS = "", homeErr, "linux" },
+			"set HOME to your home directory and rerun", homeErr, "absolute home directory"},
+		{"no home on windows", skill.Global, func(e *catalog.Env) { e.Home, e.HomeErr, e.GOOS = "", homeErr, "windows" },
+			"set USERPROFILE to your home directory and rerun", homeErr, "absolute home directory"},
+		{"relative home", skill.Global, func(e *catalog.Env) { e.Home, e.GOOS = "rel", "linux" },
+			"set HOME to your home directory and rerun", nil, `got "rel"`},
+		{"no working directory", skill.Local, func(e *catalog.Env) { e.WorkingDir, e.WorkingDirErr = "", wdErr },
+			"change to an existing directory and rerun", wdErr, "absolute working directory"},
+		{"global ignores the working directory", skill.Global,
+			func(e *catalog.Env) { e.WorkingDir, e.WorkingDirErr = "", wdErr }, "", nil, ""},
+		{"local ignores the home directory", skill.Local,
+			func(e *catalog.Env) { e.Home, e.HomeErr = "", homeErr }, "", nil, ""},
+	}
+	ops := []struct {
+		name string
+		run  func(skill.Skill, catalog.Env, skill.Location) error
+	}{
+		{"install", func(s skill.Skill, e catalog.Env, l skill.Location) error { _, err := s.Install(e, l, nil); return err }},
+		{"install named", func(s skill.Skill, e catalog.Env, l skill.Location) error {
+			_, err := s.Install(e, l, []string{"claude-code"})
+			return err
+		}},
+		{"list", func(s skill.Skill, e catalog.Env, l skill.Location) error { _, err := s.List(e, l); return err }},
+		{"uninstall", func(s skill.Skill, e catalog.Env, l skill.Location) error {
+			_, err := s.Uninstall(e, l, nil)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		for _, op := range ops {
+			t.Run(tt.name+"/"+op.name, func(t *testing.T) {
+				env := newEnv(t, "claude-code")
+				tt.edit(&env)
+				err := op.run(newSkill(t), env, tt.loc)
+				if tt.fix == "" {
+					if err != nil {
+						t.Errorf("error = %v, want none", err)
+					}
+					return
+				}
+				assertPayload(t, err, skill.ErrNoSkillsRoot, "NO_SKILLS_ROOT", fault.ExitUsage, tt.fix, nil)
+				if !strings.Contains(err.Error(), tt.text) {
+					t.Errorf("error = %q, want it to contain %q", err, tt.text)
+				}
+				if tt.cause != nil && (!errors.Is(err, tt.cause) || !strings.Contains(err.Error(), tt.cause.Error())) {
+					t.Errorf("error = %v, want it to wrap and show %v", err, tt.cause)
+				}
+			})
+		}
 	}
 }
 

@@ -20,8 +20,8 @@ const MaxCandidates = 10
 func Ambiguous(what, input string, candidates []string, pickFix, narrowFix string) *Error {
 	message := fmt.Sprintf("ambiguous %s %q: %d matches", what, input, len(candidates))
 	if len(candidates) > MaxCandidates {
-		return New(CodeAmbiguous, message, narrowFix).
+		return CodeAmbiguous.New(message, narrowFix).
 			WithDetails([2]string{"matches", strconv.Itoa(len(candidates))})
 	}
-	return New(CodeAmbiguous, message, pickFix).WithValidValues(candidates...)
+	return CodeAmbiguous.New(message, pickFix).WithValidValues(candidates...)
 }

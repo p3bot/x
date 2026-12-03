@@ -1,8 +1,6 @@
 package catalog
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +17,11 @@ type Env struct {
 	// Home replaces a leading ~ and WorkingDir roots relative paths.
 	Home       string
 	WorkingDir string
+	// HomeErr and WorkingDirErr say why Home or WorkingDir could not be read.
+	// Detection ignores them; they explain an empty directory to a caller that
+	// needs it.
+	HomeErr       error
+	WorkingDirErr error
 	// LookPath finds a binary by name, as exec.LookPath does. Nil finds
 	// nothing.
 	LookPath func(file string) (string, error)
@@ -37,23 +40,14 @@ type Env struct {
 }
 
 // ProcessEnv returns the Env of the running process, without search
-// directories or overrides. When the home or working directory cannot be
-// read the error says which, and that field is empty in the returned Env,
-// which remains usable.
-func ProcessEnv() (Env, error) {
+// directories or overrides. A home or working directory that cannot be read is
+// empty, with the reason in HomeErr or WorkingDirErr, and the Env remains
+// usable for paths that do not depend on it.
+func ProcessEnv() Env {
 	env := Env{LookPath: exec.LookPath, GOOS: runtime.GOOS}
-	var errs []error
-	home, err := os.UserHomeDir()
-	if err != nil {
-		errs = append(errs, fmt.Errorf("home directory: %w", err))
-	}
-	env.Home = home
-	wd, err := os.Getwd()
-	if err != nil {
-		errs = append(errs, fmt.Errorf("working directory: %w", err))
-	}
-	env.WorkingDir = wd
-	return env, errors.Join(errs...)
+	env.Home, env.HomeErr = os.UserHomeDir()
+	env.WorkingDir, env.WorkingDirErr = os.Getwd()
+	return env
 }
 
 // Detection is what detecting one agent found. Paths resolve the same

@@ -10,7 +10,7 @@ import (
 
 var testLocked = fault.MustDomain("TEST_LOCKED", fault.ExitConflict)
 
-func TestDomainCode(t *testing.T) {
+func TestCode(t *testing.T) {
 	err := fmt.Errorf("checkout: %w", testLocked.New("store is locked", "wait"))
 	p := fault.Payload(err)
 	if p.Code != "TEST_LOCKED" || p.Fix != "wait" || p.Exit() != fault.ExitConflict {
@@ -27,7 +27,7 @@ func TestMustDomainRejects(t *testing.T) {
 		exit       int
 		want       string
 	}{
-		{"canonical name", fault.CodeConflict, fault.ExitConflict, "shadows a canonical code"},
+		{"canonical name", fault.CodeConflict.String(), fault.ExitConflict, "shadows a canonical code"},
 		{"lowercase", "test_lower", fault.ExitUsage, "UPPER_SNAKE_CASE"},
 		{"double underscore", "TEST__X", fault.ExitUsage, "UPPER_SNAKE_CASE"},
 		{"trailing underscore", "TEST_X_", fault.ExitUsage, "UPPER_SNAKE_CASE"},

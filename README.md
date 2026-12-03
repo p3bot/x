@@ -65,7 +65,7 @@ func (e lockedError) Details() [][2]string {
 }
 ```
 
-A domain code is declared once, by the package that raises it, with `fault.MustDomain`. The declaration binds the exit code and fails at start for a name that is not UPPER_SNAKE_CASE, a canonical name, or an exit code outside the taxonomy. `DomainCode.New` is the only way a `fault.Error` carries a domain exit code, and `ErrorPayload.Exit` turns a domain exit code outside the taxonomy into 1, including one from a hand-written `ExitCode()` method. `fault` does not detect a name declared twice: single ownership is a rule each author keeps, and a repeat with a different exit code is not reported. A CLI returns a shared module's coded errors unchanged and never declares their codes again:
+A domain code is declared once, by the package that raises it, with `fault.MustDomain`. The declaration binds the exit code and fails at start for a name that is not UPPER_SNAKE_CASE, a canonical name, or an exit code outside the taxonomy. A `fault.Error` is built only by `New` on a `fault.Code`, canonical or declared, so a misspelled or undeclared code does not compile: `fault.CodeNotFound.New(message, fix)`. A hand-written error type can still return any exit code. `ErrorPayload.Exit` turns one outside the taxonomy into 1. `fault` does not detect a name declared twice: single ownership is a rule each author keeps, and a repeat with a different exit code is not reported. A CLI returns a shared module's coded errors unchanged and never declares their codes again:
 
 ```go
 var codeBranchLocked = fault.MustDomain("BRANCH_LOCKED", fault.ExitConflict)
@@ -87,7 +87,7 @@ func main() {
 }
 ```
 
-Work usually returns the cancellation error it saw when a signal arrives. The error boundary passes its error through `interrupt.Outcome`, so an interrupted run reports the `INTERRUPTED` code, owned by `clikit/interrupt`, rather than an `UNKNOWN` cancellation; the process still exits 128+signum:
+Work usually returns the cancellation error it saw when a signal arrives. The error boundary passes its error through `interrupt.Outcome`, so an interrupted run reports the `INTERRUPTED` code, owned by `clikit/interrupt`, rather than an `UNKNOWN` cancellation. A failure other than the cancellation, such as a failed cleanup, is wrapped and shown after it. The process still exits 128+signum:
 
 ```go
 return out.Err(interrupt.Outcome(ctx, err))
@@ -95,38 +95,18 @@ return out.Err(interrupt.Outcome(ctx, err))
 
 A CLI's skill commands are thin calls into `skill`. Its errors already carry their code and fix, so the CLI's error boundary passes them through.
 
-`catalog.ProcessEnv` reports a home or working directory it cannot read and leaves that field empty. `skill` skips the roots it cannot resolve, so `List` and `Uninstall` would then succeed with nothing. Install, list, and uninstall each build their `Env` through a check that the directory their location needs is there: the home directory for `skill.Global`, the working directory for `skill.Local`.
+`catalog.ProcessEnv` leaves a home or working directory it cannot read empty and records the reason in `HomeErr` or `WorkingDirErr`. `Install`, `List`, and `Uninstall` return `NO_SKILLS_ROOT` when the directory their location needs is missing: the home directory for `skill.Global`, the working directory for `skill.Local`. The other directory may be missing.
 
 ```go
 //go:embed skill.md
 var skillText string
-
-// skillEnv returns the process Env, or an error when the directory that holds
-// the skills roots of loc is unusable. The other directory may be missing.
-func skillEnv(loc skill.Location) (catalog.Env, error) {
-	env, err := catalog.ProcessEnv()
-	name, dir := "home", env.Home
-	if loc == skill.Local {
-		name, dir = "working", env.WorkingDir
-	}
-	if !filepath.IsAbs(dir) {
-		missing := fmt.Errorf("%v skills roots need an absolute %s directory, got %q", loc, name, dir)
-		return env, errors.Join(missing, err)
-	}
-	return env, nil
-}
 
 func runSkillInstall(cmd *cobra.Command, args []string) error {
 	s, err := skill.New("mycli", skillText)
 	if err != nil {
 		return err
 	}
-	// skill list and skill uninstall start with the same call.
-	env, err := skillEnv(skill.Global)
-	if err != nil {
-		return err
-	}
-	written, err := s.Install(env, skill.Global, args)
+	written, err := s.Install(catalog.ProcessEnv(), skill.Global, args)
 	for _, path := range written {
 		fmt.Fprintln(cmd.OutOrStdout(), path)
 	}

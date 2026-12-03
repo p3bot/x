@@ -1,8 +1,12 @@
 package fault
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -51,14 +55,33 @@ func TestCanonicalTable(t *testing.T) {
 	}
 }
 
+// TestEveryCanonicalCodeIsInTable fails for a Code variable missing from the
+// table, which MustDomain would then let a domain code shadow.
+func TestEveryCanonicalCodeIsInTable(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "fault.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := 0
+	ast.Inspect(file, func(n ast.Node) bool {
+		if spec, ok := n.(*ast.ValueSpec); ok && strings.HasPrefix(spec.Names[0].Name, "Code") {
+			declared++
+		}
+		return true
+	})
+	if declared != len(canonicalExit) {
+		t.Errorf("fault.go declares %d Code variables, the table has %d", declared, len(canonicalExit))
+	}
+}
+
 func TestIsCanonical(t *testing.T) {
 	tests := []struct {
 		code string
 		want bool
 	}{
-		{CodeInvalidArgument, true},
-		{CodeConfigInvalid, true},
-		{CodeUnknown, true},
+		{CodeInvalidArgument.name, true},
+		{CodeConfigInvalid.name, true},
+		{CodeUnknown.name, true},
 		{"TIMEOUT", false},
 		{"invalid_argument", false},
 		{"", false},

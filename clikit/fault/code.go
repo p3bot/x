@@ -5,10 +5,12 @@ import (
 	"slices"
 )
 
-// DomainCode is a domain error code bound to the exit code a failure with it
-// ends in. The package that raises the condition owns the code: a CLI's own
-// package, or a shared module the CLI returns errors from unchanged.
-type DomainCode struct {
+// Code is an error code bound to the exit code a failure with it ends in. It is
+// one of the canonical codes, or a domain code declared with MustDomain. The
+// package that raises a domain condition owns its code: a CLI's own package, or
+// a shared module the CLI returns errors from unchanged. The zero Code reads as
+// CodeUnknown in a payload.
+type Code struct {
 	name string
 	exit int
 }
@@ -26,11 +28,11 @@ func isDomainExit(exit int) bool { return slices.Contains(domainExits, exit) }
 //
 // A name declared twice is not detected. Single ownership of a code is a rule
 // each author keeps, and a repeat with a different exit code is not reported.
-func MustDomain(name string, exit int) DomainCode {
+func MustDomain(name string, exit int) Code {
 	if err := validateDomain(name, exit); err != nil {
 		panic(err)
 	}
-	return DomainCode{name: name, exit: exit}
+	return Code{name: name, exit: exit}
 }
 
 func validateDomain(name string, exit int) error {
@@ -62,12 +64,12 @@ func upperSnake(s string) bool {
 }
 
 // New returns an error with c's code and exit code, message, and fix.
-func (c DomainCode) New(message, fix string) *Error {
-	return &Error{code: c.name, message: message, fix: fix, exitCode: c.exit}
+func (c Code) New(message, fix string) *Error {
+	return &Error{code: c, message: message, fix: fix}
 }
 
 // String returns the code as it appears in an error payload.
-func (c DomainCode) String() string { return c.name }
+func (c Code) String() string { return c.name }
 
 // Exit returns the process exit code of an error with c.
-func (c DomainCode) Exit() int { return c.exit }
+func (c Code) Exit() int { return c.exit }

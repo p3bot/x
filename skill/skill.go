@@ -14,8 +14,11 @@ package skill
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/p3bot/x/skill/catalog"
 )
 
 // FileName is the skill's entry file inside <root>/<id>/.
@@ -82,14 +85,25 @@ func (l Location) String() string {
 	return fmt.Sprintf("Location(%d)", int(l))
 }
 
-// check rejects a zero Skill and an unknown Location before an operation
-// builds a path from them.
-func (s Skill) check(loc Location) error {
+// check rejects a zero Skill, an unknown Location, and an env without the
+// directory loc's roots start from. Every root would resolve empty without that
+// directory, which reads as nothing installed.
+func (s Skill) check(env catalog.Env, loc Location) error {
 	if s.id == "" {
 		return errors.New("skill: zero Skill; build one with New")
 	}
 	if loc != Global && loc != Local {
 		return fmt.Errorf("skill: unknown %v", loc)
+	}
+	name, dir, cause, fix := "home", env.Home, env.HomeErr, "set HOME to your home directory and rerun"
+	if env.GOOS == "windows" {
+		fix = "set USERPROFILE to your home directory and rerun"
+	}
+	if loc == Local {
+		name, dir, cause, fix = "working", env.WorkingDir, env.WorkingDirErr, "change to an existing directory and rerun"
+	}
+	if !filepath.IsAbs(dir) {
+		return errNoBaseDir(loc, name, dir, fix, cause)
 	}
 	return nil
 }

@@ -23,8 +23,10 @@ import (
 // Every root is checked before any is written, so a foreign copy at any root
 // fails with ErrForeignCopy and writes nothing. A failure while writing
 // returns the paths already written with the error.
+//
+// It returns ErrNoSkillsRoot when env lacks the directory loc's roots start from.
 func (s Skill) Install(env catalog.Env, loc Location, agents []string) ([]string, error) {
-	if err := s.check(loc); err != nil {
+	if err := s.check(env, loc); err != nil {
 		return nil, err
 	}
 	targets, err := s.selectTargets(env, opInstall, agents)

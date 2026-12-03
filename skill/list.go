@@ -18,10 +18,11 @@ type Copy struct {
 // List returns the owned copies at loc, sorted by path: every candidate root
 // of an installed agent with a skills concept whose <root>/<id> passes the
 // ownership rule that Install and Uninstall apply. A foreign copy is not
-// listed. It is empty, not an error, when nothing is installed or no agent is,
-// and returns the error when a skill directory cannot be inspected.
+// listed. It is empty, not an error, when nothing is installed or no agent is.
+// It returns ErrNoSkillsRoot when env lacks the directory loc's roots start
+// from, and the error when a skill directory cannot be inspected.
 func (s Skill) List(env catalog.Env, loc Location) ([]Copy, error) {
-	if err := s.check(loc); err != nil {
+	if err := s.check(env, loc); err != nil {
 		return nil, err
 	}
 	owned := make(map[string]bool)

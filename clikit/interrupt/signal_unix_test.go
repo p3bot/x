@@ -49,12 +49,13 @@ func TestRunSignal(t *testing.T) {
 		ret         error
 		wantExit    int
 		wantPrinted bool
+		wantCarried bool
 	}{
-		{"SIGINT, work returns nil", syscall.SIGINT, nil, 130, true},
-		{"SIGTERM, work returns nil", syscall.SIGTERM, nil, 143, true},
-		{"SIGINT, work returns ctx.Err", syscall.SIGINT, context.Canceled, 130, false},
-		{"SIGTERM, work returns a coded error", syscall.SIGTERM, fault.New("WAIT_TIMEOUT", "gave up", "retry"), 143, false},
-		{"SIGINT, work returns a printed error", syscall.SIGINT, fault.MarkPrinted(context.Canceled), 130, true},
+		{"SIGINT, work returns nil", syscall.SIGINT, nil, 130, true, false},
+		{"SIGTERM, work returns nil", syscall.SIGTERM, nil, 143, true, false},
+		{"SIGINT, work returns ctx.Err", syscall.SIGINT, context.Canceled, 130, false, false},
+		{"SIGTERM, work returns a coded error", syscall.SIGTERM, fault.CodeWaitTimeout.New("gave up", "retry"), 143, false, true},
+		{"SIGINT, work returns a printed error", syscall.SIGINT, fault.MarkPrinted(context.Canceled), 130, true, false},
 	}
 	for _, tt := range tests {
 		var cause error
@@ -74,6 +75,9 @@ func TestRunSignal(t *testing.T) {
 		var returned *interrupt.Error
 		if !errors.As(err, &returned) || returned.Signal != tt.sig {
 			t.Errorf("%s: Run = %v, want *interrupt.Error for %v", tt.name, err, tt.sig)
+		}
+		if got := tt.ret != nil && errors.Is(err, tt.ret); got != tt.wantCarried {
+			t.Errorf("%s: Run = %v, carries work's error = %v, want %v", tt.name, err, got, tt.wantCarried)
 		}
 		if got := fault.ExitCode(err); got != tt.wantExit {
 			t.Errorf("%s: exit %d, want %d", tt.name, got, tt.wantExit)
