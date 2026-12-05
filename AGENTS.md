@@ -46,6 +46,8 @@ Warning: catalog freeze. Until start reads `skill/catalog` instead of the agentd
 
 The module is released with a root `vX.Y.Z` tag, starting at `v0.1.0`. The `v` is required. It stays on v0 until three CLIs have migrated; from v2 the module path gains `/v2`.
 
+Make each release tag annotated, with `git tag -a vX.Y.Z -m "<summary of the release>"`. Tags up to `v0.4.0` are lightweight; leave them, since replacing a published tag needs a force-push that clones do not pick up.
+
 ## Dependencies
 
 The depguard rules in `.golangci.yml` are the allowlist, and `golangci-lint run` enforces it:
