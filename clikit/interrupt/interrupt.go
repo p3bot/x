@@ -68,9 +68,16 @@ func (e *Error) Is(target error) bool {
 }
 
 // withWork returns e carrying err, or e when err adds nothing to it. An err that
-// already reports an interrupt and its failure is returned unchanged.
+// already reports an interrupt and its failure is returned unchanged. When err
+// only reports the cancellation but carries a result, e carries that result.
 func (e *Error) withWork(err error) error {
-	if err == nil || onlyCancellation(err) {
+	if err == nil {
+		return e
+	}
+	if onlyCancellation(err) {
+		if v, warnings, ok := fault.Result(err); ok {
+			return fault.WithResult(e, v, warnings...)
+		}
 		return e
 	}
 	prior, ok := errors.AsType[*Error](err)
@@ -118,7 +125,10 @@ func (e *Error) ExitCode() int { return codeInterrupted.Exit() }
 // A nil err, or one already printed, is returned unchanged, because work has
 // then already reported its outcome. Otherwise, when a signal cancelled ctx,
 // Outcome returns the *Error that did, carrying err unless err only reports
-// the cancellation. Otherwise it returns err.
+// the cancellation. Otherwise it returns err. A result err carries from
+// fault.WithResult survives either way: when err only reports the
+// cancellation, the *Error is returned wrapped by fault.WithResult with that
+// result and its warnings.
 func Outcome(ctx context.Context, err error) error {
 	if err == nil || fault.IsPrinted(err) {
 		return err

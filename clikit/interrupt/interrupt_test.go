@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"syscall"
 	"testing"
 
@@ -131,6 +132,44 @@ func TestOutcome(t *testing.T) {
 		p := fault.Payload(got)
 		if p.Code != "INTERRUPTED" || p.Exit() != fault.ExitFailure {
 			t.Errorf("%s: payload code %s exit %d, want INTERRUPTED exit 1", tt.name, p.Code, p.Exit())
+		}
+	}
+}
+
+func TestOutcomeKeepsResult(t *testing.T) {
+	signalled, cancel := context.WithCancelCause(context.Background())
+	sig := &interrupt.Error{Signal: syscall.SIGTERM}
+	cancel(sig)
+	partial := fault.MustDomain("PARTIAL_FAILURE", fault.ExitFailure).New("1 of 2 tools failed", "")
+	warn := fault.WarningPayload{Code: "SKIPPED", Message: "kagi already installed"}
+	const base = "interrupted by signal 15 (terminated)"
+
+	for _, tt := range []struct {
+		name     string
+		ctx      context.Context
+		err      error
+		wantMsg  string
+		wraps    error
+		wantCode string
+	}{
+		{"cancellation", signalled, fault.WithResult(context.Canceled, "tk", warn), base, sig, "INTERRUPTED"},
+		{"wrapped cancellation", signalled, fmt.Errorf("install: %w", fault.WithResult(context.Canceled, "tk", warn)), base, sig, "INTERRUPTED"},
+		{"failure", signalled, fault.WithResult(partial, "tk", warn), base + ": 1 of 2 tools failed", partial, "INTERRUPTED"},
+		{"no signal", context.Background(), fault.WithResult(partial, "tk", warn), "1 of 2 tools failed", partial, "PARTIAL_FAILURE"},
+	} {
+		got := interrupt.Outcome(tt.ctx, tt.err)
+		if got.Error() != tt.wantMsg || !errors.Is(got, tt.wraps) {
+			t.Errorf("%s: Outcome = %q, want %q wrapping %v", tt.name, got, tt.wantMsg, tt.wraps)
+		}
+		if code := fault.Payload(got).Code; code != tt.wantCode {
+			t.Errorf("%s: payload code = %s, want %s", tt.name, code, tt.wantCode)
+		}
+		if _, ok := errors.AsType[*interrupt.Error](got); ok != (tt.wantCode == "INTERRUPTED") {
+			t.Errorf("%s: errors.As(*interrupt.Error) = %v", tt.name, ok)
+		}
+		v, warnings, ok := fault.Result(got)
+		if !ok || v != "tk" || !reflect.DeepEqual(warnings, []fault.WarningPayload{warn}) {
+			t.Errorf("%s: Result = %v, %v, %v; want tk with the warning", tt.name, v, warnings, ok)
 		}
 	}
 }

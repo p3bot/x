@@ -3,6 +3,11 @@
 // declarations, and the coded-error interfaces any package can implement to
 // describe its errors.
 //
+// Wrappers mark an error without changing its payload: WithFinalExit pins the
+// exit code, MarkPrinted records that it was written, and WithResult carries
+// the result and warnings of a command that failed part-way, which Result
+// reads back for the error reply.
+//
 // The coded-error interfaces (Coder, Fixer, ValidValuer, RetryAfterer,
 // ExitCoder, and Detailer) are frozen from v0.1.0, v0 included. A method is never
 // renamed, retyped, or merged into another interface, and a new payload

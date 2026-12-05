@@ -91,6 +91,37 @@ func TestRunSignal(t *testing.T) {
 	}
 }
 
+func TestRunSignalKeepsResult(t *testing.T) {
+	partial := fault.MustDomain("PARTIAL_FAILURE", fault.ExitFailure).New("1 of 2 tools failed", "")
+	tests := []struct {
+		name    string
+		ret     error
+		wantMsg string
+	}{
+		{"cancellation", fault.WithResult(context.Canceled, "tk"), "interrupted by signal 2 (interrupt)"},
+		{"failure", fault.WithResult(partial, "tk"), "interrupted by signal 2 (interrupt): 1 of 2 tools failed"},
+	}
+	for _, tt := range tests {
+		err := interrupt.Run(func(ctx context.Context) error {
+			signalSelf(t, syscall.SIGINT)
+			waitDone(t, ctx.Done())
+			return tt.ret
+		})
+		if got := fault.ExitCode(err); got != 130 {
+			t.Errorf("%s: exit %d, want 130", tt.name, got)
+		}
+		if code := fault.Payload(err).Code; code != "INTERRUPTED" {
+			t.Errorf("%s: payload code = %q, want INTERRUPTED", tt.name, code)
+		}
+		if err.Error() != tt.wantMsg {
+			t.Errorf("%s: Run = %q, want %q", tt.name, err, tt.wantMsg)
+		}
+		if v, _, ok := fault.Result(err); !ok || v != "tk" {
+			t.Errorf("%s: Result = %v, %v; want tk", tt.name, v, ok)
+		}
+	}
+}
+
 // TestBoundaryReportsInterrupt runs the documented flow: work returns the
 // cancellation it saw, and the error boundary prints it through Outcome.
 func TestBoundaryReportsInterrupt(t *testing.T) {

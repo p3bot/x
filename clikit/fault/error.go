@@ -120,3 +120,37 @@ func IsPrinted(err error) bool {
 	_, ok := errors.AsType[*printedError](err)
 	return ok
 }
+
+// resultError carries a command's result and warnings on the error it failed
+// with, for the error boundary to report together.
+type resultError struct {
+	err      error
+	result   any
+	warnings []WarningPayload
+}
+
+func (e *resultError) Error() string { return e.err.Error() }
+func (e *resultError) Unwrap() error { return e.err }
+
+// WithResult returns an error that wraps err and carries v and the warnings,
+// so a command that fails part-way still reports what it did. Error and Unwrap
+// pass through to err, so Payload, ExitCode, errors.Is, and errors.As see err
+// unchanged; Result reads v and the warnings back. It panics on a nil err,
+// because a result without an error is a success and belongs in Output.Data.
+func WithResult(err error, v any, warnings ...WarningPayload) error {
+	if err == nil {
+		panic("fault: WithResult with a nil error")
+	}
+	return &resultError{err: err, result: v, warnings: slices.Clone(warnings)}
+}
+
+// Result returns the result and warnings carried by the first error in err's
+// chain created by WithResult, so the outermost carrier wins, and reports
+// whether there was one. The warnings are a copy.
+func Result(err error) (v any, warnings []WarningPayload, ok bool) {
+	e, ok := errors.AsType[*resultError](err)
+	if !ok {
+		return nil, nil, false
+	}
+	return e.result, slices.Clone(e.warnings), true
+}

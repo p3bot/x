@@ -15,9 +15,9 @@ clikit packages:
 
 | Package | What it provides |
 | --- | --- |
-| `clikit/fault` | Exit code constants, the error and warning payloads with their details, the canonical error-code table, the coded-error interfaces, `fault.Ambiguous` for an input that matches more than one item, and `fault.ExitCode(err)` for `main` |
+| `clikit/fault` | Exit code constants, the error and warning payloads with their details, the canonical error-code table, the coded-error interfaces, `fault.Ambiguous` for an input that matches more than one item, `fault.WithResult` to carry a partial result on an error, and `fault.ExitCode(err)` for `main` |
 | `clikit/mode` | Detection of interactive, decorated, animated, and debug modes from flags and the environment, and the colour switch for `fatih/color` |
-| `clikit/output` | An `Output` value per invocation that writes results, errors, warnings, notices, hints, and progress in text or JSON |
+| `clikit/output` | An `Output` value per invocation that writes results, errors, warnings, notices, hints, and progress in text or JSON, and an error together with the result it carries |
 | `clikit/interrupt` | `interrupt.Run` for `main`: a context cancelled by SIGINT or SIGTERM, a second signal that kills, and the 128+signum exit code; `interrupt.Outcome` so an interrupted run reports `INTERRUPTED` |
 | `clikit/duration` | Parse and format the duration grammar (`30s`, `1h30m`, `7d`, `0`), and a flag value for cobra/pflag |
 | `clikit/version` | The reported version from a CLI's ldflags value or the module build info, plus the VCS revision and time for diagnostics |
@@ -91,6 +91,15 @@ Work usually returns the cancellation error it saw when a signal arrives. The er
 
 ```go
 return out.Err(interrupt.Outcome(ctx, err))
+```
+
+A command that acts on several items and fails part-way still reports what it did. It returns its error wrapped by `fault.WithResult` with the result and warnings it would have passed to `Output.Data`, and `fault.Result` reads them back. `Output.Err` then writes one reply: with `--json`, one envelope with `status` `error`, `error`, `data`, and `warnings`; in text mode, the result on stdout, then the warnings and the error on stderr. The code and exit code are the wrapped error's, and an interrupted run keeps the result:
+
+```go
+if failed > 0 {
+	return fault.WithResult(codePartialFailure.New(msg, fix), report, warnings...)
+}
+return out.Data(report, warnings...)
 ```
 
 A CLI's skill commands are thin calls into `skill`. Its errors already carry their code and fix, so the CLI's error boundary passes them through.

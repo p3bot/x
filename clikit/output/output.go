@@ -2,6 +2,10 @@
 // hints, and progress, honouring its runtime modes: text by default, the JSON
 // envelope when JSON is on.
 //
+// Data writes a success and Err a failure, each as one reply. A failure that
+// carries a result from fault.WithResult is one reply too: with JSON on, its
+// envelope holds status error, the error, data, and warnings.
+//
 // An Output is built once per invocation and passed to commands; the package
 // keeps no state of its own.
 package output
@@ -10,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/fatih/color"
@@ -50,12 +55,7 @@ func New(stdout, stderr io.Writer, m mode.Modes) *Output {
 // warnings form one envelope on stdout. It returns rendering and write
 // failures, so a lost result never exits 0.
 func (o *Output) Data(v any, warnings ...fault.WarningPayload) error {
-	if p, ok := v.(*Page); ok {
-		v = nil
-		if p != nil {
-			v = *p
-		}
-	}
+	v = derefPage(v)
 	if o.modes.JSON() {
 		return o.writeEnvelope(okEnvelope(v, warnings))
 	}
@@ -66,6 +66,18 @@ func (o *Output) Data(v any, warnings ...fault.WarningPayload) error {
 		o.Warning(w)
 	}
 	return nil
+}
+
+// derefPage turns a *Page into the Page it points to, or nil, so the
+// renderers see one form.
+func derefPage(v any) any {
+	if p, ok := v.(*Page); ok {
+		if p == nil {
+			return nil
+		}
+		return *p
+	}
+	return v
 }
 
 func (o *Output) renderText(v any) error {
@@ -110,30 +122,119 @@ func (o *Output) renderPage(p Page) error {
 // Err writes err's payload and returns an error that wraps err, fixes the
 // exit code at fault.ExitCode(err), and is marked printed. An exit code
 // already fixed in err's chain, such as 128+signum, stands; otherwise the
-// payload's applies. In text mode the payload goes to stderr as
-// "Error: <message>" with Code, Accepted, Retry after, one line per detail,
-// and Fix last; with JSON on it is one envelope on stdout, falling back to
-// the text form when stdout fails. An error already printed is returned
-// unchanged, and nil returns nil.
+// payload's applies. An error already printed is returned unchanged, and nil
+// returns nil.
+//
+// In text mode the payload goes to stderr as "Error: <message>" with Code,
+// Accepted, Retry after, one line per detail, and Fix last. With JSON on it is
+// one envelope on stdout with status error, falling back to the text form on
+// stderr when stdout fails.
+//
+// When err carries a result from fault.WithResult, the reply holds it too. In
+// text mode the result goes to stdout as Data renders it, then each warning to
+// stderr unless quiet, then the error. With JSON on the result and warnings
+// join the error in the one envelope, which never carries next. A result that
+// fails to render or encode adds a result detail to the printed error, and
+// never changes the error returned; with JSON on, the envelope then goes
+// without data. When that JSON reply falls back to stderr, the carried result
+// is not written, and a result detail says why.
 func (o *Output) Err(err error) error {
 	if err == nil || fault.IsPrinted(err) {
 		return err
 	}
 	p := fault.Payload(err)
-	if !o.modes.JSON() || o.writeEnvelope(envelope{Status: statusError, Error: p}) != nil {
-		lines := [][2]string{{"Code", p.Code}}
-		if len(p.ValidValues) > 0 {
-			lines = append(lines, [2]string{"Accepted", strings.Join(p.ValidValues, ", ")})
+	v, warnings, _ := fault.Result(err)
+	v = derefPage(v)
+	if o.modes.JSON() {
+		written, encodedDetail, writeErr := o.writeErrorEnvelope(p, v, warnings)
+		if !written {
+			if writeErr != nil && v != nil && !encodedDetail {
+				p.Details = withResultDetail(p.Details, "writing failed: "+writeErr.Error())
+			}
+			o.writeErrorText(p, warnings)
 		}
-		writeDiagnostic(o.stderr, o.errStyle.Sprint("Error: "+cleanText(p.Message))+"\n")
-		o.writeDetail(append(lines, tail(p.RetryAfter, p.Details, p.Fix)...))
+	} else {
+		if detail := guardResult("rendering", func() error { return o.renderText(v) }); detail != "" {
+			p.Details = withResultDetail(p.Details, detail)
+		}
+		o.writeErrorText(p, warnings)
 	}
 	return fault.MarkPrinted(fault.WithFinalExit(fault.ExitCode(err), err))
 }
 
+// writeErrorEnvelope writes p, v, and the warnings as one envelope on stdout.
+// written reports whether that write landed. encodedDetail reports whether
+// this call already set the result detail from an encoding failure. writeErr
+// is set only when a write was attempted and failed. When v cannot be encoded,
+// the envelope goes without data and p gains that failure as its result detail.
+func (o *Output) writeErrorEnvelope(p *fault.ErrorPayload, v any, warnings []fault.WarningPayload) (written bool, encodedDetail bool, writeErr error) {
+	env := envelope{Status: statusError, Data: v, Error: p, Warnings: warnings}
+	var data []byte
+	detail := guardResult("encoding", func() (err error) {
+		data, err = encodeEnvelope(env)
+		return err
+	})
+	if detail != "" {
+		if v == nil {
+			return false, false, nil
+		}
+		p.Details = withResultDetail(p.Details, detail)
+		env.Data = nil
+		var err error
+		if data, err = encodeEnvelope(env); err != nil {
+			return false, true, nil
+		}
+		encodedDetail = true
+	}
+	if err := o.writeEncoded(data); err != nil {
+		return false, encodedDetail, err
+	}
+	return true, encodedDetail, nil
+}
+
+// guardResult runs f, which renders or encodes a carried result, and returns
+// its failure as the result detail, or "" when it succeeded. It recovers a
+// panic, because the result's own code must never stop Err printing the error.
+func guardResult(stage string, f func() error) (detail string) {
+	defer func() {
+		if r := recover(); r != nil {
+			detail = fmt.Sprintf("%s panicked: %v", stage, r)
+		}
+	}()
+	if err := f(); err != nil {
+		return stage + " failed: " + err.Error()
+	}
+	return ""
+}
+
+// writeErrorText writes each warning, then p as the error block, to stderr.
+func (o *Output) writeErrorText(p *fault.ErrorPayload, warnings []fault.WarningPayload) {
+	for _, w := range warnings {
+		o.Warning(w)
+	}
+	lines := [][2]string{{"Code", p.Code}}
+	if len(p.ValidValues) > 0 {
+		lines = append(lines, [2]string{"Accepted", strings.Join(p.ValidValues, ", ")})
+	}
+	writeDiagnostic(o.stderr, o.errStyle.Sprint("Error: "+cleanText(p.Message))+"\n")
+	o.writeDetail(append(lines, tail(p.RetryAfter, p.Details, p.Fix)...))
+}
+
+// resultDetailKey names the detail that reports a carried result Err could
+// not write.
+const resultDetailKey = "result"
+
+// withResultDetail returns d with msg as its result detail, replacing any the
+// error already had, since Details keeps the first of a repeated key.
+func withResultDetail(d fault.Details, msg string) fault.Details {
+	d = slices.DeleteFunc(slices.Clone(d), func(pair [2]string) bool { return pair[0] == resultDetailKey })
+	return append(d, [2]string{resultDetailKey, msg})
+}
+
 // Warning writes w to stderr unless quiet, with its Retry after, details, and
-// Fix when set. A warning that belongs to a result rides in Data instead, which puts it
-// in the envelope when JSON is on.
+// Fix when set. A warning that belongs to a result rides with it instead, in
+// Data or in a fault.WithResult error passed to Err, which puts it in the
+// envelope when JSON is on.
 func (o *Output) Warning(w fault.WarningPayload) {
 	if o.modes.Quiet() {
 		return
@@ -220,10 +321,18 @@ func okEnvelope(v any, warnings []fault.WarningPayload) envelope {
 }
 
 func (o *Output) writeEnvelope(env envelope) error {
-	data, err := json.MarshalIndent(env, "", "  ")
+	data, err := encodeEnvelope(env)
 	if err != nil {
 		return fmt.Errorf("encoding envelope: %w", err)
 	}
-	_, err = fmt.Fprintln(o.stdout, string(data))
+	return o.writeEncoded(data)
+}
+
+func encodeEnvelope(env envelope) ([]byte, error) {
+	return json.MarshalIndent(env, "", "  ")
+}
+
+func (o *Output) writeEncoded(data []byte) error {
+	_, err := fmt.Fprintln(o.stdout, string(data))
 	return err
 }

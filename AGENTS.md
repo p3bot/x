@@ -62,6 +62,7 @@ Any other directory is held to the standard library until it gets its own rule. 
 - No package-level mutable state in `output`. A CLI builds one `Output` per invocation
 - `interrupt` holds no mutable package state; `fault.ExitCode` stays the single exit decision `main` makes
 - `fault` changes no package state after start. The `Code` variables are never reassigned. `ErrorPayload.Exit` holds every payload-derived exit code to the taxonomy, whoever implements `ExitCoder`, and `Payload` reads a code that is not UPPER_SNAKE_CASE as `UNKNOWN`, whoever implements `Coder`; `MustDomain` rejects both earlier, at declaration; `WithFinalExit` pins a decided code, such as 128+signum, unchecked
+- `fault.WithResult` carries a result and warnings on an error as a wrapper read by `fault.Result`, not as a payload property. `Output.Err` writes them with the error, and `interrupt` keeps them on an interrupted run
 - A domain code belongs to the package that raises it. A future x package that raises domain codes gets a depguard rule allowing `clikit/fault`
 - Adding a canonical code breaks any CLI that declared the same name with `MustDomain`: it panics at start. Check the CLIs before adding one, and release it as a breaking change
 - Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process
