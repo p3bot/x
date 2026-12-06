@@ -42,6 +42,7 @@ func TestCanonicalTable(t *testing.T) {
 		"UNKNOWN":             {1, false},
 		"UPSTREAM_REJECTED":   {1, false},
 		"CATALOG_INVALID":     {1, false},
+		"PARTIAL_FAILURE":     {1, false},
 		"CONFIG_INVALID":      {78, false},
 	}
 	if len(canonicalExit) != len(want) {

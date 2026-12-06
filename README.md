@@ -15,7 +15,7 @@ clikit packages:
 
 | Package | What it provides |
 | --- | --- |
-| `clikit/fault` | Exit code constants, the error and warning payloads with their details, the canonical error-code table, the coded-error interfaces, `fault.Ambiguous` for an input that matches more than one item, `fault.WithResult` to carry a partial result on an error, and `fault.ExitCode(err)` for `main` |
+| `clikit/fault` | Exit code constants, the error and warning payloads with their details, the canonical error-code table, the coded-error interfaces, `fault.Ambiguous` for an input that matches more than one item, `fault.Rollup` to roll a multi-item command's failures into one error, `fault.WithResult` to carry a partial result on an error, and `fault.ExitCode(err)` for `main` |
 | `clikit/mode` | Detection of interactive, decorated, animated, and debug modes from flags and the environment, and the colour switch for `fatih/color` |
 | `clikit/output` | An `Output` value per invocation that writes results, errors, warnings, notices, hints, and progress in text or JSON, and an error together with the result it carries |
 | `clikit/interrupt` | `interrupt.Run` for `main`: a context cancelled by SIGINT or SIGTERM, a second signal that kills, and the 128+signum exit code; `interrupt.Outcome` so an interrupted run reports `INTERRUPTED` |
@@ -93,13 +93,40 @@ Work usually returns the cancellation error it saw when a signal arrives. The er
 return out.Err(interrupt.Outcome(ctx, err))
 ```
 
-A command that acts on several items and fails part-way still reports what it did. It returns its error wrapped by `fault.WithResult` with the result and warnings it would have passed to `Output.Data`, and `fault.Result` reads them back. `Output.Err` then writes one reply: with `--json`, one envelope with `status` `error`, `error`, `data`, and `warnings`; in text mode, the result on stdout, then the warnings and the error on stderr. The code and exit code are the wrapped error's, and an interrupted run keeps the result:
+A command that acts on several items and fails part-way still reports what it did. It returns its error wrapped by `fault.WithResult` with the result and warnings it would have passed to `Output.Data`, and `fault.Result` reads them back. `Output.Err` then writes one reply: with `--json`, one envelope with `status` `error`, `error`, `data`, and `warnings`; in text mode, the result on stdout, then the warnings and the error on stderr. The code and exit code are the wrapped error's, and an interrupted run keeps the result.
+
+`fault.Rollup` decides that error from each failed item's name and error, so every CLI reports the same failures with the same code. With one item requested and one failed, it is that item's error. Otherwise it is the first that applies: the code every failure shares when all are transient, exit 75; `UPSTREAM_ERROR` when all are transient; the caller's `Rules`, in order; else the canonical `PARTIAL_FAILURE` (`fault.CodePartialFailure`), exit 1. The message is `<n> of <total> <Summary>: a (CODE), b (CODE)`. The fix is `Retry` over the failed items for a transient result, the non-empty fix every failure shares, or a pointer to each item's own fix. A transient result carries the longest `retry_after` among its failures, and `errors.Is` and `errors.As` reach every failure:
 
 ```go
-if failed > 0 {
-	return fault.WithResult(codePartialFailure.New(msg, fix), report, warnings...)
+rollup := fault.Rollup{Summary: "stores not synced", Retry: func(items []string) string {
+	return "kb sync " + strings.Join(items, " ")
+}}
+if err := rollup.Err(len(stores), failures); err != nil {
+	return fault.WithResult(err, report, warnings...)
 }
 return out.Data(report, warnings...)
+```
+
+A rule uses a code every failure shares when one action fixes them all. It returns `ok` false to decline, the zero `fault.Code` to keep the code every failure shares with its own exit code (`PARTIAL_FAILURE` when they share none), or a declared `fault.Code` to use that code. The first rule that does not decline decides:
+
+```go
+func pathRule(failures []fault.ErrorPayload) (fault.Code, bool) {
+	shared := failures[0].Code
+	if !slices.ContainsFunc(failures, func(p fault.ErrorPayload) bool {
+		return p.Code != shared
+	}) {
+		return fault.Code{}, true
+	}
+	pathCode := func(p fault.ErrorPayload) bool {
+		return p.Code == codeShadowed.String() || p.Code == codeNotOnPath.String()
+	}
+	if !slices.ContainsFunc(failures, func(p fault.ErrorPayload) bool {
+		return !pathCode(p)
+	}) {
+		return codeShadowed, true
+	}
+	return fault.Code{}, false
+}
 ```
 
 A CLI's skill commands are thin calls into `skill`. Its errors already carry their code and fix, so the CLI's error boundary passes them through.

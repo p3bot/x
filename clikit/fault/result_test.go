@@ -11,7 +11,7 @@ import (
 )
 
 func TestWithResultPassesThrough(t *testing.T) {
-	inner := fmt.Errorf("installing: %w", testPartial.New("1 of 2 tools failed", "rerun for snag").
+	inner := fmt.Errorf("installing: %w", fault.CodePartialFailure.New("1 of 2 tools failed", "rerun for snag").
 		WithDetails([2]string{"failed", "snag"}).WithCause(fs.ErrPermission))
 	carrier := fault.WithResult(inner, []string{"tk"})
 
@@ -38,7 +38,7 @@ func TestWithResultPassesThrough(t *testing.T) {
 
 func TestResult(t *testing.T) {
 	warn := fault.WarningPayload{Code: fault.WarningFlagDeprecated, Message: "--all is deprecated"}
-	base := testPartial.New("partial", "")
+	base := fault.CodePartialFailure.New("partial", "")
 	tests := []struct {
 		name         string
 		err          error

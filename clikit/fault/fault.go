@@ -65,6 +65,7 @@ var (
 	CodeUnknown            = Code{"UNKNOWN", ExitFailure}               // Failure the CLI could not classify; also the code of an error that carries none
 	CodeUpstreamRejected   = Code{"UPSTREAM_REJECTED", ExitFailure}     // Upstream refused the request for a reason not covered above
 	CodeCatalogInvalid     = Code{"CATALOG_INVALID", ExitFailure}       // Agent catalog loaded but failed validation
+	CodePartialFailure     = Code{"PARTIAL_FAILURE", ExitFailure}       // Some items of a multi-item command failed; data holds every item's result; see Rollup
 	CodeConfigInvalid      = Code{"CONFIG_INVALID", ExitConfig}         // Config file, profile store, or CLI-owned env var is malformed
 )
 
@@ -104,6 +105,7 @@ var canonicalExit = exitsByName(
 	CodeUnknown,
 	CodeUpstreamRejected,
 	CodeCatalogInvalid,
+	CodePartialFailure,
 	CodeConfigInvalid,
 )
 

@@ -140,7 +140,7 @@ func TestOutcomeKeepsResult(t *testing.T) {
 	signalled, cancel := context.WithCancelCause(context.Background())
 	sig := &interrupt.Error{Signal: syscall.SIGTERM}
 	cancel(sig)
-	partial := fault.MustDomain("PARTIAL_FAILURE", fault.ExitFailure).New("1 of 2 tools failed", "")
+	partial := fault.CodePartialFailure.New("1 of 2 tools failed", "")
 	warn := fault.WarningPayload{Code: "SKIPPED", Message: "kagi already installed"}
 	const base = "interrupted by signal 15 (terminated)"
 

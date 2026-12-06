@@ -92,7 +92,7 @@ func TestRunSignal(t *testing.T) {
 }
 
 func TestRunSignalKeepsResult(t *testing.T) {
-	partial := fault.MustDomain("PARTIAL_FAILURE", fault.ExitFailure).New("1 of 2 tools failed", "")
+	partial := fault.CodePartialFailure.New("1 of 2 tools failed", "")
 	tests := []struct {
 		name    string
 		ret     error

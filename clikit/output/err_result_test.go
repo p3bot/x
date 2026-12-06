@@ -13,8 +13,8 @@ import (
 	"github.com/p3bot/x/clikit/output"
 )
 
-// codePartial exits ExitConflict so a test tells its exit code from UNKNOWN's.
-var codePartial = fault.MustDomain("PARTIAL_FAILURE", fault.ExitConflict)
+// codeConflicted exits ExitConflict so a test tells its exit code from UNKNOWN's.
+var codeConflicted = fault.MustDomain("ITEMS_CONFLICTED", fault.ExitConflict)
 
 var (
 	errBoom     = errors.New("boom")
@@ -22,7 +22,7 @@ var (
 )
 
 func partialErr() *fault.Error {
-	return codePartial.New("1 of 2 tools failed", "rerun: p3bot install snag")
+	return codeConflicted.New("1 of 2 tools failed", "rerun: p3bot install snag")
 }
 
 type installed struct {
@@ -73,7 +73,7 @@ func TestErrResultJSON(t *testing.T) {
     ]
   },
   "error": {
-    "code": "PARTIAL_FAILURE",
+    "code": "ITEMS_CONFLICTED",
     "message": "1 of 2 tools failed",
     "fix": "rerun: p3bot install snag",
     "transient": false
@@ -93,7 +93,7 @@ func TestErrResultJSON(t *testing.T) {
 			wantStdout: `{
   "status": "error",
   "error": {
-    "code": "PARTIAL_FAILURE",
+    "code": "ITEMS_CONFLICTED",
     "message": "1 of 2 tools failed",
     "fix": "rerun: p3bot install snag",
     "transient": false
@@ -112,7 +112,7 @@ func TestErrResultJSON(t *testing.T) {
     }
   ],
   "error": {
-    "code": "PARTIAL_FAILURE",
+    "code": "ITEMS_CONFLICTED",
     "message": "1 of 2 tools failed",
     "fix": "rerun: p3bot install snag",
     "transient": false
@@ -127,7 +127,7 @@ func TestErrResultJSON(t *testing.T) {
 			wantStdout: `{
   "status": "error",
   "error": {
-    "code": "PARTIAL_FAILURE",
+    "code": "ITEMS_CONFLICTED",
     "message": "1 of 2 tools failed",
     "fix": "rerun: p3bot install snag",
     "details": {
@@ -151,7 +151,7 @@ func TestErrResultJSON(t *testing.T) {
 			wantStdout: `{
   "status": "error",
   "error": {
-    "code": "PARTIAL_FAILURE",
+    "code": "ITEMS_CONFLICTED",
     "message": "1 of 2 tools failed",
     "fix": "rerun: p3bot install snag",
     "details": {
@@ -182,7 +182,7 @@ func TestErrResultJSON(t *testing.T) {
 func TestErrResultText(t *testing.T) {
 	page := output.Page{Table: output.NewTable(mustSelect(t, "id"), items[:1], itemValues), Start: 1, Total: 2, Next: "tok"}
 	errBlock := "Error: 1 of 2 tools failed\n" +
-		"  Code: PARTIAL_FAILURE\n" +
+		"  Code: ITEMS_CONFLICTED\n" +
 		"  Fix:  rerun: p3bot install snag\n"
 	warnLine := "Warning: kagi already installed\n"
 	tests := []struct {
@@ -220,7 +220,7 @@ func TestErrResultText(t *testing.T) {
 			name: "render failure is the result detail",
 			err:  fault.WithResult(partialErr(), badRender{}, partialWarn),
 			wantStderr: warnLine + "Error: 1 of 2 tools failed\n" +
-				"  Code:   PARTIAL_FAILURE\n" +
+				"  Code:   ITEMS_CONFLICTED\n" +
 				"  Result: rendering failed: boom\n" +
 				"  Fix:    rerun: p3bot install snag\n",
 		},
@@ -228,7 +228,7 @@ func TestErrResultText(t *testing.T) {
 			name: "render panic is the result detail",
 			err:  fault.WithResult(partialErr(), panicRender{}),
 			wantStderr: "Error: 1 of 2 tools failed\n" +
-				"  Code:   PARTIAL_FAILURE\n" +
+				"  Code:   ITEMS_CONFLICTED\n" +
 				"  Result: rendering panicked: nil report\n" +
 				"  Fix:    rerun: p3bot install snag\n",
 		},
@@ -236,7 +236,7 @@ func TestErrResultText(t *testing.T) {
 			name: "unsupported result is the result detail",
 			err:  fault.WithResult(partialErr(), struct{}{}),
 			wantStderr: "Error: 1 of 2 tools failed\n" +
-				"  Code:   PARTIAL_FAILURE\n" +
+				"  Code:   ITEMS_CONFLICTED\n" +
 				"  Result: rendering failed: struct {} does not implement output.TextRenderer\n" +
 				"  Fix:    rerun: p3bot install snag\n",
 		},
@@ -267,12 +267,12 @@ func TestErrResultFailingStdout(t *testing.T) {
 		got := out.Err(src)
 		want := "Warning: kagi already installed\n" +
 			"Error: 1 of 2 tools failed\n" +
-			"  Code:   PARTIAL_FAILURE\n" +
+			"  Code:   ITEMS_CONFLICTED\n" +
 			"  Result: writing failed: write failed\n"
 		if !jsonOn {
 			want = "Warning: kagi already installed\n" +
 				"Error: 1 of 2 tools failed\n" +
-				"  Code:   PARTIAL_FAILURE\n" +
+				"  Code:   ITEMS_CONFLICTED\n" +
 				"  Result: rendering failed: write failed\n"
 		}
 		if s := stderr.String(); !strings.HasPrefix(s, want) || strings.Contains(s, "tk") {
@@ -290,7 +290,7 @@ func TestErrResultUnencodableFailingStdout(t *testing.T) {
 	src := fault.WithResult(partialErr(), badRender{})
 	got := out.Err(src)
 	want := "Error: 1 of 2 tools failed\n" +
-		"  Code:   PARTIAL_FAILURE\n" +
+		"  Code:   ITEMS_CONFLICTED\n" +
 		"  Result: encoding failed: json: error calling MarshalJSON for type *output_test.badRender: boom\n" +
 		"  Fix:    rerun: p3bot install snag\n"
 	if s := stderr.String(); s != want {
@@ -313,4 +313,50 @@ func TestErrResultPrintedOnce(t *testing.T) {
 	if v, _, ok := fault.Result(printed); !ok || !reflect.DeepEqual(v, []string{"tk"}) {
 		t.Errorf("Result(printed) = %v, %v", v, ok)
 	}
+}
+
+// A rolled-up multi-item error renders like any coded error, with its result.
+func TestErrRollup(t *testing.T) {
+	rollup := fault.Rollup{Summary: "stores not synced", Retry: func(items []string) string {
+		return "kb sync " + strings.Join(items, " ")
+	}}
+	src := fault.WithResult(rollup.Err(3, []fault.ItemFailure{
+		{Item: "a", Err: fault.CodeRateLimited.New("slow down", "wait").WithRetryAfter("30s")},
+		{Item: "b", Err: fault.CodeRateLimited.New("slow down", "wait").WithRetryAfter("1m")},
+	}), []string{"c"})
+
+	h := newHarness(modesFor(t, mode.Flags{JSON: true}, mode.Env{}))
+	got := h.out.Err(src)
+	wantJSON := `{
+  "status": "error",
+  "data": [
+    "c"
+  ],
+  "error": {
+    "code": "RATE_LIMITED",
+    "message": "2 of 3 stores not synced: a (RATE_LIMITED), b (RATE_LIMITED)",
+    "fix": "kb sync a b",
+    "retry_after": "1m",
+    "transient": true
+  }
+}
+`
+	if s := h.stdout.String(); s != wantJSON {
+		t.Errorf("stdout\n got: %s\nwant: %s", s, wantJSON)
+	}
+	checkErrReturn(t, got, src)
+
+	h = newHarness(mode.Modes{})
+	got = h.out.Err(src)
+	wantText := "Error: 2 of 3 stores not synced: a (RATE_LIMITED), b (RATE_LIMITED)\n" +
+		"  Code:        RATE_LIMITED\n" +
+		"  Retry after: 1m\n" +
+		"  Fix:         kb sync a b\n"
+	if s := h.stdout.String(); s != "c\n" {
+		t.Errorf("text stdout = %q, want %q", s, "c\n")
+	}
+	if s := h.stderr.String(); s != wantText {
+		t.Errorf("text stderr\n got: %q\nwant: %q", s, wantText)
+	}
+	checkErrReturn(t, got, src)
 }

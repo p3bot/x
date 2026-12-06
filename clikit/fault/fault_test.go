@@ -36,8 +36,6 @@ func (e *domainErr) ValidValues() []string { return []string{"a", "b"} }
 func (e *domainErr) RetryAfter() string    { return "30s" }
 func (e *domainErr) ExitCode() int         { return e.exit }
 
-var testPartial = fault.MustDomain("PARTIAL_FAILURE", fault.ExitFailure)
-
 func TestPayload(t *testing.T) {
 	inner := &domainErr{code: "INNER_DOMAIN", exit: fault.ExitConflict}
 	tests := []struct {
@@ -102,7 +100,7 @@ func TestPayload(t *testing.T) {
 		},
 		{
 			name: "outer coded wrapper does not inherit the inner error's fields",
-			err:  testPartial.New("some failed", "retry the failed ones").WithCause(inner),
+			err:  fault.CodePartialFailure.New("some failed", "retry the failed ones").WithCause(inner),
 			want: fault.ErrorPayload{Code: "PARTIAL_FAILURE", Message: "some failed", Fix: "retry the failed ones", ExitCode: fault.ExitFailure},
 			exit: fault.ExitFailure,
 		},
