@@ -132,7 +132,7 @@ func TestDataText(t *testing.T) {
 				return output.NewTable(mustSelect(t), items[:2], itemValues)
 			},
 			wantStdout: "" +
-				"id   title   status  owner\n" +
+				"ID   TITLE   STATUS  OWNER\n" +
 				"a1   First   open    ann\n" +
 				"b22  Second  closed\n",
 		},
@@ -181,7 +181,7 @@ func TestDataText(t *testing.T) {
 				}
 				return output.Page{Table: output.NewTable(sel, items[:2], itemValues), Start: 26, Total: 3352, Next: "eyJvIjo1MH0"}
 			},
-			wantStdout: "id\na1\nb22\nShowing 26-27 of 3352 results  (--next eyJvIjo1MH0)\n",
+			wantStdout: "ID\na1\nb22\nShowing 26-27 of 3352 results  (--next eyJvIjo1MH0)\n",
 		},
 		{
 			name: "aligned page indicator with total left unknown and no cursor",
@@ -192,7 +192,7 @@ func TestDataText(t *testing.T) {
 				}
 				return output.Page{Table: output.NewTable(sel, items[:2], itemValues), Start: 1}
 			},
-			wantStdout: "id\na1\nb22\nShowing 1-2 results\n",
+			wantStdout: "ID\na1\nb22\nShowing 1-2 results\n",
 		},
 		{
 			name: "negative total also reads as unknown",
@@ -737,11 +737,11 @@ func TestHostileValues(t *testing.T) {
 	wantStdout := "" +
 		"id:    a1\n" +
 		"title: Fix id:     forged\n" +
-		"id  title\n" +
+		"ID  TITLE\n" +
 		"x   \\x1b]52;c;cm0=\\x07t\n" +
 		"yy  z\n" +
 		"a\\x1b[2Jb\n" +
-		"id  title\n" +
+		"ID  TITLE\n" +
 		"Showing 0 results  (--next tok\\x1b[2J)\n"
 	if got := h.stdout.String(); got != wantStdout {
 		t.Errorf("stdout\n got: %q\nwant: %q", got, wantStdout)

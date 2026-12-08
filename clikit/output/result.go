@@ -82,7 +82,8 @@ func (s Selection) validate() error {
 
 // Table is a list result. Both text and JSON output show only the selected
 // fields of each row, whatever else a row holds. Text output is an aligned
-// table under a header, or headerless TSV when the fields were named; each
+// table under a header of the field names in capitals, as column headers
+// conventionally read, or headerless TSV when the fields were named; each
 // value renders as one line of text with no control characters (see
 // cleanText), so multi-line prose belongs in a TextRenderer of the CLI's own.
 type Table struct {
@@ -112,7 +113,11 @@ func (t Table) RenderText(w io.Writer) error {
 	if t.Fields.explicit {
 		return writeTSV(w, cells)
 	}
-	return writeAligned(w, slices.Insert(cells, 0, t.Fields.names), 2)
+	header := make([]string, len(t.Fields.names))
+	for i, name := range t.Fields.names {
+		header[i] = strings.ToUpper(name)
+	}
+	return writeAligned(w, slices.Insert(cells, 0, header), 2)
 }
 
 // MarshalJSON emits the rows alone, each with only the selected fields. It
