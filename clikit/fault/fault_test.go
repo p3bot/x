@@ -345,3 +345,31 @@ func TestWarningPayloadJSON(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+func TestErrorPayloadWarning(t *testing.T) {
+	t.Parallel()
+	p := fault.ErrorPayload{
+		Code: "RATE_LIMITED", Message: "slow down", Fix: "retry later", ValidValues: []string{"a"},
+		RetryAfter: "5m", Details: fault.Details{{"host", "proxy.golang.org"}}, ExitCode: fault.ExitTransient,
+	}
+	w := p.Warning()
+	want := fault.WarningPayload{Code: "RATE_LIMITED", Message: "slow down", Fix: "retry later", RetryAfter: "5m",
+		Details: fault.Details{{"host", "proxy.golang.org"}}}
+	if !reflect.DeepEqual(w, want) {
+		t.Fatalf("Warning() = %+v, want %+v", w, want)
+	}
+	// Every warning field has a payload field of the same name it is
+	// copied from, so a field added to both is not silently dropped.
+	wv, pv := reflect.ValueOf(w), reflect.ValueOf(p)
+	for i := range wv.NumField() {
+		name := wv.Type().Field(i).Name
+		f := pv.FieldByName(name)
+		if !f.IsValid() || !reflect.DeepEqual(f.Interface(), wv.Field(i).Interface()) {
+			t.Errorf("Warning() does not copy %s", name)
+		}
+	}
+	w.Details[0][1] = "changed"
+	if p.Details[0][1] != "proxy.golang.org" {
+		t.Error("Warning() shares Details with the payload")
+	}
+}

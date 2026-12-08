@@ -206,6 +206,13 @@ func (p ErrorPayload) Exit() int {
 	return ExitFailure
 }
 
+// Warning returns p as a warning: the condition it describes, reported
+// alongside a success instead of failing the run. Valid values and the exit
+// code have no place in a warning and are dropped.
+func (p ErrorPayload) Warning() WarningPayload {
+	return WarningPayload{Code: p.Code, Message: p.Message, Fix: p.Fix, RetryAfter: p.RetryAfter, Details: slices.Clone(p.Details)}
+}
+
 // Transient reports whether retrying can help, which is true exactly when p
 // exits ExitTransient.
 func (p ErrorPayload) Transient() bool { return p.Exit() == ExitTransient }
