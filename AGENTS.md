@@ -9,9 +9,9 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | `go.mod` | The single module, `go 1.27`. Never add a `go.mod` below the root |
 | `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock`, `namematch` |
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
-| `git/` | The document store's git layer: `gitcli`, `githost`, `gitlock` (none built yet) |
+| `git/` | The document store's git layer: `gitcli` (isolated git runs, version check, identity read); `githost`, `gitlock` not built yet |
 | `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars); `docformat`, `docindex`, `docstore` not built yet |
-| `internal/` | `gittest`, test helpers for `git/` and `doc/` tests (not built yet) |
+| `internal/` | `gittest`, the hermetic git environment and bare-repo fixtures for `git/` and `doc/` tests |
 | `.golangci.yml` | golangci-lint v2 config |
 
 `go.work` is gitignored; never commit one.
@@ -74,14 +74,14 @@ Any other directory, including every other `internal/` directory, is held to the
 
 ## Conventions
 
-- Pure Go, no cgo. Must compile for linux, darwin, and windows
+- Pure Go, no cgo. Must compile for linux, darwin, and windows. Consider Windows in design and implementation so solutions work there, but Windows is not tested: `GOOS=windows go vet` is the only Windows check
 - No package-level mutable state in `output`. A CLI builds one `Output` per invocation
 - `interrupt` holds no mutable package state; `fault.ExitCode` stays the single exit decision `main` makes
 - `fault` changes no package state after start. The `Code` variables are never reassigned. `ErrorPayload.Exit` holds every payload-derived exit code to the taxonomy, whoever implements `ExitCoder`, and `Payload` reads a code that is not UPPER_SNAKE_CASE as `UNKNOWN`, whoever implements `Coder`; `MustDomain` rejects both earlier, at declaration; `WithFinalExit` pins a decided code, such as 128+signum, unchecked
 - `fault.WithResult` carries a result and warnings on an error as a wrapper read by `fault.Result`, not as a payload property. `Output.Err` writes them with the error, and `interrupt` keeps them on an interrupted run
 - A domain code belongs to the package that raises it. A future x package that raises domain codes gets a depguard rule allowing `clikit/fault`
 - Adding a canonical code breaks any CLI that declared the same name with `MustDomain`: it panics at start. Check the CLIs before adding one, and release it as a breaking change
-- Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process
+- Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`, `gitcli.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process
 - `atomicfile` and `filelock` never create directories; the caller (or `xdg.Ensure`) does. `filelock` never deletes its lock file
 - `skill` has no code-mapping function: its errors carry codes through fault's interfaces, and its tests assert the payloads through `fault.Payload`
 - Text output, error rendering, and field selection get the design and test effort; keep the JSON envelope minimal

@@ -1,0 +1,231 @@
+// Package gittest makes the process environment hermetic for production
+// code that runs git, and runs test-side git and fixtures in an isolated
+// environment of their own.
+//
+// Hermetic changes the process environment with t.Setenv, so a test that
+// calls it must not call t.Parallel. The helpers never change the process
+// environment: whatever a test sets, before or after Hermetic, cannot reach
+// their git or be undone by them.
+package gittest
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Branch is the default branch of every fixture repository.
+const Branch = "main"
+
+// Commit identity and date of fixture commits, fixed so object ids repeat.
+const (
+	CommitName  = "gittest"
+	CommitEmail = "gittest@example.com"
+	CommitDate  = "1700000000 +0000"
+)
+
+// Hermetic makes the process environment hermetic for git until t ends:
+// every inherited GIT_ variable unset, then the isolation variables set (no
+// global or system config, no system attributes, an empty template
+// directory, and GIT_NO_LAZY_FETCH=1, so a read of a blob a partial clone
+// lacks fails instead of fetching it). Some git versions the module supports
+// ignore that variable and still fetch; BloblessClone skips the test on one.
+// It skips t when git is not on PATH.
+//
+// gitcli strips every GIT_ variable from its runs but two, so only these
+// reach production git: GIT_NO_LAZY_FETCH on every run, and
+// GIT_CONFIG_GLOBAL, the null device, for GlobalIdentity alone. The rest
+// apply to any other git the test process starts; gitcli's own isolation
+// is set by gitcli, not here.
+func Hermetic(t testing.TB) {
+	t.Helper()
+	requireGit(t)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if isGitVariable(name) {
+			t.Setenv(name, "")
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatalf("unset %s: %v", name, err)
+			}
+		}
+	}
+	for _, kv := range isolation(t) {
+		name, value, _ := strings.Cut(kv, "=")
+		t.Setenv(name, value)
+	}
+}
+
+func requireGit(t testing.TB) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skipf("git not on PATH: %v", err)
+	}
+}
+
+func isGitVariable(name string) bool { return strings.HasPrefix(strings.ToUpper(name), "GIT_") }
+
+// isolation is the hermetic git environment. The template directory is an
+// empty directory, not an empty value, since Windows may drop an empty
+// variable.
+func isolation(t testing.TB) []string {
+	return []string{
+		"GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_ATTR_NOSYSTEM=1",
+		"GIT_TEMPLATE_DIR=" + t.TempDir(),
+		"GIT_NO_LAZY_FETCH=1",
+	}
+}
+
+// helperEnv is the environment of a helper's git: the process environment
+// without any GIT_ variable, the isolation variables, the default
+// attributes and excludes files nulled, and the fixture identity.
+func helperEnv(t testing.TB) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !isGitVariable(name) {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, isolation(t)...)
+	return append(env,
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=core.attributesFile", "GIT_CONFIG_VALUE_0="+os.DevNull,
+		"GIT_CONFIG_KEY_1=core.excludesFile", "GIT_CONFIG_VALUE_1="+os.DevNull,
+		"GIT_AUTHOR_NAME="+CommitName, "GIT_AUTHOR_EMAIL="+CommitEmail, "GIT_AUTHOR_DATE="+CommitDate,
+		"GIT_COMMITTER_NAME="+CommitName, "GIT_COMMITTER_EMAIL="+CommitEmail, "GIT_COMMITTER_DATE="+CommitDate,
+	)
+}
+
+// Run runs git in dir in the helpers' isolated environment and returns its trimmed standard
+// output. A non-zero exit fails t with git's standard error.
+func Run(t testing.TB, dir string, args ...string) string {
+	t.Helper()
+	return RunInput(t, dir, "", args...)
+}
+
+// RunInput is Run with stdin as git's standard input.
+func RunInput(t testing.TB, dir, stdin string, args ...string) string {
+	t.Helper()
+	out, err := run(t, dir, stdin, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// RunErr runs git in dir in the helpers' isolated environment and returns its trimmed standard
+// output and, for a failed run, an error that holds git's standard error.
+// Use it when a test expects git to fail.
+func RunErr(t testing.TB, dir string, args ...string) (string, error) {
+	t.Helper()
+	return run(t, dir, "", args)
+}
+
+func run(t testing.TB, dir, stdin string, args []string) (string, error) {
+	t.Helper()
+	requireGit(t)
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = helperEnv(t)
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// EmptyBare returns a new bare repository with no commits, whose HEAD names
+// Branch.
+func EmptyBare(t testing.TB) string {
+	t.Helper()
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "remote.git")
+	Run(t, parent, "init", "--quiet", "--bare", "--initial-branch="+Branch, dir)
+	return dir
+}
+
+// BareWithTree returns a new bare repository whose Branch holds one commit
+// of files, keyed by slash-separated path, and the commit's id.
+func BareWithTree(t testing.TB, files map[string]string) (dir, head string) {
+	t.Helper()
+	dir = EmptyBare(t)
+	RunInput(t, dir, fastImport(files), "fast-import", "--quiet")
+	return dir, Run(t, dir, "rev-parse", "refs/heads/"+Branch)
+}
+
+// fastImport is a git fast-import stream committing files to Branch.
+func fastImport(files map[string]string) string {
+	var b strings.Builder
+	data := func(s string) { fmt.Fprintf(&b, "data %d\n%s\n", len(s), s) }
+	fmt.Fprintf(&b, "commit refs/heads/%s\ncommitter %s <%s> %s\n", Branch, CommitName, CommitEmail, CommitDate)
+	data("gittest fixture")
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		fmt.Fprintf(&b, "M 100644 inline %s\n", path)
+		data(files[path])
+	}
+	return b.String()
+}
+
+// BloblessClone enables filtered fetches on the bare repository remote and
+// returns a new bare blobless clone of it, made over a file:// URL so the
+// filter applies. Its blobs are absent until fetched explicitly.
+//
+// It checks that by reading one absent blob: t is skipped when the read
+// succeeds, as this git then ignores GIT_NO_LAZY_FETCH, and fails when the
+// filter left blobs in the clone. A remote without blobs has nothing to
+// check.
+func BloblessClone(t testing.TB, remote string) string {
+	t.Helper()
+	Run(t, remote, "config", "uploadpack.allowFilter", "true")
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "clone.git")
+	Run(t, parent, "clone", "--quiet", "--bare", "--filter=blob:none", FileURL(remote), dir)
+	checkBlobless(t, dir)
+	return dir
+}
+
+// checkBlobless holds BloblessClone's promise for the clone in dir. It asks
+// git what it does rather than reading its version, as the guard against
+// lazy fetches was backported.
+func checkBlobless(t testing.TB, dir string) {
+	t.Helper()
+	if got := Run(t, dir, "config", "remote.origin.partialclonefilter"); got != "blob:none" {
+		t.Fatalf("partial clone filter = %q, want blob:none", got)
+	}
+	var present strings.Builder
+	// --missing=print lists an absent object as "?<id>", without fetching it.
+	for line := range strings.Lines(Run(t, dir, "rev-list", "--objects", "--all", "--missing=print")) {
+		id, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if missing, ok := strings.CutPrefix(id, "?"); ok {
+			if _, err := RunErr(t, dir, "cat-file", "blob", missing); err == nil {
+				t.Skip("git ignores GIT_NO_LAZY_FETCH: reading an absent blob fetched it")
+			}
+			return
+		}
+		present.WriteString(id + "\n")
+	}
+	if types := RunInput(t, dir, present.String(), "cat-file", "--batch-check=%(objecttype)"); slices.Contains(strings.Fields(types), "blob") {
+		t.Fatal("the blobless clone holds blobs: the filter did not apply")
+	}
+}
+
+// FileURL returns the file:// URL of the absolute path, on every OS.
+func FileURL(path string) string {
+	p := filepath.ToSlash(path)
+	if runtime.GOOS == "windows" {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
+}

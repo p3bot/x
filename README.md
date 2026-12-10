@@ -11,7 +11,7 @@ The repository is one Go module, `github.com/p3bot/x`, versioned as a whole. Its
 | clikit | `github.com/p3bot/x/clikit/...` | The tool-agnostic parts of the p3bot CLI design: exit codes and error payloads, runtime modes, output, signals, durations, versions, user directories, and atomic file writes and locks |
 | skill | `github.com/p3bot/x/skill/...` | Agent skill install, list, and uninstall for a CLI, on top of the agent catalog and installed-agent detection |
 | doc | `github.com/p3bot/x/doc/...` | The document store shared by kb and tk: names, addresses, and order keys so far |
-| git | `github.com/p3bot/x/git/...` | The document store's git layer; no packages yet |
+| git | `github.com/p3bot/x/git/...` | The document store's git layer: running git so far |
 
 clikit packages:
 
@@ -43,6 +43,12 @@ doc packages:
 | --- | --- |
 | `doc/docaddress` | The store's grammars with no I/O: content, directory, store, and attachment names, attachment name normalisation, the id alphabet and id and ckid shape tests, the `store:path` and `store@rev:path` address, built only through its grammar check, with a coded `INVALID_ARGUMENT` for user input and text encoding, and classification of an argument as a filesystem path, address, id, or path |
 | `doc/orderkey` | Fractional order keys whose byte order is rank order, a port of rocicorp fractional indexing and a frozen format |
+
+git packages:
+
+| Package | What it provides |
+| --- | --- |
+| `git/gitcli` | Runs the git CLI isolated from the user's git config, inherited git, proxy, and certificate variables, and on unix `~/.netrc`, with config entries delivered through the environment so credentials never reach the command line, caller-supplied network values and commit identity, typed failures carrying stderr, a redacting trace hook, git 2.31 or later enforced as `GIT_UNAVAILABLE` (exit 78), and one read of the user's global `user.name` and `user.email` |
 
 ## Using the module
 
