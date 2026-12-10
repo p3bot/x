@@ -14,6 +14,8 @@ linters:
   settings:
     depguard:
       # "**/skill/**/*.go" skips files directly in skill/; end each directory pattern with "/**".
+      # Patterns match absolute paths, and a checkout may sit under a folder named git
+      # or doc, so git and doc patterns name each package directory.
       rules:
         other:
           list-mode: strict
@@ -21,6 +23,15 @@ linters:
             - $all
             - "!**/clikit/**"
             - "!**/skill/**"
+            - "!**/git/gitcli/**"
+            - "!**/git/githost/**"
+            - "!**/git/gitlock/**"
+            - "!**/doc/docaddress/**"
+            - "!**/doc/orderkey/**"
+            - "!**/doc/docformat/**"
+            - "!**/doc/docindex/**"
+            - "!**/doc/docstore/**"
+            - "!**/internal/gittest/**"
           allow:
             - $gostd
         clikit:
@@ -61,6 +72,155 @@ linters:
             - github.com/p3bot/x/clikit/atomicfile
             - github.com/p3bot/x/clikit/fault
             - github.com/p3bot/x/skill
+        git:
+          list-mode: strict
+          files:
+            - "**/git/gitcli/**"
+            - "**/git/githost/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/git/
+        git-test:
+          list-mode: strict
+          files:
+            - "**/git/gitcli/**_test.go"
+            - "**/git/githost/**_test.go"
+          allow:
+            - $gostd
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/git/
+            - github.com/p3bot/x/internal/gittest
+        git-gitlock:
+          list-mode: strict
+          files:
+            - "**/git/gitlock/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/git/
+          deny:
+            - pkg: github.com/p3bot/x/git/gitcli
+              desc: gitlock never imports gitcli
+        git-gitlock-test:
+          list-mode: strict
+          files:
+            - "**/git/gitlock/**_test.go"
+          allow:
+            - $gostd
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/git/
+            - github.com/p3bot/x/internal/gittest
+          deny:
+            - pkg: github.com/p3bot/x/git/gitcli
+              desc: gitlock never imports gitcli
+        doc:
+          list-mode: strict
+          files:
+            - "**/doc/docaddress/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/doc/
+        doc-test:
+          list-mode: strict
+          files:
+            - "**/doc/docaddress/**_test.go"
+          allow:
+            - $gostd
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/doc/
+            - github.com/p3bot/x/internal/gittest
+        doc-orderkey:
+          list-mode: strict
+          files:
+            - "**/doc/orderkey/**"
+          allow:
+            - $gostd
+            - github.com/p3bot/x/doc/orderkey$
+        doc-docformat:
+          list-mode: strict
+          files:
+            - "**/doc/docformat/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - cuelang.org/go
+            - github.com/p3bot/x/doc/docaddress
+            - github.com/p3bot/x/doc/orderkey
+            - github.com/p3bot/x/doc/docformat
+        doc-docformat-test:
+          list-mode: strict
+          files:
+            - "**/doc/docformat/**_test.go"
+          allow:
+            - $gostd
+            - cuelang.org/go
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/doc/docaddress
+            - github.com/p3bot/x/doc/orderkey
+            - github.com/p3bot/x/doc/docformat
+            - github.com/p3bot/x/internal/gittest
+        doc-docindex:
+          list-mode: strict
+          files:
+            - "**/doc/docindex/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - modernc.org/sqlite
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/doc/
+        doc-docindex-test:
+          list-mode: strict
+          files:
+            - "**/doc/docindex/**_test.go"
+          allow:
+            - $gostd
+            - modernc.org/sqlite
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/doc/
+            - github.com/p3bot/x/internal/gittest
+        doc-docstore:
+          list-mode: strict
+          files:
+            - "**/doc/docstore/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - cuelang.org/go
+            - github.com/p3bot/x/doc/
+            - github.com/p3bot/x/git/
+            - github.com/p3bot/x/clikit/namematch
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/clikit/filelock
+            - github.com/p3bot/x/clikit/atomicfile
+            - github.com/p3bot/x/clikit/xdg
+        doc-docstore-test:
+          list-mode: strict
+          files:
+            - "**/doc/docstore/**_test.go"
+          allow:
+            - $gostd
+            - cuelang.org/go
+            - github.com/p3bot/x/doc/
+            - github.com/p3bot/x/git/
+            - github.com/p3bot/x/clikit/namematch
+            - github.com/p3bot/x/clikit/fault
+            - github.com/p3bot/x/clikit/filelock
+            - github.com/p3bot/x/clikit/atomicfile
+            - github.com/p3bot/x/clikit/xdg
+            - github.com/p3bot/x/internal/gittest
+        internal-gittest:
+          list-mode: strict
+          files:
+            - "**/internal/gittest/**"
+          allow:
+            - $gostd
+            - github.com/p3bot/x/git/
     exhaustive:
       default-signifies-exhaustive: false
 

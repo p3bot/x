@@ -4,12 +4,14 @@ Open source Go library packages shared by the [p3bot](https://github.com/p3bot) 
 
 ## Packages
 
-The repository is one Go module, `github.com/p3bot/x`, versioned as a whole. Its packages fall in two groups:
+The repository is one Go module, `github.com/p3bot/x`, versioned as a whole. Its packages fall in four groups:
 
 | Group | Import path | Purpose |
 | --- | --- | --- |
 | clikit | `github.com/p3bot/x/clikit/...` | The tool-agnostic parts of the p3bot CLI design: exit codes and error payloads, runtime modes, output, signals, durations, versions, user directories, and atomic file writes and locks |
 | skill | `github.com/p3bot/x/skill/...` | Agent skill install, list, and uninstall for a CLI, on top of the agent catalog and installed-agent detection |
+| doc | `github.com/p3bot/x/doc/...` | The document store shared by kb and tk: names, addresses, and order keys so far |
+| git | `github.com/p3bot/x/git/...` | The document store's git layer; no packages yet |
 
 clikit packages:
 
@@ -24,6 +26,7 @@ clikit packages:
 | `clikit/xdg` | Per-user config, data, state, and cache directories with macOS defaults, and system config lookup across `$XDG_CONFIG_DIRS` |
 | `clikit/atomicfile` | Replace a file through a temp file and rename, so readers never see a partial write |
 | `clikit/filelock` | An exclusive cross-process lock on a named file, with a context-aware blocking acquire and a non-blocking try, on flock(2) or Windows `LockFileEx` |
+| `clikit/namematch` | Case-insensitive matching of a fragment against candidates with several match keys, grouped into exact, prefix, and substring tiers |
 
 skill packages:
 
@@ -33,6 +36,13 @@ skill packages:
 | `skill/catalog` | The known AI coding agents (binary, config directories, skills roots, providers) from an embedded `agents.json`, and detection of which are installed with their paths resolved |
 
 The catalog is `skill/catalog/agents.json`, edited by hand and validated by the package tests. It needs no network, no CUE, and no first-run fetch. While start still reads the agentdex registry catalog, `agents.json` is frozen: it must stay equivalent to agentdex's `catalog/agents.cue`, and neither file is edited.
+
+doc packages:
+
+| Package | What it provides |
+| --- | --- |
+| `doc/docaddress` | The store's grammars with no I/O: content, directory, store, and attachment names, attachment name normalisation, the id alphabet and id and ckid shape tests, the `store:path` and `store@rev:path` address, built only through its grammar check, with a coded `INVALID_ARGUMENT` for user input and text encoding, and classification of an argument as a filesystem path, address, id, or path |
+| `doc/orderkey` | Fractional order keys whose byte order is rank order, a port of rocicorp fractional indexing and a frozen format |
 
 ## Using the module
 

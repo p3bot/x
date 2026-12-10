@@ -7,8 +7,11 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | Path | Contents |
 | --- | --- |
 | `go.mod` | The single module, `go 1.27`. Never add a `go.mod` below the root |
-| `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock` |
+| `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock`, `namematch` |
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
+| `git/` | The document store's git layer: `gitcli`, `githost`, `gitlock` (none built yet) |
+| `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars); `docformat`, `docindex`, `docstore` not built yet |
+| `internal/` | `gittest`, test helpers for `git/` and `doc/` tests (not built yet) |
 | `.golangci.yml` | golangci-lint v2 config |
 
 `go.work` is gitignored; never commit one.
@@ -55,8 +58,19 @@ The depguard rules in `.golangci.yml` are the allowlist, and `golangci-lint run`
 - `clikit/...` imports the standard library, `golang.org/x/term`, `github.com/fatih/color`, and other `clikit` packages; never `skill`
 - `clikit/filelock` imports only the standard library and `golang.org/x/sys/windows` (its tests also import the package itself); it has its own rule, and the `clikit` rule excludes it
 - `skill/...` imports the standard library, `github.com/goccy/go-yaml`, `clikit/atomicfile`, and other `skill` packages; its tests may also import `clikit/fault`
+- `git/...` imports the standard library, `clikit/fault`, and other `git` packages; `git/gitlock` never imports `git/gitcli`, so it has its own rules
+- `doc/...` imports the standard library, `clikit/fault`, and other `doc` packages, except four packages with their own rules:
+  - `doc/orderkey` imports only the standard library, so tk can take it without CUE or SQLite; its tests too
+  - `doc/docformat` imports the standard library, `cuelang.org/go`, `doc/docaddress`, `doc/orderkey`, and itself; no `clikit/fault`, since it declares no codes
+  - `doc/docindex` imports the standard library, `modernc.org/sqlite`, `clikit/fault`, and other `doc` packages
+  - `doc/docstore` imports the standard library, `cuelang.org/go`, `doc` and `git` packages, and `clikit/namematch`, `clikit/fault`, `clikit/filelock`, `clikit/atomicfile`, and `clikit/xdg`
+- `internal/gittest` imports the standard library and `git` packages
+- Tests in `git/` and `doc/` may also import `internal/gittest` and `clikit/fault`, except `doc/orderkey` tests
+- The rules name each `git/` and `doc/` package directory, because a pattern for all of `git/` or `doc/` also matches a checkout under a folder of that name. A new package there needs its directory added to its rule and to the `other` exclusions, or `other` holds it to the standard library
 
-Any other directory is held to the standard library until it gets its own rule. No package imports cobra, pflag, agentdex, or any CLI repository. Widening a rule needs owner approval.
+One limit is not yet enforced: only `doc/docstore`'s registry file may import `cuelang.org/go`. The change that adds that file excludes it from the `doc-docstore` and `doc-docstore-test` rules, gives it its own rule, and drops `cuelang.org/go` from those two.
+
+Any other directory, including every other `internal/` directory, is held to the standard library by the `other` rule until it gets its own rule. No package imports cobra, pflag, agentdex, or any CLI repository. Widening a rule needs owner approval.
 
 ## Conventions
 
