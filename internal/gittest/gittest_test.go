@@ -156,13 +156,3 @@ func TestBloblessCloneOfRemoteWithoutBlobs(t *testing.T) {
 		t.Errorf("bare = %q, want true", got)
 	}
 }
-
-func TestFileURL(t *testing.T) {
-	dir := t.TempDir()
-	url := FileURL(dir)
-	if !strings.HasPrefix(url, "file:///") {
-		t.Errorf("FileURL(%q) = %q, want a file:/// URL", dir, url)
-	}
-	Run(t, dir, "init", "--quiet", "--bare", "remote.git")
-	Run(t, dir, "ls-remote", FileURL(filepath.Join(dir, "remote.git")))
-}

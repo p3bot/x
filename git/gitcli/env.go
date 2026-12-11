@@ -1,7 +1,9 @@
 package gitcli
 
 import (
+	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -131,4 +133,13 @@ func (s *Signature) append(env []string, role string) []string {
 // seconds, so Signature.validate refuses a time before the Unix epoch.
 func gitDate(t time.Time) string {
 	return "@" + strconv.FormatInt(t.Unix(), 10) + " " + t.Format("-0700")
+}
+
+// FileURL returns the file:// URL of the absolute path, on every OS.
+func FileURL(path string) string {
+	p := filepath.ToSlash(path)
+	if runtime.GOOS == "windows" {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
 }

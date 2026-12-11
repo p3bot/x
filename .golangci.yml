@@ -80,6 +80,7 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/p3bot/x/clikit/duration
             - github.com/p3bot/x/clikit/fault
             - github.com/p3bot/x/git/
         git-test:
@@ -89,6 +90,7 @@ linters:
             - "**/git/githost/**_test.go"
           allow:
             - $gostd
+            - github.com/p3bot/x/clikit/duration
             - github.com/p3bot/x/clikit/fault
             - github.com/p3bot/x/git/
             - github.com/p3bot/x/internal/gittest

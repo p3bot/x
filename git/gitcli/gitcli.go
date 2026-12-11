@@ -135,18 +135,26 @@ type Signature struct {
 	When  time.Time
 }
 
+// Validate reports whether git can record s.
+func (s Signature) Validate() error {
+	if s.Name == "" || s.Email == "" {
+		return errors.New("needs a name and an email")
+	}
+	if strings.ContainsAny(s.Name+s.Email, "<>\n\x00") {
+		return errors.New("name or email holds <, >, a newline, or NUL")
+	}
+	if !s.When.IsZero() && s.When.Unix() < 0 {
+		return errors.New("date is before 1970, which git cannot record")
+	}
+	return nil
+}
+
 func (s *Signature) validate(role string) error {
 	if s == nil {
 		return nil
 	}
-	if s.Name == "" || s.Email == "" {
-		return fmt.Errorf("gitcli: %s needs a name and an email", role)
-	}
-	if strings.ContainsAny(s.Name+s.Email, "<>\n\x00") {
-		return fmt.Errorf("gitcli: %s name or email holds <, >, a newline, or NUL", role)
-	}
-	if !s.When.IsZero() && s.When.Unix() < 0 {
-		return fmt.Errorf("gitcli: %s date is before 1970, which git cannot record", role)
+	if err := s.Validate(); err != nil {
+		return fmt.Errorf("gitcli: %s %w", role, err)
 	}
 	return nil
 }

@@ -12,14 +12,14 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/p3bot/x/git/gitcli"
 )
 
 // Branch is the default branch of every fixture repository.
@@ -191,7 +191,7 @@ func BloblessClone(t testing.TB, remote string) string {
 	Run(t, remote, "config", "uploadpack.allowFilter", "true")
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "clone.git")
-	Run(t, parent, "clone", "--quiet", "--bare", "--filter=blob:none", FileURL(remote), dir)
+	Run(t, parent, "clone", "--quiet", "--bare", "--filter=blob:none", gitcli.FileURL(remote), dir)
 	checkBlobless(t, dir)
 	return dir
 }
@@ -219,13 +219,4 @@ func checkBlobless(t testing.TB, dir string) {
 	if types := RunInput(t, dir, present.String(), "cat-file", "--batch-check=%(objecttype)"); slices.Contains(strings.Fields(types), "blob") {
 		t.Fatal("the blobless clone holds blobs: the filter did not apply")
 	}
-}
-
-// FileURL returns the file:// URL of the absolute path, on every OS.
-func FileURL(path string) string {
-	p := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" {
-		p = "/" + p
-	}
-	return (&url.URL{Scheme: "file", Path: p}).String()
 }

@@ -11,7 +11,7 @@ The repository is one Go module, `github.com/p3bot/x`, versioned as a whole. Its
 | clikit | `github.com/p3bot/x/clikit/...` | The tool-agnostic parts of the p3bot CLI design: exit codes and error payloads, runtime modes, output, signals, durations, versions, user directories, and atomic file writes and locks |
 | skill | `github.com/p3bot/x/skill/...` | Agent skill install, list, and uninstall for a CLI, on top of the agent catalog and installed-agent detection |
 | doc | `github.com/p3bot/x/doc/...` | The document store shared by kb and tk: names, addresses, order keys, and the `.docstore/` format so far |
-| git | `github.com/p3bot/x/git/...` | The document store's git layer: running git so far |
+| git | `github.com/p3bot/x/git/...` | The document store's git layer: running git, and a host's refs as an atomic compare-and-swap store, so far |
 
 clikit packages:
 
@@ -50,6 +50,7 @@ git packages:
 | Package | What it provides |
 | --- | --- |
 | `git/gitcli` | Runs the git CLI isolated from the user's git config, inherited git, proxy, and certificate variables, and on unix `~/.netrc`, with config entries delivered through the environment so credentials never reach the command line, caller-supplied network values and commit identity, typed failures carrying stderr, a redacting trace hook, git 2.31 or later enforced as `GIT_UNAVAILABLE` (exit 78), and one read of the user's global `user.name` and `user.email` |
+| `git/githost` | A repository as an atomic compare-and-swap ref store: the `Driver` contract every host implements, and `Host`, which wraps any driver with per-ref read-back of failed writes (applied, lost, or unresolved), the transient retry loop ending in `UPSTREAM_ERROR` or `RATE_LIMITED` with a retry-after, a per-write cost record, and a trace hook; ships the in-memory driver with injectable faults, clock, and latency, and the local bare-repository driver |
 
 ## Using the module
 

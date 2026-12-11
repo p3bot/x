@@ -132,7 +132,7 @@ func TestRunIgnoresUserGlobalConfig(t *testing.T) {
 	marker := filepath.Join(home, "helper-ran")
 	global := filepath.Join(home, ".gitconfig")
 	writeFile(t, global, `[url "file:///nonexistent/"]
-	insteadOf = `+gittest.FileURL(remote)+`
+	insteadOf = `+gitcli.FileURL(remote)+`
 [credential]
 	helper = "!f() { touch '`+filepath.ToSlash(marker)+`'; echo username=u; echo password=p; }; f"
 `)
@@ -143,7 +143,7 @@ func TestRunIgnoresUserGlobalConfig(t *testing.T) {
 	credentialQuery := "protocol=https\nhost=example.com\n\n"
 
 	// Without gitcli the fixture redirects the remote and answers credentials.
-	if out, err := plainGit(t, work, "", "ls-remote", gittest.FileURL(remote)); err == nil {
+	if out, err := plainGit(t, work, "", "ls-remote", gitcli.FileURL(remote)); err == nil {
 		t.Fatalf("plain ls-remote succeeded despite insteadOf: %s", out)
 	}
 	if out, err := plainGit(t, work, credentialQuery, "credential", "fill"); err != nil || !strings.Contains(out, "password=p") {
@@ -154,7 +154,7 @@ func TestRunIgnoresUserGlobalConfig(t *testing.T) {
 	}
 
 	g := newGit(t, gitcli.Options{})
-	if out := run(t, g, work, "ls-remote", gittest.FileURL(remote)); !strings.HasPrefix(out, head) {
+	if out := run(t, g, work, "ls-remote", gitcli.FileURL(remote)); !strings.HasPrefix(out, head) {
 		t.Errorf("ls-remote = %q, want the remote's head %s", out, head)
 	}
 	out, err := g.Run(t.Context(), gitcli.Command{Dir: work, Args: []string{"credential", "fill"}, Stdin: strings.NewReader(credentialQuery)})
@@ -707,4 +707,15 @@ func TestRunRejectsBadCommands(t *testing.T) {
 			t.Errorf("%s: Run accepted %+v", name, cmd)
 		}
 	}
+}
+
+func TestFileURL(t *testing.T) {
+	gittest.Hermetic(t)
+	dir := t.TempDir()
+	url := gitcli.FileURL(dir)
+	if !strings.HasPrefix(url, "file:///") {
+		t.Errorf("FileURL(%q) = %q, want a file:/// URL", dir, url)
+	}
+	gittest.Run(t, dir, "init", "--quiet", "--bare", "remote.git")
+	gittest.Run(t, dir, "ls-remote", gitcli.FileURL(filepath.Join(dir, "remote.git")))
 }
