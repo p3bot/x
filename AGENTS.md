@@ -10,7 +10,7 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock`, `namematch` |
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
 | `git/` | The document store's git layer: `gitcli` (isolated git runs, version check, identity read); `githost`, `gitlock` not built yet |
-| `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars); `docformat`, `docindex`, `docstore` not built yet |
+| `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars), `docformat` (ids, filenames, rows, and `config.cue`, in CUE); `docindex`, `docstore` not built yet |
 | `internal/` | `gittest`, the hermetic git environment and bare-repo fixtures for `git/` and `doc/` tests |
 | `.golangci.yml` | golangci-lint v2 config |
 

@@ -140,6 +140,41 @@ func TestAttachmentName(t *testing.T) {
 	}
 }
 
+func TestCheckAttachmentName(t *testing.T) {
+	tests := []struct {
+		name string
+		want docaddress.Reason
+	}{
+		{"diagram.png", 0},
+		{"archive-tar.gz", 0},
+		{"notes.md", 0},
+		{"a." + strings.Repeat("x", docaddress.ExtensionMax), 0},
+		{"diagram", docaddress.ReasonNoExtension},
+		{"diagram.", docaddress.ReasonNoExtension},
+		{"", docaddress.ReasonNoExtension},
+		{"diagram.PNG", docaddress.ReasonBadExtension},
+		{"a." + strings.Repeat("x", docaddress.ExtensionMax+1), docaddress.ReasonBadExtension},
+		{"archive.tar.gz", docaddress.ReasonGrammar},
+		{"Diagram.png", docaddress.ReasonGrammar},
+		{".png", docaddress.ReasonEmpty},
+		{"att-x.png", docaddress.ReasonReservedPrefix},
+		{strings.Repeat("a", docaddress.NameMax+1) + ".png", docaddress.ReasonTooLong},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := docaddress.CheckAttachmentName(tt.name)
+			if got := reasonOf(t, err); got != tt.want {
+				t.Fatalf("CheckAttachmentName(%q) reason = %v (%v), want %v", tt.name, got, err, tt.want)
+			}
+			if err != nil {
+				if ne, _ := errors.AsType[*docaddress.NameError](err); ne.Name != tt.name {
+					t.Errorf("NameError.Name = %q, want %q", ne.Name, tt.name)
+				}
+			}
+		})
+	}
+}
+
 func FuzzAttachmentName(f *testing.F) {
 	for _, s := range []string{"archive.tar.gz", "_README.txt", "att-x.png", "README", "a.b.c", "..", "Ünïcode.TXT"} {
 		f.Add(s)
@@ -158,6 +193,9 @@ func FuzzAttachmentName(f *testing.F) {
 		}
 		if err := docaddress.CheckName(stem); err != nil {
 			t.Fatalf("AttachmentName(%q) = %q: stem fails CheckName: %v", filename, got, err)
+		}
+		if err := docaddress.CheckAttachmentName(got); err != nil {
+			t.Fatalf("AttachmentName(%q) = %q fails CheckAttachmentName: %v", filename, got, err)
 		}
 		if again, err := docaddress.AttachmentName(got); err != nil || again != got {
 			t.Fatalf("AttachmentName(%q) = %q, %v; want it unchanged", got, again, err)

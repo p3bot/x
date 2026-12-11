@@ -167,6 +167,25 @@ func AttachmentName(filename string) (string, error) {
 	return stem + "." + ext, nil
 }
 
+// CheckAttachmentName returns nil when name is a valid attachment name,
+// stem.ext, as AttachmentName produces: the extension follows the last dot
+// and is [a-z0-9]{1,16}, and the stem passes CheckName. Otherwise it returns
+// a *NameError whose Name is name.
+func CheckAttachmentName(name string) error {
+	dot := strings.LastIndexByte(name, '.')
+	if dot < 0 || dot == len(name)-1 {
+		return nameError(name, ReasonNoExtension, "attachment name %q has no extension", name)
+	}
+	if ext := name[dot+1:]; len(ext) > ExtensionMax || !allLowerAlnum(ext) {
+		return nameError(name, ReasonBadExtension,
+			"attachment name %q has extension %q, want 1 to %d lowercase letters or digits", name, ext, ExtensionMax)
+	}
+	if e := checkName(name[:dot]); e != nil {
+		return nameError(name, e.Reason, "attachment name %q has an invalid stem: %s", name, e.msg)
+	}
+	return nil
+}
+
 // lowerASCII lower-cases A to Z only, so normalisation never depends on
 // Unicode case tables.
 func lowerASCII(s string) string {

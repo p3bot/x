@@ -10,7 +10,7 @@ The repository is one Go module, `github.com/p3bot/x`, versioned as a whole. Its
 | --- | --- | --- |
 | clikit | `github.com/p3bot/x/clikit/...` | The tool-agnostic parts of the p3bot CLI design: exit codes and error payloads, runtime modes, output, signals, durations, versions, user directories, and atomic file writes and locks |
 | skill | `github.com/p3bot/x/skill/...` | Agent skill install, list, and uninstall for a CLI, on top of the agent catalog and installed-agent detection |
-| doc | `github.com/p3bot/x/doc/...` | The document store shared by kb and tk: names, addresses, and order keys so far |
+| doc | `github.com/p3bot/x/doc/...` | The document store shared by kb and tk: names, addresses, order keys, and the `.docstore/` format so far |
 | git | `github.com/p3bot/x/git/...` | The document store's git layer: running git so far |
 
 clikit packages:
@@ -41,8 +41,9 @@ doc packages:
 
 | Package | What it provides |
 | --- | --- |
-| `doc/docaddress` | The store's grammars with no I/O: content, directory, store, and attachment names, attachment name normalisation, the id alphabet and id and ckid shape tests, the `store:path` and `store@rev:path` address, built only through its grammar check, with a coded `INVALID_ARGUMENT` for user input and text encoding, and classification of an argument as a filesystem path, address, id, or path |
+| `doc/docaddress` | The store's grammars with no I/O: content, directory, store, and attachment names, attachment name normalisation and check, the id alphabet and id and ckid shape tests, the `store:path` and `store@rev:path` address, built only through its grammar check, with a coded `INVALID_ARGUMENT` for user input and text encoding, and classification of an argument as a filesystem path, address, id, or path |
 | `doc/orderkey` | Fractional order keys whose byte order is rank order, a port of rocicorp fractional indexing and a frozen format |
+| `doc/docformat` | The `.docstore/` format with no I/O: id and ckid minting from a caller-supplied random source, document and attachment filenames and the classification of any store path, the `.meta` row shard, rows as CUE data with deterministic encoding that keeps undeclared fields and validation against a schema returned as data, and a closed `config.cue` decoder (store name, driver, size cap, lock policies, row schema) with policy resolution; it declares no error codes |
 
 git packages:
 
