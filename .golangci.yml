@@ -101,6 +101,7 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/p3bot/x/clikit/duration
             - github.com/p3bot/x/clikit/fault
             - github.com/p3bot/x/git/
           deny:
@@ -112,6 +113,7 @@ linters:
             - "**/git/gitlock/**_test.go"
           allow:
             - $gostd
+            - github.com/p3bot/x/clikit/duration
             - github.com/p3bot/x/clikit/fault
             - github.com/p3bot/x/git/
             - github.com/p3bot/x/internal/gittest

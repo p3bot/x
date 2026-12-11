@@ -144,6 +144,15 @@ func (p FirstPush) update() RefUpdate {
 	return RefUpdate{Name: p.Ref, Old: p.Expected, New: At(p.Commit)}
 }
 
+// ValidateObjectID reports whether id is a SHA-1 or SHA-256 object id in
+// lowercase hex that names an object rather than absence, the form every ref
+// value and commit id takes.
+func ValidateObjectID(id string) error { return validateID(id) }
+
+// ValidateRefName reports whether name is a full ref name under refs/ that
+// git's check-ref-format accepts.
+func ValidateRefName(name string) error { return validateRefName(name) }
+
 // validateID accepts a SHA-1 or SHA-256 object id in lowercase hex. The
 // all-zero id is git's spelling of absent, which RefValue spells Absent.
 func validateID(id string) error {

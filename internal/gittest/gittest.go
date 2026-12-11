@@ -18,8 +18,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/p3bot/x/git/gitcli"
+	"github.com/p3bot/x/git/githost"
 )
 
 // Branch is the default branch of every fixture repository.
@@ -154,6 +156,19 @@ func EmptyBare(t testing.TB) string {
 	dir := filepath.Join(parent, "remote.git")
 	Run(t, parent, "init", "--quiet", "--bare", "--initial-branch="+Branch, dir)
 	return dir
+}
+
+// LocalDriver returns a githost.Local over a new empty bare repository, run
+// with the process environment under Hermetic. now is its host clock; nil is
+// time.Now.
+func LocalDriver(t testing.TB, now func() time.Time) *githost.Local {
+	t.Helper()
+	Hermetic(t)
+	l, err := githost.NewLocal(EmptyBare(t), githost.LocalOptions{Env: gitcli.ProcessEnv(), Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
 }
 
 // BareWithTree returns a new bare repository whose Branch holds one commit
