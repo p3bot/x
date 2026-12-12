@@ -10,7 +10,7 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock`, `namematch` |
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
 | `git/` | The document store's git layer: `gitcli` (isolated git runs, version check, identity read), `githost` (driver contract, read-back, retry, cost record; in-memory, local, and GitHub API drivers; `Env` for token, proxy, and CA bundle); `gitlock` (the lock record protocol: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED`) |
-| `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars), `docformat` (ids, filenames, rows, and `config.cue`, in CUE); `docindex`, `docstore` not built yet |
+| `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars), `docformat` (ids, filenames, rows, and `config.cue`, in CUE); `docindex` (the SQLite FTS5 read model); `docstore` not built yet |
 | `internal/` | `gittest`, the hermetic git environment, bare-repo fixtures, a local githost driver fixture, the fake GitHub host, and the githost driver contract suite for `git/` and `doc/` tests |
 | `.golangci.yml` | golangci-lint v2 config |
 
