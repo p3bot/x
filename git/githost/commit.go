@@ -20,18 +20,23 @@ type Commit struct {
 	Parents   []string
 	Author    Signature
 	Committer Signature
-	Message   string
+	// Message is the commit message. The GitHub API reports it without its
+	// trailing whitespace, so a reader never depends on a final newline.
+	Message string
 }
 
 // CommitSpec is a commit to create on the host.
 type CommitSpec struct {
-	// Tree is the commit's tree id, or "" for the empty tree.
+	// Tree is the commit's tree id, or "" for the empty tree, which every
+	// driver accepts without the tree being created first.
 	Tree    string
 	Parents []string
 	Message string
 	Author  Signature
 	// Committer nil commits with the author's name and email, dated by the
-	// host.
+	// host. A zero Author.When is dated by the host too, which is what a
+	// lock commit wants on the GitHub driver: the host's clock is the
+	// lock's start.
 	Committer *Signature
 }
 
@@ -61,7 +66,11 @@ func (s CommitSpec) validate() error {
 type RepoInfo struct {
 	// DefaultBranch is the branch name, such as "main", without refs/heads/.
 	DefaultBranch string
-	Visibility    Visibility
+	// Visibility is who can read the repository. A value the host reports
+	// that a driver does not know reads as VisibilityPublic, unless the host
+	// also says the repository is private. Callers warn of exposure from a
+	// public reading. They do not choose a policy from it.
+	Visibility Visibility
 }
 
 // Visibility is who can read a repository. A repository on this machine is

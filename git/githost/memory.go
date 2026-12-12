@@ -87,42 +87,59 @@ func (m *Memory) PutTree(files map[string][]byte) string {
 	return id
 }
 
-// Fault is a raw failure the in-memory host gives one transaction.
+// Fault is a raw failure a test host gives one transaction. The in-memory
+// host acts on it, and so does a fake host outside this package, through the
+// read-only accessors.
 type Fault struct {
-	kind       faultKind
+	kind       FaultKind
 	refs       []string
 	retryAfter time.Duration
 	err        error
 }
 
-type faultKind int
+// FaultKind is what a Fault does to a transaction. The zero FaultKind is no
+// fault.
+type FaultKind int
 
+// Fault kinds.
 const (
-	faultDropBeforeApply faultKind = iota + 1
-	faultDropAfterApply
-	faultApplyOnly
-	faultRefuse
-	faultRateLimit
+	FaultDropBeforeApply FaultKind = iota + 1
+	FaultDropAfterApply
+	FaultApplyOnly
+	FaultRefuse
+	FaultRateLimit
 )
+
+// Kind returns what f does.
+func (f Fault) Kind() FaultKind { return f.kind }
+
+// Refs returns the refs an ApplyOnly fault applies, or nil for any other.
+func (f Fault) Refs() []string { return slices.Clone(f.refs) }
+
+// RetryAfter returns the wait a RateLimit fault asks for.
+func (f Fault) RetryAfter() time.Duration { return f.retryAfter }
+
+// Err returns the error a Refuse fault refuses with.
+func (f Fault) Err() error { return f.err }
 
 // DropBeforeApply fails the transaction ambiguously, leaving every ref at
 // its old value.
-func DropBeforeApply() Fault { return Fault{kind: faultDropBeforeApply} }
+func DropBeforeApply() Fault { return Fault{kind: FaultDropBeforeApply} }
 
 // DropAfterApply applies the transaction, then fails it ambiguously.
-func DropAfterApply() Fault { return Fault{kind: faultDropAfterApply} }
+func DropAfterApply() Fault { return Fault{kind: FaultDropAfterApply} }
 
 // ApplyOnly applies the updates of the named refs alone, then fails the
 // transaction ambiguously. Nothing applies when any expected old value is
 // wrong.
-func ApplyOnly(refs ...string) Fault { return Fault{kind: faultApplyOnly, refs: slices.Clone(refs)} }
+func ApplyOnly(refs ...string) Fault { return Fault{kind: FaultApplyOnly, refs: slices.Clone(refs)} }
 
 // Refuse refuses the transaction with err, which carries a canonical code.
-func Refuse(err error) Fault { return Fault{kind: faultRefuse, err: err} }
+func Refuse(err error) Fault { return Fault{kind: FaultRefuse, err: err} }
 
 // RateLimit turns the transaction away, asking for a wait of retryAfter.
 func RateLimit(retryAfter time.Duration) Fault {
-	return Fault{kind: faultRateLimit, retryAfter: retryAfter}
+	return Fault{kind: FaultRateLimit, retryAfter: retryAfter}
 }
 
 // InjectFault queues f for the next transaction that has none; each
@@ -330,13 +347,13 @@ func (m *Memory) Transact(ctx context.Context, tx Transaction) (string, Usage, e
 			f, m.faults = m.faults[0], m.faults[1:]
 		}
 		switch f.kind {
-		case faultRateLimit:
+		case FaultRateLimit:
 			failure = &RateLimitedError{RetryAfter: f.retryAfter, Err: errors.New("memory: rate limited")}
 			return
-		case faultRefuse:
+		case FaultRefuse:
 			failure = &RefusedError{Err: f.err}
 			return
-		case 0, faultDropBeforeApply, faultDropAfterApply, faultApplyOnly:
+		case 0, FaultDropBeforeApply, FaultDropAfterApply, FaultApplyOnly:
 		}
 		if failure = m.checkObjects(tx); failure != nil {
 			return
@@ -350,19 +367,19 @@ func (m *Memory) Transact(ctx context.Context, tx Transaction) (string, Usage, e
 				return
 			}
 			m.apply(tx.Updates, nil)
-		case faultDropBeforeApply:
+		case FaultDropBeforeApply:
 			failure = errDropped
-		case faultDropAfterApply:
+		case FaultDropAfterApply:
 			if matches {
 				m.apply(tx.Updates, nil)
 			}
 			failure = errDropped
-		case faultApplyOnly:
+		case FaultApplyOnly:
 			if matches {
 				m.apply(tx.Updates, f.refs)
 			}
 			failure = errDropped
-		case faultRateLimit, faultRefuse:
+		case FaultRateLimit, FaultRefuse:
 		}
 	})
 	switch {

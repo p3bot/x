@@ -2,32 +2,41 @@
 // compare-and-swap ref store with object transport and read-back.
 //
 // A Driver is what each host implements: one attempt per call, reporting a
-// raw failure as ambiguous, refused, or rate limited. Host wraps any driver
+// raw failure as ambiguous, refused, rate limited, or not sent. Host wraps any driver
 // and owns what every host shares: the per-ref read-back that resolves a
 // failed or ambiguous write, the transient retry loop, and the cost record.
 // Callers use Host, never a driver directly.
 //
-// Two drivers ship here: Memory, an in-memory host with injectable faults,
-// and Local, a bare repository on this machine driven through gitcli.
+// Three drivers ship here: Memory, an in-memory host with injectable faults,
+// Local, a bare repository on this machine driven through gitcli, and
+// GitHub, the REST and GraphQL API of github.com.
 package githost
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
-// RequestTimeout bounds each host request a driver makes, on the call's
-// context. A caller holding a deadline-bound lock subtracts it from the
-// deadline, so no request started before the deadline lands after it.
+// RequestTimeout bounds each host request a driver makes that can move a ref,
+// and each read, on the call's context. A caller holding a deadline-bound
+// lock subtracts it from the deadline, so no request started before the
+// deadline lands after it.
+//
+// An object upload moves no ref, so a driver may allow it longer: one second
+// more for each 256 KiB of its body, still within the call's context. The
+// ref update starts only after the uploads finish.
 const RequestTimeout = 10 * time.Second
 
 // Driver is one git host. Each method makes one attempt and never retries.
 //
 // A method that writes returns the Usage it spent, on success and on
 // failure. Its failure is a *RefusedError (final, nothing written), a
-// *RateLimitedError (nothing written), or any other error, which is
-// ambiguous: the write may or may not have landed. Every request a driver
-// makes is bounded by RequestTimeout, except PushFirstContent, and is
+// *RateLimitedError (nothing written), a *NotSentError (no request that can
+// move a ref was sent), or any other error, which is ambiguous: the write may
+// or may not have landed. Every request a driver
+// makes is bounded by RequestTimeout, or for an object upload by that plus
+// one second for each 256 KiB of its body, except PushFirstContent, and is
 // reported to the driver's Trace.
 //
 // Inputs reach a driver through Host, which validates them first.
@@ -41,8 +50,10 @@ type Driver interface {
 	// ReadRefCommit reads the commit the named ref points at. It reports
 	// false when the ref is absent.
 	ReadRefCommit(ctx context.Context, name string) (Commit, bool, error)
-	// ReadBlob reads the blob at a slash-separated path in a commit's tree.
-	// It reports false when the commit or the path does not exist.
+	// ReadBlob reads the file at a slash-separated path in a commit's tree.
+	// It reports false when the commit or the path does not exist. Only a
+	// regular file's content is defined: for a symlink a host may answer the
+	// link's own text or the content of the file it names.
 	ReadBlob(ctx context.Context, commit, path string) ([]byte, bool, error)
 	// RepoInfo reads the default branch and the visibility.
 	RepoInfo(ctx context.Context) (RepoInfo, error)
@@ -52,8 +63,13 @@ type Driver interface {
 	// and returns its id.
 	CreateCommit(ctx context.Context, spec CommitSpec) (string, Usage, error)
 	// Transact sends tx.Send, if set, then applies every update or none.
-	// On success it returns the id of the sent commit as the host holds it,
-	// or "" when tx sends none.
+	// It returns the id of the sent commit as the host holds it, or "" when
+	// tx sends none. A host that stores the commit under another id applies
+	// every update whose new value is the sent id at the returned id, and
+	// returns that id on an ambiguous failure too. A failure before the host
+	// answered with the commit returns "". A failure before the ref update
+	// was sent is a *NotSentError, unless the host refused or rate limited
+	// the request.
 	Transact(ctx context.Context, tx Transaction) (string, Usage, error)
 	// PushFirstContent pushes a history with a lease on its branch.
 	PushFirstContent(ctx context.Context, push FirstPush) (Usage, error)
@@ -70,6 +86,18 @@ type Driver interface {
 type Usage struct {
 	Requests int
 	Writes   int
+}
+
+// writes is the host writes a write request made: none when it was refused
+// or rate limited, else one, whether or not it applied.
+func writes(err error) int {
+	if _, refused := errors.AsType[*RefusedError](err); refused {
+		return 0
+	}
+	if _, limited := errors.AsType[*RateLimitedError](err); limited {
+		return 0
+	}
+	return 1
 }
 
 // Cost is the cost record of a write. Host fills TransportRetries,
@@ -108,7 +136,8 @@ type Event struct {
 }
 
 // Trace receives an Event after each host request, from the goroutine that
-// made it. A nil Trace is silent.
+// made it. A driver may make requests concurrently, so a Trace must be safe
+// for concurrent use. A nil Trace is silent.
 type Trace func(Event)
 
 func (tr Trace) emit(e Event) {

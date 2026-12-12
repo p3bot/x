@@ -9,9 +9,9 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | `go.mod` | The single module, `go 1.27`. Never add a `go.mod` below the root |
 | `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock`, `namematch` |
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
-| `git/` | The document store's git layer: `gitcli` (isolated git runs, version check, identity read), `githost` (driver contract, read-back, retry, cost record; in-memory and local drivers); `gitlock` (the lock record protocol: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED`) |
+| `git/` | The document store's git layer: `gitcli` (isolated git runs, version check, identity read), `githost` (driver contract, read-back, retry, cost record; in-memory, local, and GitHub API drivers; `Env` for token, proxy, and CA bundle); `gitlock` (the lock record protocol: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED`) |
 | `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars), `docformat` (ids, filenames, rows, and `config.cue`, in CUE); `docindex`, `docstore` not built yet |
-| `internal/` | `gittest`, the hermetic git environment, bare-repo fixtures, a local githost driver fixture, and the githost driver contract suite for `git/` and `doc/` tests |
+| `internal/` | `gittest`, the hermetic git environment, bare-repo fixtures, a local githost driver fixture, the fake GitHub host, and the githost driver contract suite for `git/` and `doc/` tests |
 | `.golangci.yml` | golangci-lint v2 config |
 
 `go.work` is gitignored; never commit one.
@@ -28,6 +28,8 @@ GOWORK=off GOOS=windows go vet ./...
 GOWORK=off GOOS=darwin go vet ./...
 GOWORK=off go mod tidy
 ```
+
+The live GitHub contract run is opt-in and never part of `go test ./...`: `GITHOST_LIVE_REPO=owner/repo go test ./git/githost -run TestGitHubLive`. It needs a token that can write the repository, from `GITHUB_TOKEN` or `gh`, and a default branch whose tree lacks the paths the suite reads as missing. It writes only refs named for the run under `refs/heads/` and `refs/locks/`, and removes them.
 
 ## Coded-error contract
 

@@ -9,16 +9,23 @@ import (
 )
 
 func TestMemoryContract(t *testing.T) {
-	gittest.DriverContract(t, func(*testing.T) gittest.ContractDriver {
-		m := githost.NewMemory(nil)
-		return gittest.ContractDriver{Driver: m, Inject: m.InjectFault}
+	gittest.DriverContract(t, func(t *testing.T) gittest.ContractDriver {
+		m := gittest.SeededMemory(t)
+		return gittest.ContractDriver{Driver: m, Inject: m.InjectFault, Files: gittest.ContractFiles, DefaultBranch: gittest.Branch}
 	})
 }
 
 func TestLocalContract(t *testing.T) {
 	gittest.Hermetic(t)
 	gittest.DriverContract(t, func(t *testing.T) gittest.ContractDriver {
-		return gittest.ContractDriver{Driver: newLocal(t, gittest.EmptyBare(t), githost.LocalOptions{})}
+		return gittest.ContractDriver{Driver: gittest.SeededLocal(t, githost.LocalOptions{}), Files: gittest.ContractFiles, DefaultBranch: gittest.Branch}
+	})
+}
+
+func TestGitHubFakeContract(t *testing.T) {
+	gittest.DriverContract(t, func(t *testing.T) gittest.ContractDriver {
+		fake := gittest.SeededFakeGitHub(t)
+		return gittest.ContractDriver{Driver: fake.Driver(nil), Inject: fake.Inject, Files: gittest.ContractFiles, DefaultBranch: gittest.Branch}
 	})
 }
 

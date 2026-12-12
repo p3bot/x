@@ -250,3 +250,20 @@ func TestLocalRequestTimeout(t *testing.T) {
 		t.Errorf("main = %v, %v; want the pushed head", got, err)
 	}
 }
+
+func TestLocalSendOfAMissingCommitIsALocalFailure(t *testing.T) {
+	gittest.Hermetic(t)
+	remote, head := gittest.BareWithTree(t, map[string]string{"a.md": "a\n"})
+	missing := strings.Repeat("1", 40)
+	res, err := githost.New(newLocal(t, remote, githost.LocalOptions{})).Transact(t.Context(), githost.Transaction{
+		Send:    &githost.Send{From: gittest.EmptyBare(t), Commit: missing},
+		Updates: []githost.RefUpdate{{Name: "refs/heads/main", Old: githost.At(head), New: githost.At(missing)}},
+	})
+	if unsent, ok := errors.AsType[*githost.NotSentError](err); !ok || !unsent.Local {
+		t.Errorf("error = %v, want a local failure that sent nothing", err)
+	}
+	// The fetch alone: no read-back and no retry.
+	if res.Cost.HostRequests != 1 || res.Cost.TransportRetries != 0 {
+		t.Errorf("cost = %+v, want one request", res.Cost)
+	}
+}

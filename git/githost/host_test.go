@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -436,4 +437,210 @@ func TestHostValidatesInput(t *testing.T) {
 			t.Errorf("%s: invalid input accepted", name)
 		}
 	}
+}
+
+func TestReconcileReplacesOnlyTheSentCommit(t *testing.T) {
+	sent, written, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	updates := []RefUpdate{
+		{Name: "refs/heads/main", Old: At(other), New: At(sent)},
+		{Name: "refs/locks/doc", Old: At(sent), New: Absent()},
+		{Name: "refs/heads/other", Old: Absent(), New: At(other)},
+	}
+	got := reconcile(updates, sent, written)
+	want := []RefUpdate{
+		{Name: "refs/heads/main", Old: At(other), New: At(written)},
+		{Name: "refs/locks/doc", Old: At(sent), New: Absent()},
+		{Name: "refs/heads/other", Old: Absent(), New: At(other)},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("reconcile = %v, want %v", got, want)
+	}
+	if updates[0].New != At(sent) {
+		t.Error("reconcile changed its input")
+	}
+	for _, c := range []struct{ sent, written string }{{"", written}, {sent, sent}} {
+		if got := reconcile(updates, c.sent, c.written); !slices.Equal(got, updates) {
+			t.Errorf("reconcile(%q, %q) changed the updates", c.sent, c.written)
+		}
+	}
+}
+
+// differingDriver stores every sent commit under another id and fails the
+// ref update ambiguously after applying it.
+type differingDriver struct {
+	*Memory
+	written string
+	applied bool
+}
+
+func (d *differingDriver) Transact(ctx context.Context, tx Transaction) (string, Usage, error) {
+	updates := reconcile(tx.Updates, tx.Send.Commit, d.written)
+	if _, usage, err := d.Memory.Transact(ctx, Transaction{Updates: updates}); err != nil {
+		return "", usage, err
+	}
+	d.applied = true
+	return d.written, Usage{Requests: 1, Writes: 1}, errDropped
+}
+
+func TestHostReadsBackAgainstTheWrittenCommit(t *testing.T) {
+	f := newFixture(t, time.Millisecond)
+	written := f.commit(t, "stored under another id")
+	d := &differingDriver{Memory: f.mem, written: written}
+	host := New(d)
+	res, err := host.Transact(t.Context(), Transaction{
+		Send:    &Send{From: "/repo", Commit: f.next},
+		Updates: []RefUpdate{{Name: "refs/heads/main", Old: At(f.head), New: At(f.next)}},
+	})
+	if err != nil || res.Outcome != Applied || res.Written != written {
+		t.Fatalf("transact = %+v, %v; want applied, written %s", res, err, written)
+	}
+	if got := res.Refs[0]; got.Outcome != RefApplied || got.Observed != At(written) {
+		t.Errorf("ref result = %+v, want applied at the written commit", got)
+	}
+}
+
+// step is one attempt of a scriptedDriver: the commit id it returns and the
+// error it fails with, after land runs.
+type step struct {
+	written string
+	err     error
+	land    func()
+}
+
+// scriptedDriver is an in-memory driver whose transactions follow a script,
+// and which counts its ref reads.
+type scriptedDriver struct {
+	*Memory
+	steps []step
+	calls int
+	reads int
+}
+
+func (d *scriptedDriver) Transact(context.Context, Transaction) (string, Usage, error) {
+	s := d.steps[d.calls]
+	d.calls++
+	if s.land != nil {
+		s.land()
+	}
+	return s.written, Usage{Requests: 1}, s.err
+}
+
+func (d *scriptedDriver) ReadRefs(ctx context.Context, names []string) (map[string]RefValue, Usage, error) {
+	d.reads++
+	return d.Memory.ReadRefs(ctx, names)
+}
+
+// scripted is a Host over a scriptedDriver on f's host, and a function that
+// moves main from head to id, as a late ref update would.
+func scripted(t *testing.T, f *fixture, steps ...step) (*scriptedDriver, *Host, func(id string) func()) {
+	t.Helper()
+	d := &scriptedDriver{Memory: f.mem, steps: steps}
+	h := New(d)
+	h.backoff = func(int) time.Duration { return time.Millisecond }
+	return d, h, func(id string) func() {
+		return func() {
+			res, err := f.host.Transact(t.Context(), Transaction{Updates: []RefUpdate{{Name: "refs/heads/main", Old: At(f.head), New: At(id)}}})
+			if err != nil || res.Outcome != Applied {
+				t.Errorf("late update = %+v, %v", res, err)
+			}
+		}
+	}
+}
+
+func (f *fixture) send() Transaction {
+	tx := f.move()
+	tx.Send = &Send{From: "/repo", Commit: f.next}
+	return tx
+}
+
+func TestALateWriteIsFoundAfterAnyLaterFailure(t *testing.T) {
+	long := &RateLimitedError{RetryAfter: time.Hour, Err: errors.New("slow down")}
+	for name, later := range map[string]error{
+		"not sent":       &NotSentError{Err: errors.New("upload failed")},
+		"not sent local": &NotSentError{Local: true, Err: errors.New("no such commit")},
+		"refused":        &RefusedError{Err: fault.CodePermissionDenied.New("no", "")},
+		"rate limited":   long,
+		"ambiguous":      errDropped,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, time.Millisecond)
+			// The host holds the sent commit under another id, which only the
+			// first attempt learned.
+			stored := f.commit(t, "stored")
+			d, h, land := scripted(t, f, step{written: stored, err: errDropped}, step{err: later})
+			d.steps[1].land = land(stored)
+			res, err := h.Transact(t.Context(), f.send())
+			if err != nil || res.Outcome != Applied || res.Written != stored || d.calls != 2 {
+				t.Errorf("transact = %+v, %v after %d attempts; want applied, written %s", res, err, d.calls, stored)
+			}
+		})
+	}
+}
+
+func TestEveryAmbiguousAttemptIsRemembered(t *testing.T) {
+	for i, name := range []string{"first", "second", "third"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, time.Millisecond)
+			ids := []string{f.commit(t, "a"), f.commit(t, "b"), f.commit(t, "c")}
+			d, h, land := scripted(t, f, step{written: ids[0], err: errDropped}, step{written: ids[1], err: errDropped}, step{written: ids[2], err: errDropped})
+			d.steps[2].land = land(ids[i])
+			res, err := h.Transact(t.Context(), f.send())
+			if err != nil || res.Outcome != Applied || res.Written != ids[i] || res.Refs[0].Observed != At(ids[i]) {
+				t.Errorf("transact = %+v, %v; want applied, written %s", res, err, ids[i])
+			}
+		})
+	}
+}
+
+func TestAnUnchangedReadBackLeavesTheLaterFailure(t *testing.T) {
+	f := newFixture(t, time.Millisecond)
+	d, h, _ := scripted(t, f, step{err: errDropped}, step{err: &RefusedError{Err: fault.CodePermissionDenied.New("no", "")}})
+	_, err := h.Transact(t.Context(), f.move())
+	wantCode(t, err, "PERMISSION_DENIED")
+	if d.reads != 2 {
+		t.Errorf("%d read-backs, want one after each failure", d.reads)
+	}
+}
+
+func TestAnUnresolvedWriteNamesBothFailures(t *testing.T) {
+	f := newFixture(t, time.Millisecond)
+	uploadFailed := errors.New("upload failed")
+	d, h, _ := scripted(t, f, step{err: errDropped}, step{err: &NotSentError{Err: uploadFailed}})
+	d.steps[1].land = func() { h.driver = brokenReads{Memory: f.mem, err: errors.New("read failed")} }
+	res, err := h.Transact(t.Context(), f.move())
+	if err != nil || res.Outcome != Unresolved || !errors.Is(res.Cause, errDropped) || !errors.Is(res.Cause, uploadFailed) {
+		t.Errorf("transact = %+v, %v; want unresolved, caused by the dropped write and the upload", res, err)
+	}
+}
+
+func TestAFailureThatSentNothingIsNotReadBack(t *testing.T) {
+	cause := errors.New("cause")
+	unsent := step{err: &NotSentError{Err: cause}}
+	t.Run("host", func(t *testing.T) {
+		f := newFixture(t, time.Millisecond)
+		d, h, _ := scripted(t, f, unsent, unsent, unsent, unsent)
+		_, err := h.Transact(t.Context(), f.move())
+		p := wantCode(t, err, "UPSTREAM_ERROR")
+		if d.calls != maxAttempts || d.reads != 0 || !strings.Contains(p.Message, "cause") || strings.Contains(p.Message, "read back") {
+			t.Errorf("%d attempts, %d read-backs, message %q; want %d, none, and the cause alone", d.calls, d.reads, p.Message, maxAttempts)
+		}
+	})
+	t.Run("local", func(t *testing.T) {
+		f := newFixture(t, time.Millisecond)
+		d, h, _ := scripted(t, f, step{err: &NotSentError{Local: true, Err: cause}})
+		_, err := h.Transact(t.Context(), f.move())
+		if _, ok := errors.AsType[coded](err); ok || !errors.Is(err, cause) || d.calls != 1 || d.reads != 0 {
+			t.Errorf("error %v after %d attempts and %d read-backs; want the cause, uncoded, at once", err, d.calls, d.reads)
+		}
+	})
+	t.Run("ended context", func(t *testing.T) {
+		f := newFixture(t, time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		d, h, _ := scripted(t, f, step{err: &NotSentError{Err: cause}, land: cancel})
+		_, err := h.Transact(ctx, f.move())
+		if _, ok := errors.AsType[coded](err); ok || !errors.Is(err, context.Canceled) || d.calls != 1 || d.reads != 0 {
+			t.Errorf("error %v after %d attempts and %d read-backs; want the context's at once", err, d.calls, d.reads)
+		}
+	})
 }

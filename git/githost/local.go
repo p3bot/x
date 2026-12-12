@@ -338,7 +338,7 @@ func (l *Local) Transact(ctx context.Context, tx Transaction) (string, Usage, er
 		_, err := l.read(ctx, nil, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", tx.Send.From, tx.Send.Commit)
 		usage.Writes += writes(err)
 		if err != nil {
-			return "", usage, err
+			return "", usage, notSent(err, true)
 		}
 		written = tx.Send.Commit
 	}
@@ -371,15 +371,6 @@ func (l *Local) PushFirstContent(ctx context.Context, push FirstPush) (Usage, er
 		"push", "--quiet", "--force-with-lease="+push.Ref+":"+push.Expected.ID(),
 		gitcli.FileURL(l.dir), push.Commit+":"+push.Ref)
 	return Usage{Requests: 1, Writes: writes(err)}, err
-}
-
-// writes is the host writes a write request made: none when it was
-// refused, else one, whether or not it applied.
-func writes(err error) int {
-	if _, refused := errors.AsType[*RefusedError](err); refused {
-		return 0
-	}
-	return 1
 }
 
 // ProbeWrite implements Driver.

@@ -1,6 +1,9 @@
 package githost
 
-import "time"
+import (
+	"io"
+	"time"
+)
 
 // SetRequestTimeout shortens the per-request bound, so a test sees it fire.
 func (m *Memory) SetRequestTimeout(d time.Duration) {
@@ -11,3 +14,18 @@ func (m *Memory) SetRequestTimeout(d time.Duration) {
 
 // SetRequestTimeout shortens the per-request bound, so a test sees it fire.
 func (l *Local) SetRequestTimeout(d time.Duration) { l.requestTimeout = d }
+
+// SetRequestTimeout shortens the per-request bound, so a test sees it fire.
+func (g *GitHub) SetRequestTimeout(d time.Duration) { g.requestTimeout = d }
+
+// RunHelper is runHelper.
+var RunHelper = runHelper
+
+// ClassifyGit is classifyGit.
+func ClassifyGit(err error) error { return classifyGit(err) }
+
+// NoteDate is noteDate.
+func (g *GitHub) NoteDate(date, received time.Time) { g.noteDate(date, received) }
+
+// NewBase64Reader is the streamed blob encoder over src.
+func NewBase64Reader(src []byte) io.Reader { return &base64Reader{src: src} }

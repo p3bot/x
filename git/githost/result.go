@@ -1,6 +1,7 @@
 package githost
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -12,8 +13,8 @@ type coded interface {
 }
 
 // RefusedError is a driver failure the host refused for good, such as a
-// token that cannot write: nothing was written, and the call is neither read
-// back nor retried. Err carries the canonical code.
+// token that cannot write: the attempt wrote nothing, and the call is not
+// retried. Err carries the canonical code.
 type RefusedError struct{ Err error }
 
 func (e *RefusedError) Error() string {
@@ -36,6 +37,41 @@ func (e *RateLimitedError) Error() string {
 	return fmt.Sprintf("rate limited, retry after %s: %v", e.RetryAfter, e.Err)
 }
 func (e *RateLimitedError) Unwrap() error { return e.Err }
+
+// NotSentError is a driver failure before the attempt sent any request that
+// can move a ref, such as an object upload that timed out: the attempt moved
+// no ref. A refusal or a rate limit at that point is still a *RefusedError or
+// a *RateLimitedError.
+type NotSentError struct {
+	// Local marks a cause on this machine, such as a commit the repository
+	// to send from lacks, which a retry cannot clear. Any other cause is the
+	// host's or the network's, and is retried.
+	Local bool
+	Err   error
+}
+
+func (e *NotSentError) Error() string {
+	return "failed before any ref update was sent: " + e.Err.Error()
+}
+func (e *NotSentError) Unwrap() error { return e.Err }
+
+// notSent marks err as a failure before any ref update was sent. A refusal, a
+// rate limit, and an error already marked are returned as they are.
+func notSent(err error, local bool) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := errors.AsType[*RefusedError](err); ok {
+		return err
+	}
+	if _, ok := errors.AsType[*RateLimitedError](err); ok {
+		return err
+	}
+	if _, ok := errors.AsType[*NotSentError](err); ok {
+		return err
+	}
+	return &NotSentError{Local: local, Err: err}
+}
 
 // Outcome is how a write ended. Every write that returns no error has one.
 type Outcome int
@@ -182,6 +218,31 @@ func resolve(updates []RefUpdate, observed map[string]RefValue) readBack {
 		refs[i].Outcome = RefUnchanged
 	}
 	return readBack{unchanged: true, refs: refs}
+}
+
+// sentWrite is an attempt that may have moved its refs: the updates it asked
+// for, and the id the host holds the sent commit under.
+type sentWrite struct {
+	updates []RefUpdate
+	written string
+}
+
+// resolveAny judges the attempts that may have landed, oldest first, from one
+// read of their refs. Any of them may be the one that landed, late. It returns
+// the first that reads as applied, else the first that reads as unresolved,
+// and otherwise the latest, with the written id of the attempt it chose.
+// Whether the refs are unchanged is the same for every attempt, as their
+// expected old values are.
+func resolveAny(sent []sentWrite, observed map[string]RefValue) (readBack, string) {
+	for _, want := range []Outcome{Applied, Unresolved} {
+		for _, s := range sent {
+			if rb := resolve(s.updates, observed); rb.outcome == want {
+				return rb, s.written
+			}
+		}
+	}
+	last := sent[len(sent)-1]
+	return resolve(last.updates, observed), last.written
 }
 
 // refOutcome is one ref's outcome in an Unresolved or Lost call; a delete

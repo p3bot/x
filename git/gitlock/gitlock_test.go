@@ -107,21 +107,70 @@ func (d *hookDriver) after(f func()) {
 	d.afterTransact = f
 }
 
-type fixture struct {
-	t     *testing.T
-	mem   *githost.Memory
-	drv   *hookDriver
-	host  *githost.Host
-	clock *clock
-	locks *gitlock.Locks
+// hostKind is a kind of host the lock tests run on. The host's clock is the
+// test's clock, so a test advances the time every lock is dated and aged by.
+type hostKind struct {
+	name string
+	// firstWriteRequests is the host requests of a lock's first write: the
+	// GitHub driver reads the repository's GraphQL id before its first ref
+	// update, and keeps it.
+	firstWriteRequests int
+	new                func(t *testing.T, clock *clock, trace githost.Trace) (driver githost.Driver, inject func(githost.Fault))
+	// send makes a commit on the host, or in a local repository to send, as
+	// the host takes a Send.
+	send func(t *testing.T, f *fixture, message string) (string, *githost.Send)
 }
 
-func newFixture(t *testing.T, vocab gitlock.Vocabulary, trace githost.Trace) *fixture {
+var (
+	memoryHost = hostKind{name: "memory", firstWriteRequests: 2, send: func(_ *testing.T, f *fixture, message string) (string, *githost.Send) {
+		c := f.commit(message)
+		return c, &githost.Send{From: "/repo", Commit: c}
+	}, new: func(_ *testing.T, c *clock, trace githost.Trace) (githost.Driver, func(githost.Fault)) {
+		m := githost.NewMemory(trace)
+		m.SetClock(c.Now)
+		return m, m.InjectFault
+	}}
+	// githubHost is the GitHub driver over the fake GitHub. GitHub dates a
+	// commit and a response to the second.
+	githubHost = hostKind{name: "github", firstWriteRequests: 3, send: func(t *testing.T, _ *fixture, message string) (string, *githost.Send) {
+		gittest.Hermetic(t)
+		dir := gittest.EmptyBare(t)
+		gittest.RunInput(t, dir, "commit refs/heads/local\ncommitter A <a@example.com> 1700000000 +0000\ndata "+fmt.Sprint(len(message))+"\n"+message+"\nM 100644 inline "+strings.ReplaceAll(message, " ", "-")+".md\ndata 2\nx\n\n", "fast-import", "--quiet")
+		c := gittest.Run(t, dir, "rev-parse", "refs/heads/local")
+		return c, &githost.Send{From: dir, Commit: c}
+	}, new: func(t *testing.T, c *clock, trace githost.Trace) (githost.Driver, func(githost.Fault)) {
+		fake := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{Files: gittest.ContractFiles, Now: c.Now})
+		return fake.Driver(trace), fake.Inject
+	}}
+	hostKinds = []hostKind{memoryHost, githubHost}
+)
+
+// eachHost runs test on every kind of host.
+func eachHost(t *testing.T, test func(t *testing.T, hk hostKind)) {
+	for _, hk := range hostKinds {
+		t.Run(hk.name, func(t *testing.T) { test(t, hk) })
+	}
+}
+
+type fixture struct {
+	t    *testing.T
+	kind hostKind
+	// mem is the in-memory host, nil on any other.
+	mem    *githost.Memory
+	drv    *hookDriver
+	host   *githost.Host
+	clock  *clock
+	locks  *gitlock.Locks
+	inject func(githost.Fault)
+}
+
+func newFixture(t *testing.T, hk hostKind, vocab gitlock.Vocabulary, trace githost.Trace) *fixture {
 	t.Helper()
-	f := &fixture{t: t, clock: &clock{t: epoch}}
-	f.mem = githost.NewMemory(trace)
-	f.mem.SetClock(f.clock.Now)
-	f.drv = &hookDriver{Driver: f.mem}
+	f := &fixture{t: t, kind: hk, clock: &clock{t: epoch}}
+	var driver githost.Driver
+	driver, f.inject = hk.new(t, f.clock, trace)
+	f.mem, _ = driver.(*githost.Memory)
+	f.drv = &hookDriver{Driver: driver}
 	f.host = githost.New(f.drv)
 	f.locks = f.locksFor(vocab)
 	return f
@@ -250,10 +299,10 @@ func TestCodes(t *testing.T) {
 	}
 }
 
-func TestAcquireRefusesHeldCheckout(t *testing.T) {
+func testAcquireRefusesHeldCheckout(t *testing.T, hk hostKind) {
 	for _, second := range kinds {
 		t.Run(second.name, func(t *testing.T) {
-			f := newFixture(t, gitlock.Vocabulary{}, nil)
+			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 			f.acquire("doc", gitlock.KindCheckout)
 			f.clock.advance(90 * time.Second)
 			_, res, err := f.locks.Acquire(context.Background(), request("doc", second.kind))
@@ -271,7 +320,9 @@ func TestAcquireRefusesHeldCheckout(t *testing.T) {
 	}
 }
 
-func TestAcquireInvalid(t *testing.T) {
+func TestAcquireRefusesHeldCheckout(t *testing.T) { eachHost(t, testAcquireRefusesHeldCheckout) }
+
+func testAcquireInvalid(t *testing.T, hk hostKind) {
 	tests := map[string]func(*gitlock.Request){
 		"empty id":        func(r *gitlock.Request) { r.ID = "" },
 		"nested id":       func(r *gitlock.Request) { r.ID = "a/b" },
@@ -288,7 +339,7 @@ func TestAcquireInvalid(t *testing.T) {
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
-			f := newFixture(t, gitlock.Vocabulary{}, nil)
+			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 			req := request("doc", gitlock.KindCheckout)
 			mutate(&req)
 			h, _, err := f.locks.Acquire(context.Background(), req)
@@ -303,16 +354,18 @@ func TestAcquireInvalid(t *testing.T) {
 	}
 }
 
+func TestAcquireInvalid(t *testing.T) { eachHost(t, testAcquireInvalid) }
+
 func TestNewNeedsHost(t *testing.T) {
 	if _, err := gitlock.New(gitlock.Config{}); err == nil {
 		t.Fatal("want an error without a host")
 	}
 }
 
-func TestFencedAfterForceRelease(t *testing.T) {
+func testFencedAfterForceRelease(t *testing.T, hk hostKind) {
 	for _, k := range kinds {
 		t.Run(k.name, func(t *testing.T) {
-			f := newFixture(t, gitlock.Vocabulary{}, nil)
+			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 			c1 := f.commit("one")
 			f.setBranch(c1)
 			h := f.acquire("doc", k.kind)
@@ -338,10 +391,12 @@ func TestFencedAfterForceRelease(t *testing.T) {
 	}
 }
 
-func TestReleaseAfterForceRelease(t *testing.T) {
+func TestFencedAfterForceRelease(t *testing.T) { eachHost(t, testFencedAfterForceRelease) }
+
+func testReleaseAfterForceRelease(t *testing.T, hk hostKind) {
 	for _, k := range kinds {
 		t.Run(k.name, func(t *testing.T) {
-			f := newFixture(t, gitlock.Vocabulary{}, nil)
+			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 			h := f.acquire("doc", k.kind)
 			if _, err := f.locks.ForceRelease(context.Background(), "doc", h.Token(), ""); err != nil {
 				t.Fatal(err)
@@ -360,14 +415,16 @@ func TestReleaseAfterForceRelease(t *testing.T) {
 	}
 }
 
-func TestCommitApplies(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestReleaseAfterForceRelease(t *testing.T) { eachHost(t, testReleaseAfterForceRelease) }
+
+func testCommitApplies(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	c1 := f.commit("one")
 	f.setBranch(c1)
 	h := f.acquire("doc", gitlock.KindCheckout)
-	c2 := f.commit("two")
+	c2, send := hk.send(t, f, "two")
 	update := githost.RefUpdate{Name: branch, Old: githost.At(c1), New: githost.At(c2)}
-	res, err := h.Commit(context.Background(), gitlock.Write{Branch: &update, Send: &githost.Send{From: "/repo", Commit: c2}})
+	res, err := h.Commit(context.Background(), gitlock.Write{Branch: &update, Send: send})
 	if err != nil || res.Outcome != gitlock.Applied || res.Written != c2 || res.Token != h.Token() {
 		t.Fatalf("commit: %+v %v", res, err)
 	}
@@ -379,8 +436,10 @@ func TestCommitApplies(t *testing.T) {
 	}
 }
 
-func TestCommitBranchLost(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestCommitApplies(t *testing.T) { eachHost(t, testCommitApplies) }
+
+func testCommitBranchLost(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	c1 := f.commit("one")
 	f.setBranch(c1)
 	h := f.acquire("doc", gitlock.KindCheckout)
@@ -400,8 +459,10 @@ func TestCommitBranchLost(t *testing.T) {
 	}
 }
 
-func TestCommitInvalidWrite(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestCommitBranchLost(t *testing.T) { eachHost(t, testCommitBranchLost) }
+
+func testCommitInvalidWrite(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	h := f.acquire("doc", gitlock.KindCheckout)
 	c1 := f.commit("one")
 	tests := map[string]gitlock.Write{
@@ -420,7 +481,9 @@ func TestCommitInvalidWrite(t *testing.T) {
 	}
 }
 
-func TestTakeover(t *testing.T) {
+func TestCommitInvalidWrite(t *testing.T) { eachHost(t, testCommitInvalidWrite) }
+
+func testTakeover(t *testing.T, hk hostKind) {
 	tests := []struct {
 		name   string
 		first  gitlock.Kind
@@ -436,7 +499,7 @@ func TestTakeover(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, gitlock.Vocabulary{}, nil)
+			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 			old := f.acquire("doc", tc.first)
 			f.clock.advance(tc.age)
 			h, res, err := f.locks.Acquire(context.Background(), request("doc", tc.second))
@@ -459,8 +522,10 @@ func TestTakeover(t *testing.T) {
 	}
 }
 
-func TestTakeoverUsesTheRecordedLimit(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestTakeover(t *testing.T) { eachHost(t, testTakeover) }
+
+func testTakeoverUsesTheRecordedLimit(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	f.locks.SetCommandLimit(10 * time.Minute)
 	f.acquire("doc", gitlock.KindCommand)
 	f.locks.SetCommandLimit(gitlock.CommandLimit)
@@ -474,8 +539,10 @@ func TestTakeoverUsesTheRecordedLimit(t *testing.T) {
 	}
 }
 
-func TestAcquireWaitsForCommandLock(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestTakeoverUsesTheRecordedLimit(t *testing.T) { eachHost(t, testTakeoverUsesTheRecordedLimit) }
+
+func testAcquireWaitsForCommandLock(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	old := f.acquire("doc", gitlock.KindCommand)
 	f.clock.advance(10 * time.Second)
 	h, res, err := f.locks.Acquire(context.Background(), request("doc", gitlock.KindCheckout))
@@ -490,8 +557,10 @@ func TestAcquireWaitsForCommandLock(t *testing.T) {
 	}
 }
 
-func TestAcquireTakesAReleasedLockAtOnce(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestAcquireWaitsForCommandLock(t *testing.T) { eachHost(t, testAcquireWaitsForCommandLock) }
+
+func testAcquireTakesAReleasedLockAtOnce(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	old := f.acquire("doc", gitlock.KindCommand)
 	f.clock.onSleep = func() {
 		f.clock.onSleep = nil
@@ -505,8 +574,12 @@ func TestAcquireTakesAReleasedLockAtOnce(t *testing.T) {
 	}
 }
 
-func TestAcquireBusyBeforeDeadline(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestAcquireTakesAReleasedLockAtOnce(t *testing.T) {
+	eachHost(t, testAcquireTakesAReleasedLockAtOnce)
+}
+
+func testAcquireBusyBeforeDeadline(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	f.acquire("doc", gitlock.KindCommand)
 	f.clock.advance(10 * time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -521,8 +594,10 @@ func TestAcquireBusyBeforeDeadline(t *testing.T) {
 	}
 }
 
-func TestAcquireDoesNotWaitBeyondTheCommandLimit(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestAcquireBusyBeforeDeadline(t *testing.T) { eachHost(t, testAcquireBusyBeforeDeadline) }
+
+func testAcquireDoesNotWaitBeyondTheCommandLimit(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	f.plant("doc", `{"v":1,"kind":"command","holder":"old","host":"laptop","pid":1,"limit":"1000h"}`, epoch)
 	_, res, err := f.locks.Acquire(context.Background(), request("doc", gitlock.KindCheckout))
 	p := wantCode(t, err, gitlock.CodeLockBusy)
@@ -534,8 +609,12 @@ func TestAcquireDoesNotWaitBeyondTheCommandLimit(t *testing.T) {
 	}
 }
 
-func TestAcquireDoesNotWaitForAFutureStart(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestAcquireDoesNotWaitBeyondTheCommandLimit(t *testing.T) {
+	eachHost(t, testAcquireDoesNotWaitBeyondTheCommandLimit)
+}
+
+func testAcquireDoesNotWaitForAFutureStart(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	f.plant("doc", `{"v":1,"kind":"command","holder":"old","host":"laptop","pid":1,"started":"2026-12-12T02:00:00Z","limit":"1m"}`, epoch)
 	_, res, err := f.locks.Acquire(context.Background(), request("doc", gitlock.KindCheckout))
 	p := wantCode(t, err, gitlock.CodeLockBusy)
@@ -547,8 +626,12 @@ func TestAcquireDoesNotWaitForAFutureStart(t *testing.T) {
 	}
 }
 
-func TestAcquireWaitEndedByDeadline(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestAcquireDoesNotWaitForAFutureStart(t *testing.T) {
+	eachHost(t, testAcquireDoesNotWaitForAFutureStart)
+}
+
+func testAcquireWaitEndedByDeadline(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	f.acquire("doc", gitlock.KindCommand)
 	f.clock.err = context.DeadlineExceeded
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
@@ -560,8 +643,10 @@ func TestAcquireWaitEndedByDeadline(t *testing.T) {
 	}
 }
 
-func TestAcquireWaitCancelled(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestAcquireWaitEndedByDeadline(t *testing.T) { eachHost(t, testAcquireWaitEndedByDeadline) }
+
+func testAcquireWaitCancelled(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	f.acquire("doc", gitlock.KindCommand)
 	f.clock.err = context.Canceled
 	_, _, err := f.locks.Acquire(context.Background(), request("doc", gitlock.KindCheckout))
@@ -570,9 +655,11 @@ func TestAcquireWaitCancelled(t *testing.T) {
 	}
 }
 
+func TestAcquireWaitCancelled(t *testing.T) { eachHost(t, testAcquireWaitCancelled) }
+
 // Every other test injects a sleep; these two run the default one.
-func TestDefaultSleepEndsWithTheContext(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func testDefaultSleepEndsWithTheContext(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	f.acquire("doc", gitlock.KindCommand)
 	locks, err := gitlock.New(gitlock.Config{Host: f.host})
 	if err != nil {
@@ -597,6 +684,12 @@ func TestDefaultSleepEndsWithTheContext(t *testing.T) {
 	}
 }
 
+// In memory alone: the test makes the host clock fire a callback at each
+// reading, which only the in-memory host's does.
+func TestDefaultSleepEndsWithTheContext(t *testing.T) {
+	testDefaultSleepEndsWithTheContext(t, memoryHost)
+}
+
 func TestDefaultSleepWaits(t *testing.T) {
 	const d = 20 * time.Millisecond
 	begin := time.Now()
@@ -608,7 +701,7 @@ func TestDefaultSleepWaits(t *testing.T) {
 	}
 }
 
-func TestMessageForms(t *testing.T) {
+func testMessageForms(t *testing.T, hk hostKind) {
 	const base = `"v":1,"kind":"%s","holder":"alice","host":"laptop","pid":7`
 	tests := []struct {
 		name      string
@@ -627,7 +720,7 @@ func TestMessageForms(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, gitlock.Vocabulary{}, nil)
+			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 			f.clock.t = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 			token := f.plant("doc", tc.message, f.clock.Now().Add(tc.committed))
 			info, ok, err := f.locks.Read(context.Background(), "doc")
@@ -642,8 +735,10 @@ func TestMessageForms(t *testing.T) {
 	}
 }
 
-func TestCommandLockWithoutLimitNeverExpires(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestMessageForms(t *testing.T) { eachHost(t, testMessageForms) }
+
+func testCommandLockWithoutLimitNeverExpires(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	f.plant("doc", `{"v":1,"kind":"command","holder":"old","host":"laptop","pid":1}`, epoch)
 	f.clock.advance(24 * 365 * time.Hour)
 	for _, k := range kinds {
@@ -652,7 +747,11 @@ func TestCommandLockWithoutLimitNeverExpires(t *testing.T) {
 	}
 }
 
-func TestUnreadableMessageIsHeld(t *testing.T) {
+func TestCommandLockWithoutLimitNeverExpires(t *testing.T) {
+	eachHost(t, testCommandLockWithoutLimitNeverExpires)
+}
+
+func testUnreadableMessageIsHeld(t *testing.T, hk hostKind) {
 	messages := map[string]string{
 		"not json":         `not json`,
 		"newer version":    `{"v":2,"kind":"checkout","holder":"a","host":"b","pid":1}`,
@@ -664,7 +763,7 @@ func TestUnreadableMessageIsHeld(t *testing.T) {
 	}
 	for name, message := range messages {
 		t.Run(name, func(t *testing.T) {
-			f := newFixture(t, gitlock.Vocabulary{}, nil)
+			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 			token := f.plant("doc", message, epoch)
 			f.clock.advance(24 * time.Hour)
 			info, ok, err := f.locks.Read(context.Background(), "doc")
@@ -686,7 +785,9 @@ func TestUnreadableMessageIsHeld(t *testing.T) {
 	}
 }
 
-func TestFixWording(t *testing.T) {
+func TestUnreadableMessageIsHeld(t *testing.T) { eachHost(t, testUnreadableMessageIsHeld) }
+
+func testFixWording(t *testing.T, hk hostKind) {
 	vocab := gitlock.Vocabulary{
 		Release: gitlock.Template{Words: []string{"kb", "lock", "release"}, Flags: []string{"--force"}},
 		Get:     gitlock.Template{Words: []string{"kb", "get"}},
@@ -705,7 +806,7 @@ func TestFixWording(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, tc.vocab, nil)
+			f := newFixture(t, hk, tc.vocab, nil)
 			req := request("doc", gitlock.KindCheckout)
 			req.Label = tc.label
 			h, _, err := f.locks.Acquire(context.Background(), req)
@@ -744,8 +845,10 @@ func TestFixWording(t *testing.T) {
 	}
 }
 
-func TestListAndRead(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestFixWording(t *testing.T) { eachHost(t, testFixWording) }
+
+func testListAndRead(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	ctx := context.Background()
 	if infos, err := f.locks.List(ctx); err != nil || len(infos) != 0 {
 		t.Fatalf("empty list: %v %v", infos, err)
@@ -786,8 +889,10 @@ func TestListAndRead(t *testing.T) {
 	}
 }
 
-func TestResume(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestListAndRead(t *testing.T) { eachHost(t, testListAndRead) }
+
+func testResume(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	h := f.acquire("doc", gitlock.KindCheckout)
 	r, err := f.locks.Resume("doc", h.Token(), "label")
 	if err != nil || r.Kind() != gitlock.KindCheckout || r.Label() != "label" || r.ID() != "doc" || r.Token() != h.Token() {
@@ -812,9 +917,11 @@ func TestResume(t *testing.T) {
 	}
 }
 
-func TestNonceSeparatesSameSecondAcquisitions(t *testing.T) {
+func TestResume(t *testing.T) { eachHost(t, testResume) }
+
+func testNonceSeparatesSameSecondAcquisitions(t *testing.T, hk hostKind) {
 	ctx := context.Background()
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	fixed, err := gitlock.New(gitlock.Config{Host: f.host, Sleep: f.clock.sleep, Nonce: func() string { return "n" }})
 	if err != nil {
 		t.Fatal(err)
@@ -838,8 +945,12 @@ func TestNonceSeparatesSameSecondAcquisitions(t *testing.T) {
 	}
 }
 
-func TestEachAcquisitionIsANewToken(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestNonceSeparatesSameSecondAcquisitions(t *testing.T) {
+	eachHost(t, testNonceSeparatesSameSecondAcquisitions)
+}
+
+func testEachAcquisitionIsANewToken(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	seen := map[string]bool{}
 	for range 5 {
 		h := f.acquire("doc", gitlock.KindCheckout)
@@ -853,6 +964,8 @@ func TestEachAcquisitionIsANewToken(t *testing.T) {
 	}
 }
 
+func TestEachAcquisitionIsANewToken(t *testing.T) { eachHost(t, testEachAcquisitionIsANewToken) }
+
 // other acquires through a second Locks over the same host, as another
 // machine would.
 func (f *fixture) other(kind gitlock.Kind) func() {
@@ -865,9 +978,9 @@ func (f *fixture) other(kind gitlock.Kind) func() {
 	}
 }
 
-func TestAcquireThatLosesTheSwapRereads(t *testing.T) {
+func testAcquireThatLosesTheSwapRereads(t *testing.T, hk hostKind) {
 	t.Run("acquire", func(t *testing.T) {
-		f := newFixture(t, gitlock.Vocabulary{}, nil)
+		f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 		f.drv.before(f.other(gitlock.KindCheckout))
 		_, res, err := f.locks.Acquire(context.Background(), request("doc", gitlock.KindCheckout))
 		p := wantCode(t, err, gitlock.CodeLocked)
@@ -879,7 +992,7 @@ func TestAcquireThatLosesTheSwapRereads(t *testing.T) {
 		}
 	})
 	t.Run("takeover", func(t *testing.T) {
-		f := newFixture(t, gitlock.Vocabulary{}, nil)
+		f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 		f.acquire("doc", gitlock.KindCommand)
 		f.clock.advance(time.Hour)
 		f.drv.before(f.other(gitlock.KindCheckout))
@@ -890,7 +1003,7 @@ func TestAcquireThatLosesTheSwapRereads(t *testing.T) {
 		}
 	})
 	t.Run("the winner is a command lock still within its limit", func(t *testing.T) {
-		f := newFixture(t, gitlock.Vocabulary{}, nil)
+		f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 		f.acquire("doc", gitlock.KindCommand)
 		f.clock.advance(time.Hour)
 		f.drv.before(f.other(gitlock.KindCommand))
@@ -904,10 +1017,14 @@ func TestAcquireThatLosesTheSwapRereads(t *testing.T) {
 	})
 }
 
-func TestForceRelease(t *testing.T) {
+func TestAcquireThatLosesTheSwapRereads(t *testing.T) {
+	eachHost(t, testAcquireThatLosesTheSwapRereads)
+}
+
+func testForceRelease(t *testing.T, hk hostKind) {
 	ctx := context.Background()
 	t.Run("an absent lock is released", func(t *testing.T) {
-		f := newFixture(t, gitlock.Vocabulary{}, nil)
+		f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 		token := f.commit("x")
 		res, err := f.locks.ForceRelease(ctx, "doc", token, "")
 		if err != nil || res.Outcome != gitlock.Applied || res.Released != nil {
@@ -915,7 +1032,7 @@ func TestForceRelease(t *testing.T) {
 		}
 	})
 	t.Run("a lock that changed hands stays", func(t *testing.T) {
-		f := newFixture(t, gitlock.Vocabulary{}, nil)
+		f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 		h := f.acquire("doc", gitlock.KindCheckout)
 		if _, err := h.Release(ctx); err != nil {
 			t.Fatal(err)
@@ -928,7 +1045,7 @@ func TestForceRelease(t *testing.T) {
 		}
 	})
 	t.Run("a swap lost mid-call leaves the new lock", func(t *testing.T) {
-		f := newFixture(t, gitlock.Vocabulary{}, nil)
+		f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 		h := f.acquire("doc", gitlock.KindCheckout)
 		f.drv.before(func() {
 			if _, err := h.Release(ctx); err != nil {
@@ -946,7 +1063,7 @@ func TestForceRelease(t *testing.T) {
 		}
 	})
 	t.Run("a lock released mid-call counts as released", func(t *testing.T) {
-		f := newFixture(t, gitlock.Vocabulary{}, nil)
+		f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 		h := f.acquire("doc", gitlock.KindCheckout)
 		f.drv.before(func() {
 			if _, err := h.Release(ctx); err != nil {
@@ -959,7 +1076,7 @@ func TestForceRelease(t *testing.T) {
 		}
 	})
 	t.Run("bad arguments", func(t *testing.T) {
-		f := newFixture(t, gitlock.Vocabulary{}, nil)
+		f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 		if _, err := f.locks.ForceRelease(ctx, "doc", "nope", ""); err == nil {
 			t.Error("want an error for a bad token")
 		}
@@ -969,7 +1086,9 @@ func TestForceRelease(t *testing.T) {
 	})
 }
 
-func TestUnresolvedWrites(t *testing.T) {
+func TestForceRelease(t *testing.T) { eachHost(t, testForceRelease) }
+
+func testUnresolvedWrites(t *testing.T, hk hostKind) {
 	faults := []struct {
 		name   string
 		fault  githost.Fault
@@ -981,14 +1100,14 @@ func TestUnresolvedWrites(t *testing.T) {
 	for _, fl := range faults {
 		for _, name := range []string{"acquire", "takeover"} {
 			t.Run(name+"/"+fl.name, func(t *testing.T) {
-				f := newFixture(t, gitlock.Vocabulary{}, nil)
+				f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 				req := request("doc", gitlock.KindCheckout)
 				if name == "takeover" {
 					f.acquire("doc", gitlock.KindCommand)
 					f.clock.advance(time.Hour)
 					req.Kind = gitlock.KindCommand
 				}
-				f.mem.InjectFault(fl.fault)
+				f.inject(fl.fault)
 				f.drv.failReads.Store(true)
 				h, res, err := f.locks.Acquire(context.Background(), req)
 				if err != nil || res.Outcome != gitlock.Unresolved || h == nil || res.Token != h.Token() || res.Cause == nil {
@@ -1016,9 +1135,9 @@ func TestUnresolvedWrites(t *testing.T) {
 			})
 		}
 		t.Run("force-release/"+fl.name, func(t *testing.T) {
-			f := newFixture(t, gitlock.Vocabulary{}, nil)
+			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 			h := f.acquire("doc", gitlock.KindCheckout)
-			f.mem.InjectFault(fl.fault)
+			f.inject(fl.fault)
 			f.drv.failReads.Store(true)
 			res, err := f.locks.ForceRelease(context.Background(), "doc", h.Token(), "")
 			if err != nil || res.Outcome != gitlock.Unresolved || res.Token != h.Token() || res.Cause == nil {
@@ -1028,13 +1147,15 @@ func TestUnresolvedWrites(t *testing.T) {
 	}
 }
 
-func TestUnresolvedFencedWrite(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestUnresolvedWrites(t *testing.T) { eachHost(t, testUnresolvedWrites) }
+
+func testUnresolvedFencedWrite(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	c1 := f.commit("one")
 	f.setBranch(c1)
 	h := f.acquire("doc", gitlock.KindCheckout)
 	update := githost.RefUpdate{Name: branch, Old: githost.At(c1), New: githost.At(f.commit("two"))}
-	f.mem.InjectFault(githost.DropAfterApply())
+	f.inject(githost.DropAfterApply())
 	f.drv.failReads.Store(true)
 	res, err := h.Commit(context.Background(), gitlock.Write{Branch: &update})
 	if err != nil || res.Outcome != gitlock.Unresolved || res.Token != h.Token() {
@@ -1042,9 +1163,11 @@ func TestUnresolvedFencedWrite(t *testing.T) {
 	}
 }
 
+func TestUnresolvedFencedWrite(t *testing.T) { eachHost(t, testUnresolvedFencedWrite) }
+
 // A write whose reply is dropped, read back after its lock is gone, landed or
 // not: only a branch still at its old value proves it did not.
-func TestLostLockAfterADroppedReply(t *testing.T) {
+func testLostLockAfterADroppedReply(t *testing.T, hk hostKind) {
 	tests := []struct {
 		name     string
 		landed   bool
@@ -1060,7 +1183,7 @@ func TestLostLockAfterADroppedReply(t *testing.T) {
 	for _, tc := range tests {
 		for _, k := range kinds {
 			t.Run(tc.name+"/"+k.name, func(t *testing.T) {
-				f := newFixture(t, gitlock.Vocabulary{}, nil)
+				f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 				c1, c2, c3 := f.commit("one"), f.commit("two"), f.commit("three")
 				f.setBranch(c1)
 				h := f.acquire("doc", k.kind)
@@ -1068,7 +1191,7 @@ func TestLostLockAfterADroppedReply(t *testing.T) {
 				if tc.landed {
 					drop = githost.DropAfterApply()
 				}
-				f.mem.InjectFault(drop)
+				f.inject(drop)
 				f.drv.after(func() {
 					if tc.landed != (f.value(branch) == githost.At(c2)) {
 						t.Errorf("branch = %v, want landed = %v", f.value(branch), tc.landed)
@@ -1100,17 +1223,19 @@ func TestLostLockAfterADroppedReply(t *testing.T) {
 	}
 }
 
-func TestCostOnFailure(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func TestLostLockAfterADroppedReply(t *testing.T) { eachHost(t, testLostLockAfterADroppedReply) }
+
+func testCostOnFailure(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	h, res, err := f.locks.Acquire(context.Background(), request("doc", gitlock.KindCheckout))
-	if err != nil || res.Cost.HostWrites != 2 || res.Cost.HostRequests != 2 {
+	if err != nil || res.Cost.HostWrites != 2 || res.Cost.HostRequests != f.kind.firstWriteRequests {
 		t.Fatalf("success: %+v %v", res, err)
 	}
 	if _, err := h.Release(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	refusal := fault.CodePermissionDenied.New("no", "")
-	f.mem.InjectFault(githost.Refuse(refusal))
+	f.inject(githost.Refuse(refusal))
 	_, res, err = f.locks.Acquire(context.Background(), request("doc", gitlock.KindCheckout))
 	wantCode(t, err, fault.CodePermissionDenied)
 	if res.Cost.HostWrites != 1 || res.Cost.HostRequests != 2 {
@@ -1118,7 +1243,9 @@ func TestCostOnFailure(t *testing.T) {
 	}
 }
 
-func TestCommandDeadline(t *testing.T) {
+func TestCostOnFailure(t *testing.T) { eachHost(t, testCostOnFailure) }
+
+func testCommandDeadline(t *testing.T, hk hostKind) {
 	var mu sync.Mutex
 	var starts []time.Time
 	trace := func(e githost.Event) {
@@ -1126,7 +1253,7 @@ func TestCommandDeadline(t *testing.T) {
 		defer mu.Unlock()
 		starts = append(starts, e.Start)
 	}
-	f := newFixture(t, gitlock.Vocabulary{}, trace)
+	f := newFixture(t, hk, gitlock.Vocabulary{}, trace)
 	f.locks.SetCommandLimit(githost.RequestTimeout + gitlock.DateResolution + time.Second)
 	f.mem.SetLatency(20 * time.Millisecond)
 	before := time.Now()
@@ -1143,7 +1270,7 @@ func TestCommandDeadline(t *testing.T) {
 	cancel()
 
 	t.Run("a wait that would cross the deadline ends at once", func(t *testing.T) {
-		f.mem.InjectFault(githost.RateLimit(time.Minute))
+		f.inject(githost.RateLimit(time.Minute))
 		begin := time.Now()
 		_, err := h.Release(context.Background())
 		wantCode(t, err, fault.CodeRateLimited)
@@ -1174,6 +1301,10 @@ func TestCommandDeadline(t *testing.T) {
 	})
 }
 
+// In memory alone: the in-memory host's latency makes every request take real
+// time, which the deadline arithmetic is measured against.
+func TestCommandDeadline(t *testing.T) { testCommandDeadline(t, memoryHost) }
+
 // A commit date drops the fraction of its second, so a lock expires up to a
 // second early by its age. The deadline leaves room for that.
 func TestDeadlineAllowsForCommitDateResolution(t *testing.T) {
@@ -1197,8 +1328,8 @@ func TestDeadlineAllowsForCommitDateResolution(t *testing.T) {
 	}
 }
 
-func TestCheckoutHoldHasNoDeadline(t *testing.T) {
-	f := newFixture(t, gitlock.Vocabulary{}, nil)
+func testCheckoutHoldHasNoDeadline(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	h := f.acquire("doc", gitlock.KindCheckout)
 	if _, ok := h.Deadline(); ok {
 		t.Error("a checkout hold has a deadline")
@@ -1210,11 +1341,16 @@ func TestCheckoutHoldHasNoDeadline(t *testing.T) {
 	}
 }
 
+func TestCheckoutHoldHasNoDeadline(t *testing.T) { eachHost(t, testCheckoutHoldHasNoDeadline) }
+
 // lifecycle runs on every driver, with the host's own clock.
 func TestLifecycle(t *testing.T) {
 	drivers := map[string]func(t *testing.T) githost.Driver{
 		"memory": func(*testing.T) githost.Driver { return githost.NewMemory(nil) },
 		"local":  func(t *testing.T) githost.Driver { return gittest.LocalDriver(t, nil) },
+		"github": func(t *testing.T) githost.Driver {
+			return gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{Files: gittest.ContractFiles, SeedBranch: "seed"}).Driver(nil)
+		},
 	}
 	for name, newDriver := range drivers {
 		for _, k := range kinds {

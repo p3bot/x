@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +31,8 @@ const (
 //
 // A ref write that returns an error moved no ref: the error is the driver's
 // typed refusal, RATE_LIMITED or UPSTREAM_ERROR with a retry-after, the
-// context's error, or an invalid input. A ref write that may have landed
+// context's error, a failure of the repository a commit is sent from, or an
+// invalid input. A ref write that may have landed
 // returns a Result instead.
 //
 // Every other call fails with one of those errors, or with a coded error of
@@ -106,8 +108,9 @@ func (h *Host) ReadRefCommit(ctx context.Context, name string) (Commit, bool, er
 	return f.c, f.ok, err
 }
 
-// ReadBlob reads the blob at a slash-separated path in a commit's tree. It
-// reports false when the commit or the path does not exist.
+// ReadBlob reads the file at a slash-separated path in a commit's tree. It
+// reports false when the commit or the path does not exist. What it reads at a
+// symlink depends on the host, as Driver says.
 func (h *Host) ReadBlob(ctx context.Context, commit, blobPath string) ([]byte, bool, error) {
 	if err := validateID(commit); err != nil {
 		return nil, false, fmt.Errorf("githost: read blob: %w", err)
@@ -196,46 +199,96 @@ func (h *Host) PushFirstContent(ctx context.Context, push FirstPush) (Result, er
 
 // write runs attempt until it succeeds, a read-back resolves it, or the
 // retry policy ends it. sent is the commit the write sends, if any.
+//
+// An attempt that failed ambiguously may still land after a read-back found
+// the refs unchanged. So once one has, every later failure is read back too,
+// whatever its kind, against each such attempt, and write returns an error
+// only when the refs are unchanged after the latest failure.
 func (h *Host) write(ctx context.Context, op string, updates []RefUpdate, sent string, attempt func() (string, Usage, error)) (Result, error) {
 	var cost Cost
 	if err := ctx.Err(); err != nil {
 		return Result{}, fmt.Errorf("githost: %s: %w", op, err)
 	}
+	var mayLand []sentWrite
+	var ambiguous error // the latest ambiguous failure
 	for n := 1; ; n++ {
 		written, usage, err := attempt()
 		cost.addUsage(usage)
+		// A driver reports the id the host holds the sent commit under, on
+		// failure too: a read-back against the sent id would find the
+		// branch at neither value.
+		if written == "" {
+			written = sent
+		}
+		held := reconcile(updates, sent, written)
 		if err == nil {
-			return applied(updates, written, cost), nil
+			return applied(held, written, cost), nil
 		}
-		if refused, ok := errors.AsType[*RefusedError](err); ok {
-			return Result{Cost: cost}, refusal(refused)
+		refused, isRefused := errors.AsType[*RefusedError](err)
+		limited, isLimited := errors.AsType[*RateLimitedError](err)
+		unsent, isUnsent := errors.AsType[*NotSentError](err)
+		cause := err
+		if !isRefused && !isLimited && !isUnsent {
+			mayLand = append(mayLand, sentWrite{updates: held, written: written})
+			ambiguous = err
+		} else if ambiguous != nil {
+			cause = errors.Join(ambiguous, err)
 		}
-		var wait time.Duration
-		var final func(retryAfter time.Duration) error
-		if limited, ok := errors.AsType[*RateLimitedError](err); ok {
-			wait = h.rateLimitWait(limited, n)
-			final = func(after time.Duration) error { return rateLimited(op, n, after, err) }
-		} else {
-			rb, cause := h.readBack(ctx, updates, &cost, err)
+		if len(mayLand) > 0 {
+			rb, landed, cause := h.readBack(ctx, mayLand, &cost, cause)
 			if !rb.unchanged {
 				res := Result{Outcome: rb.outcome, Refs: rb.refs, Cost: cost}
 				switch rb.outcome {
 				case Applied:
-					res.Written = sent
+					res.Written = landed
 				case Unresolved:
 					res.Cause = cause
 				case Lost:
 				}
 				return res, nil
 			}
+		}
+		var wait time.Duration
+		var final func(retryAfter time.Duration) error
+		switch {
+		case isRefused:
+			return Result{Cost: cost}, refusal(refused)
+		case isLimited:
+			wait = h.rateLimitWait(limited, n)
+			final = func(after time.Duration) error { return rateLimited(op, n, after, err) }
+		case isUnsent && ctx.Err() != nil:
+			return Result{Cost: cost}, fmt.Errorf("githost: %s: %w", op, context.Cause(ctx))
+		case isUnsent && unsent.Local:
+			return Result{Cost: cost}, fmt.Errorf("githost: %s: %w", op, err)
+		default:
+			why := "every attempt read back unchanged"
+			if len(mayLand) == 0 {
+				why = "no attempt got as far as the ref update"
+			}
 			wait = h.backoff(n)
-			final = func(after time.Duration) error { return upstreamError(op, n, after, err) }
+			final = func(after time.Duration) error { return upstreamError(op, why, n, after, err) }
 		}
 		if err := pause(ctx, n, wait, final); err != nil {
 			return Result{Cost: cost}, err
 		}
 		cost.TransportRetries++
 	}
+}
+
+// reconcile returns updates with each new value that is the sent commit
+// replaced by written, the id the host holds it under. Every other update,
+// a delete included, is unchanged.
+func reconcile(updates []RefUpdate, sent, written string) []RefUpdate {
+	if sent == "" || written == sent {
+		return updates
+	}
+	held := slices.Clone(updates)
+	for i, u := range held {
+		if u.New.ID() == sent {
+			held[i].New = At(written)
+		}
+	}
+	return held
 }
 
 func applied(updates []RefUpdate, written string, cost Cost) Result {
@@ -246,8 +299,10 @@ func applied(updates []RefUpdate, written string, cost Cost) Result {
 	return Result{Outcome: Applied, Refs: refs, Written: written, Cost: cost}
 }
 
-// readBack reads every ref of a failed write and resolves it, adding the
-// reads to cost. The returned error is the cause an Unresolved result carries.
+// readBack reads every ref of a failed write and resolves it against each
+// attempt that may have landed, adding the reads to cost. It returns the
+// written id of the attempt it resolved to, and the cause an Unresolved result
+// carries.
 //
 // The read runs detached from ctx's cancellation and deadline, bounded by
 // RequestTimeout alone: a cancelled or expired ctx is the commonest cause of
@@ -258,7 +313,9 @@ func applied(updates []RefUpdate, written string, cost Cost) Result {
 // waits still honour its cancellation and deadline. A read that cannot be
 // completed leaves the write Unresolved rather than failing it, as the write
 // may have landed.
-func (h *Host) readBack(ctx context.Context, updates []RefUpdate, cost *Cost, writeErr error) (readBack, error) {
+func (h *Host) readBack(ctx context.Context, sent []sentWrite, cost *Cost, writeErr error) (readBack, string, error) {
+	// Every attempt has the same refs.
+	updates := sent[0].updates
 	names := make([]string, len(updates))
 	for i, u := range updates {
 		names[i] = u.Name
@@ -275,7 +332,8 @@ func (h *Host) readBack(ctx context.Context, updates []RefUpdate, cost *Cost, wr
 			err = checkReadBack(updates, observed)
 		}
 		if err == nil {
-			return resolve(updates, observed), writeErr
+			rb, written := resolveAny(sent, observed)
+			return rb, written, writeErr
 		}
 		if limited, ok := errors.AsType[*RateLimitedError](err); ok {
 			giveUp := func(time.Duration) error { return err }
@@ -284,7 +342,7 @@ func (h *Host) readBack(ctx context.Context, updates []RefUpdate, cost *Cost, wr
 				continue
 			}
 		}
-		return resolve(updates, nil), errors.Join(writeErr, fmt.Errorf("githost: read-back: %w", err))
+		return resolve(updates, nil), "", errors.Join(writeErr, fmt.Errorf("githost: read-back: %w", err))
 	}
 }
 
@@ -394,8 +452,10 @@ func rateLimited(op string, attempts int, after time.Duration, cause error) erro
 		WithCause(cause)
 }
 
-func upstreamError(op string, attempts int, after time.Duration, cause error) error {
-	message := fmt.Sprintf("the git host did not apply the %s: every attempt read back unchanged", op)
+// upstreamError reports a write whose attempts all failed; why says how they
+// are known to have moved no ref.
+func upstreamError(op, why string, attempts int, after time.Duration, cause error) error {
+	message := fmt.Sprintf("the git host did not apply the %s: %s", op, why)
 	return unavailable(message, after, cause).
 		WithDetails([2]string{"attempts", strconv.Itoa(attempts)})
 }
