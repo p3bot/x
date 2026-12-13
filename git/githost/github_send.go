@@ -257,11 +257,11 @@ func (g *GitHub) upload(ctx context.Context, send Send, updates []RefUpdate) (st
 	}
 	bodies := make(map[string][]byte, len(small))
 	for _, id := range small {
-		var rec batchRecord
-		if rec, records, err = nextRecord(records); err != nil {
+		var rec gitcli.Object
+		if rec, records, err = gitcli.NextObject(records); err != nil {
 			return "", usage, notSent(err, true)
 		}
-		bodies[id] = rec.body
+		bodies[id] = rec.Body
 	}
 
 	// Every tree and commit is checked before the first upload, so a send

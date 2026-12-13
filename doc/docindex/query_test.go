@@ -235,7 +235,7 @@ func TestCandidatesAndAttachments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Candidate{{alpha, "d/a", "a"}, {alpha, "plain", "plain"}}
+	want := []Candidate{{alpha, "d/a", "a", idA}, {alpha, "d/a", "a", idB}, {alpha, "plain", "plain", ""}}
 	if !slices.Equal(got, want) {
 		t.Errorf("Candidates = %v, want %v", got, want)
 	}

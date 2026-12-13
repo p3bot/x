@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // dump renders everything the index holds, search terms and scores included,
@@ -288,6 +289,49 @@ func TestModifiedFollowsTheLatestChange(t *testing.T) {
 	check(c4)
 	c5 := r.commit(c4, edit{rowPath(t, idA): gone})
 	check(c5)
+}
+
+// Any Source time is read back as the same instant, or as no time when RFC 3339
+// cannot write it, whether the body or an attachment was the latest change.
+func TestModifiedIsAlwaysReadable(t *testing.T) {
+	zone := func(hours int) *time.Location { return time.FixedZone("", hours*3600) }
+	last := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	for name, tc := range map[string]struct{ in, want time.Time }{
+		"last second":                     {last, last},
+		"last second, year 9999 in zone":  {last.In(zone(-10)), last},
+		"last second, year 10000 in zone": {last.In(zone(10)), last},
+		"year 10000":                      {last.Add(time.Second), time.Time{}},
+		"year 10000, year 9999 in zone":   {last.Add(time.Second).In(zone(-10)), last.Add(time.Second)},
+		"largest":                         {time.Unix(1<<63-1, 0), time.Time{}},
+		"before year 0":                   {time.Date(-1, 12, 31, 0, 0, 0, 0, time.UTC), time.Time{}},
+		"unwritable zone":                 {last.In(zone(-25)), last},
+		"zone with seconds":               {last.In(time.FixedZone("", -3601)), last},
+		"none":                            {time.Time{}, time.Time{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo()
+			at := func(head string) string {
+				c := r.commits[head]
+				c.time = tc.in
+				r.commits[head] = c
+				return head
+			}
+			c1 := at(r.commit("", edit{idA + "-a.md": "body"}))
+			c2 := r.commit(c1, edit{idA + "-a.md": "new body"})
+			c3 := at(r.commit(c2, edit{idA + "-att-x.png": "png"}))
+			x := newIndex(t)
+			for _, head := range []string{c1, c3} {
+				update(t, x, alpha, head, r)
+				docs, err := x.ByID(t.Context(), []string{alpha.Key}, idA)
+				if err != nil || len(docs) != 1 {
+					t.Fatalf("ByID at %s = %v, %v", head, docs, err)
+				}
+				if got := docs[0].Modified; !got.Equal(tc.want) || got.IsZero() != tc.want.IsZero() {
+					t.Errorf("modified at %s = %v, want %v", head, got, tc.want)
+				}
+			}
+		})
+	}
 }
 
 // Random histories of every kind of change, updated at random points, must

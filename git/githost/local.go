@@ -37,18 +37,12 @@ func NewLocal(dir string, opts LocalOptions) (*Local, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, fmt.Errorf("githost: local repository %q is not an absolute path", dir)
 	}
-	var trace func(gitcli.Event)
-	if opts.Trace != nil {
-		trace = func(e gitcli.Event) {
-			opts.Trace(Event{Name: "git " + e.Args[0], Start: e.Start, Duration: e.Duration, Git: &e})
-		}
-	}
 	g, err := gitcli.New(gitcli.Options{
 		Env: opts.Env,
 		// A sent commit is fetched by id with no ref on it yet, which only
 		// protocol v2 permits.
 		Config: []gitcli.ConfigEntry{{Key: "protocol.version", Value: "2"}},
-		Trace:  trace,
+		Trace:  opts.Trace.Git(),
 	})
 	if err != nil {
 		return nil, err
@@ -231,45 +225,18 @@ func (l *Local) ReadBlob(ctx context.Context, commit, path string) ([]byte, bool
 	if err != nil {
 		return nil, false, err
 	}
-	object, rest, err := nextRecord(out)
-	if err != nil || object.kind != "commit" {
+	object, rest, err := gitcli.NextObject(out)
+	if err != nil || object.Kind != "commit" {
 		return nil, false, err
 	}
-	blob, _, err := nextRecord(rest)
+	blob, _, err := gitcli.NextObject(rest)
 	switch {
-	case err != nil || blob.kind == "":
+	case err != nil || blob.Kind == "":
 		return nil, false, err
-	case blob.kind != "blob":
-		return nil, false, fmt.Errorf("githost: %s at %s is a %s, not a blob", path, commit, blob.kind)
+	case blob.Kind != "blob":
+		return nil, false, fmt.Errorf("githost: %s at %s is a %s, not a blob", path, commit, blob.Kind)
 	}
-	return blob.body, true, nil
-}
-
-// batchRecord is one answer of cat-file --batch. The zero batchRecord is a
-// miss.
-type batchRecord struct {
-	kind string
-	body []byte
-}
-
-// nextRecord splits the first record, "<id> <type> <size>\n<body>\n", from
-// out and returns the rest.
-func nextRecord(out []byte) (batchRecord, []byte, error) {
-	header, rest, _ := bytes.Cut(out, []byte("\n"))
-	// A miss echoes the request, so a path with spaces holds them; a found
-	// header ends in the size.
-	if bytes.HasSuffix(header, []byte(" missing")) {
-		return batchRecord{}, rest, nil
-	}
-	fields := strings.Fields(string(header))
-	if len(fields) != 3 {
-		return batchRecord{}, nil, fmt.Errorf("githost: cat-file printed %q", header)
-	}
-	size, err := strconv.Atoi(fields[2])
-	if err != nil || size < 0 || size >= len(rest) {
-		return batchRecord{}, nil, fmt.Errorf("githost: cat-file printed %q for %d bytes", header, len(rest))
-	}
-	return batchRecord{kind: fields[1], body: rest[:size]}, rest[size+1:], nil
+	return blob.Body, true, nil
 }
 
 // RepoInfo implements Driver. A repository on this machine is private.

@@ -157,6 +157,40 @@ func TestWriteRenameFailureCleansUp(t *testing.T) {
 	assertOnly(t, target, "keep")
 }
 
+func TestWriteReportsAnUnsyncedReplacement(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs directory modes")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	for _, tc := range []struct {
+		mode     fs.FileMode
+		replaced bool
+		want     string
+	}{
+		{0o300, true, "new"}, // cannot be opened to sync
+		{0o500, false, "old"},
+	} {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		err := atomicfile.Write(path, []byte("new"), 0o600)
+		if !errors.Is(err, fs.ErrPermission) || errors.Is(err, atomicfile.ErrNotDurable) != tc.replaced {
+			t.Errorf("mode %o: error = %v, want ErrNotDurable %v", tc.mode, err, tc.replaced)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != tc.want {
+			t.Errorf("mode %o: file holds %q, %v; want %q", tc.mode, got, err, tc.want)
+		}
+	}
+}
+
 func TestWriteThroughSymlink(t *testing.T) {
 	dir := t.TempDir()
 	targetDir := filepath.Join(dir, "dotfiles")

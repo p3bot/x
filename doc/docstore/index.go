@@ -1,0 +1,283 @@
+package docstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/clikit/filelock"
+	"github.com/p3bot/x/doc/docindex"
+)
+
+// session is one operation's use of the index.
+type session struct {
+	stores *Stores
+	reg    registry
+	// covered is the stores the operation reads, and nothing else is updated.
+	covered []Store
+	index   *docindex.Index
+	// heads is the commit each covered store is read at, by key.
+	heads map[string]string
+	// recovered is set once the index was reset, which an operation does once.
+	recovered bool
+}
+
+// withIndex runs read over an index that is up to date for the stores that
+// cover picks. A damaged index is replaced and read runs again, so read starts
+// from nothing each time.
+func (s *Stores) withIndex(ctx context.Context, cover func(registry) ([]Store, error), read func(*session) error) (err error) {
+	ses, err := s.openSession(ctx, cover)
+	if err != nil {
+		return err
+	}
+	defer func() { err = join(err, ses.close()) }()
+	return ses.recovering(ctx, func() error {
+		for _, st := range ses.covered {
+			if err := ses.update(ctx, st); err != nil {
+				return err
+			}
+		}
+		return read(ses)
+	})
+}
+
+func (s *Stores) openSession(ctx context.Context, cover func(registry) ([]Store, error)) (_ *session, err error) {
+	lock, err := s.lockLayout(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ses := &session{stores: s, heads: map[string]string{}}
+	defer func() {
+		if err = join(err, lock.Release()); err != nil {
+			err = join(err, ses.close())
+		}
+	}()
+	if ses.reg, err = s.readRegistry(); err != nil {
+		return nil, err
+	}
+	if ses.covered, err = cover(ses.reg); err != nil {
+		return nil, err
+	}
+	return ses, ses.open(ctx)
+}
+
+// open opens the index, replacing a file that cannot be opened for damage. The
+// caller holds the Layout lock.
+func (ses *session) open(ctx context.Context) error {
+	path := ses.stores.layout.indexFile()
+	index, err := docindex.Open(ctx, path)
+	if errors.Is(err, docindex.ErrCorrupt) && !ses.recovered {
+		if index, err = resetIndex(ctx, path); err == nil {
+			ses.recovered = true
+		}
+	}
+	if errors.Is(err, docindex.ErrNewerSchema) {
+		return errUpgradeIndex(err)
+	}
+	ses.index = index
+	return err
+}
+
+func resetIndex(ctx context.Context, path string) (*docindex.Index, error) {
+	if err := docindex.Reset(ctx, path); err != nil {
+		return nil, err
+	}
+	return docindex.Open(ctx, path)
+}
+
+func (ses *session) close() error {
+	if ses.index == nil {
+		return nil
+	}
+	index := ses.index
+	ses.index = nil
+	if err := index.Close(); err != nil {
+		return fmt.Errorf("docstore: close index: %w", err)
+	}
+	return nil
+}
+
+// recovering runs op, and once more when it finds the index damaged. op holds
+// no lock when it returns.
+func (ses *session) recovering(ctx context.Context, op func() error) error {
+	err := op()
+	if !errors.Is(err, docindex.ErrCorrupt) || ses.recovered {
+		return err
+	}
+	if err := ses.reset(ctx); err != nil {
+		return err
+	}
+	return op()
+}
+
+// reset replaces a damaged index with an empty one. The caller holds no store's
+// lock. The version is read again, since a newer binary may have replaced the
+// damaged file in the meantime.
+func (ses *session) reset(ctx context.Context) (err error) {
+	if err := ses.close(); err != nil {
+		return err
+	}
+	lock, err := ses.stores.lockLayout(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { err = join(err, lock.Release()) }()
+	ses.recovered = true
+	ses.index, err = resetIndex(ctx, ses.stores.layout.indexFile())
+	if errors.Is(err, docindex.ErrNewerSchema) {
+		return errUpgradeIndex(err)
+	}
+	return err
+}
+
+// update brings the store's partition to the head of its repository, as one
+// step under the store's lock.
+func (ses *session) update(ctx context.Context, st Store) error {
+	return ses.build(ctx, st, ses.index.Update)
+}
+
+type buildFunc func(ctx context.Context, store docindex.Store, head string, src docindex.Source) error
+
+func (ses *session) build(ctx context.Context, st Store, build buildFunc) (err error) {
+	lock, err := ses.stores.lockStore(ctx, st.Key)
+	if err != nil {
+		return err
+	}
+	defer func() { err = join(err, lock.Release()) }()
+	r := ses.stores.repo(st)
+	head, err := r.head(ctx)
+	if err == nil {
+		err = build(ctx, docindex.Store{Key: st.Key, Name: st.Name}, head, source{r})
+	}
+	if err != nil {
+		return fmt.Errorf("index store %s: %w", st.AddressName, err)
+	}
+	ses.heads[st.Key] = head
+	return nil
+}
+
+// moved reports whether another process has brought the store's partition to
+// another commit than the one this session reads at, and follows it there.
+// What the session read from the index before is then out of date.
+func (ses *session) moved(ctx context.Context, key string) (bool, error) {
+	built, err := ses.index.Built(ctx, key)
+	switch {
+	case err != nil:
+		return false, err
+	case built == "":
+		return false, errUnregistered(key)
+	case built == ses.heads[key]:
+		return false, nil
+	}
+	ses.heads[key] = built
+	return true, nil
+}
+
+// anyMoved is moved for every covered store, and follows each that did.
+func (ses *session) anyMoved(ctx context.Context) (bool, error) {
+	found := false
+	for _, st := range ses.covered {
+		moved, err := ses.moved(ctx, st.Key)
+		if err != nil {
+			return false, err
+		}
+		found = found || moved
+	}
+	return found, nil
+}
+
+// keys is the covered stores as docindex takes them.
+func (ses *session) keys() []string {
+	keys := make([]string, len(ses.covered))
+	for i, st := range ses.covered {
+		keys[i] = st.Key
+	}
+	return keys
+}
+
+// pick returns a cover of the stores the inputs name, each once, or of every
+// registered store when there are none.
+func (s *Stores) pick(inputs ...string) func(registry) ([]Store, error) {
+	return func(reg registry) ([]Store, error) {
+		if len(inputs) == 0 {
+			return reg.stores, nil
+		}
+		var picked []Store
+		seen := map[string]bool{}
+		for _, input := range inputs {
+			st, err := s.findStore(reg, input)
+			if err != nil {
+				return nil, err
+			}
+			if !seen[st.Key] {
+				seen[st.Key] = true
+				picked = append(picked, st)
+			}
+		}
+		return picked, nil
+	}
+}
+
+// ReindexOutcome is how the rebuild of one store ended.
+type ReindexOutcome struct {
+	Store Store
+	// Err is nil when the store was rebuilt. After a failure the store keeps
+	// the index it had, unless the index file itself was damaged.
+	Err error
+}
+
+// Reindex rebuilds the index of the stores named, by name or alias, or of every
+// registered store when none is. Every store is tried, and each one's failure
+// is in its outcome: the error is only for what stopped them all, such as the
+// end of ctx. It then carries the outcomes of the stores already tried, if any,
+// with fault.WithResult.
+func (s *Stores) Reindex(ctx context.Context, stores ...string) (outcomes []ReindexOutcome, err error) {
+	ses, err := s.openSession(ctx, s.pick(stores...))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		err = join(err, ses.close())
+		if err != nil && len(outcomes) > 0 {
+			err = fault.WithResult(err, outcomes)
+		}
+	}()
+	rebuild := func() error {
+		outcomes = nil
+		for _, st := range ses.covered {
+			err := ses.build(ctx, st, ses.index.Rebuild)
+			// Damage is every store's, so a reset starts them all again.
+			if errors.Is(err, docindex.ErrCorrupt) && !ses.recovered {
+				outcomes = nil
+				return err
+			}
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return err
+			}
+			outcomes = append(outcomes, ReindexOutcome{Store: st, Err: err})
+		}
+		return nil
+	}
+	err = ses.recovering(ctx, rebuild)
+	return outcomes, err
+}
+
+// forgetPartition removes the store's partition. lock is the store's, which a
+// recovery gives up and takes again; the returned lock, when not nil, is held.
+func (ses *session) forgetPartition(ctx context.Context, key string, lock *filelock.Lock) (*filelock.Lock, error) {
+	err := ses.index.Forget(ctx, key)
+	if !errors.Is(err, docindex.ErrCorrupt) || ses.recovered {
+		return lock, err
+	}
+	// The lock is gone even when its release fails, so that does not stop the
+	// removal.
+	released := ses.stores.release(lock)
+	// The new index holds no partition of the store, so there is none to
+	// remove. The store is already out of the registry.
+	if err := ses.reset(ctx); err != nil {
+		return nil, join(released, err)
+	}
+	lock, err = ses.stores.lock(ctx, ses.stores.layout.storeLock(key))
+	return lock, join(released, err)
+}

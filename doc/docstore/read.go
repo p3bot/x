@@ -1,0 +1,223 @@
+package docstore
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+
+	"github.com/p3bot/x/clikit/atomicfile"
+	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/clikit/xdg"
+	"github.com/p3bot/x/doc/docaddress"
+	"github.com/p3bot/x/doc/docindex"
+)
+
+// Content is a document's body.
+type Content struct {
+	Resolution
+	// Body is the file exactly as committed.
+	Body []byte
+	// Commit is the head the body was read at.
+	Commit string
+}
+
+// Get returns the body of the document that in names, at the head.
+func (s *Stores) Get(ctx context.Context, in Input) (Content, error) {
+	var content Content
+	err := s.withDocument(ctx, in, AcceptFind, func(ses *session, res Resolution) error {
+		commit := ses.heads[res.Store.Key]
+		body, err := s.repo(res.Store).blob(ctx, commit, res.Document.Path)
+		if err != nil {
+			return fmt.Errorf("read %s from store %s: %w", res.Document.Path, res.Store.AddressName, err)
+		}
+		content = Content{Resolution: res, Body: body, Commit: commit}
+		return nil
+	})
+	return content, err
+}
+
+// AttachmentCopy is an attachment copied out of its store.
+type AttachmentCopy struct {
+	// Resolution is the document that owns it.
+	Resolution
+	// Path is the absolute path of the copy, under the agent root. It is
+	// replaced by the next read and never read back.
+	Path string
+	// Commit is the head the attachment was read at.
+	Commit string
+}
+
+// GetAttachment copies an attachment of the document that in names, at the
+// head, to where an agent can open it. name is the attachment's name with its
+// extension, without the owner's id.
+func (s *Stores) GetAttachment(ctx context.Context, in Input, name string) (AttachmentCopy, error) {
+	var out AttachmentCopy
+	err := s.withDocument(ctx, in, AcceptFind, func(ses *session, res Resolution) error {
+		att, err := ses.attachment(ctx, res, name)
+		if err != nil {
+			return err
+		}
+		commit := ses.heads[res.Store.Key]
+		data, err := s.repo(res.Store).blob(ctx, commit, att.Path)
+		if err != nil {
+			return fmt.Errorf("read %s from store %s: %w", att.Path, res.Store.AddressName, err)
+		}
+		dest := filepath.Join(s.layout.readsDir(res.Store.Key), res.Document.ID, path.Base(att.Path))
+		if err := writeCopy(dest, data); err != nil {
+			return err
+		}
+		out = AttachmentCopy{Resolution: res, Path: dest, Commit: commit}
+		return nil
+	})
+	return out, err
+}
+
+// attachment finds a document's attachment by name. One filed outside its
+// owner's directory is still the owner's, but the one beside the owner wins.
+func (ses *session) attachment(ctx context.Context, res Resolution, name string) (docindex.Attachment, error) {
+	doc := res.Document
+	var all []docindex.Attachment
+	if doc.ID != "" {
+		var err error
+		if all, err = ses.index.Attachments(ctx, res.Store.Key, doc.ID); err != nil {
+			return docindex.Attachment{}, err
+		}
+	}
+	var found *docindex.Attachment
+	var names []string
+	for i, att := range all {
+		if i == 0 || att.Name != all[i-1].Name {
+			names = append(names, att.Name)
+		}
+		if att.Name == name && (found == nil || path.Dir(att.Path) == path.Dir(doc.Path)) {
+			found = &all[i]
+		}
+	}
+	if found != nil {
+		return *found, nil
+	}
+	missing := fault.CodeNotFound.New(fmt.Sprintf("%s has no attachment %q", documentLabel(*doc), name),
+		"name an attachment with its extension, without the document's id")
+	if len(names) == 0 {
+		return docindex.Attachment{}, missing
+	}
+	return docindex.Attachment{}, missing.WithValidValues(names...)
+}
+
+func documentLabel(d Document) string {
+	if d.Address == (docaddress.Address{}) {
+		return d.ID
+	}
+	return d.Address.String()
+}
+
+// writeCopy writes a file copied out of a store. The caller holds the store's
+// lock, so that a store forgotten meanwhile leaves no copy behind.
+func writeCopy(dest string, data []byte) error {
+	if err := xdg.Ensure(filepath.Dir(dest)); err != nil {
+		return fmt.Errorf("docstore: %w", err)
+	}
+	if err := atomicfile.Write(dest, data, os.FileMode(0o600)); err != nil {
+		return fmt.Errorf("docstore: %w", err)
+	}
+	return nil
+}
+
+// Page is one page of results, as docindex pages them. A Next cursor is valid
+// only for the same request over an unchanged index; any other is
+// CURSOR_INVALID.
+type Page[T any] = docindex.Page[T]
+
+// Paging selects a page.
+type Paging = docindex.Paging
+
+// ListRequest is a listing of one directory.
+type ListRequest struct {
+	// Dir is an address, store:dir, or store: for the top of the store. Empty
+	// is the top of every registered store.
+	Dir string
+	// Recursive lists every document below Dir, and no directories.
+	Recursive bool
+	Paging
+}
+
+// Entry is one line of a listing: a directory when Document is nil.
+type Entry struct {
+	Store Store
+	// Dir is the directory's path, or "" for a document.
+	Dir string
+	// Address is the canonical address of the document or directory, or zero
+	// for a path that has none.
+	Address  docaddress.Address
+	Document *Document
+}
+
+// List returns the subdirectories of a directory, then its documents by order
+// key, with ties broken by id. A directory that holds nothing lists nothing:
+// git keeps no empty directories, so one cannot be told from a wrong name.
+func (s *Stores) List(ctx context.Context, req ListRequest) (Page[Entry], error) {
+	cover := s.pick()
+	dir := ""
+	if req.Dir != "" {
+		addr, err := s.parseAddress(req.Dir)
+		if err != nil {
+			return Page[Entry]{}, err
+		}
+		cover, dir = s.pick(addr.Store()), addr.Path()
+	}
+	var page Page[Entry]
+	err := s.withIndex(ctx, cover, func(ses *session) error {
+		found, err := ses.index.List(ctx, docindex.ListQuery{
+			Stores: ses.keys(), Dir: dir, Recursive: req.Recursive, Paging: req.Paging,
+		})
+		if err != nil {
+			return err
+		}
+		page = convert(found, func(e docindex.Entry) Entry {
+			if e.Document != nil {
+				d := ses.document(*e.Document)
+				return Entry{Store: d.Store, Address: d.Address, Document: &d}
+			}
+			st := ses.reg.byKey(e.Store.Key)
+			return Entry{Store: st, Dir: e.Dir, Address: address(st, e.Dir)}
+		})
+		return nil
+	})
+	return page, err
+}
+
+// SearchRequest is a full-text search.
+type SearchRequest struct {
+	// Terms is plain words, never a query language. A match holds every one.
+	Terms string
+	// Stores limits the search to the stores named, by name or alias. Empty is
+	// every registered store.
+	Stores []string
+	Paging
+}
+
+// Search returns the documents that match, best first.
+func (s *Stores) Search(ctx context.Context, req SearchRequest) (Page[Document], error) {
+	var page Page[Document]
+	err := s.withIndex(ctx, s.pick(req.Stores...), func(ses *session) error {
+		found, err := ses.index.Search(ctx, docindex.SearchQuery{
+			Stores: ses.keys(), Input: req.Terms, Paging: req.Paging,
+		})
+		if err != nil {
+			return err
+		}
+		page = convert(found, ses.document)
+		return nil
+	})
+	return page, err
+}
+
+func convert[A, B any](p Page[A], item func(A) B) Page[B] {
+	out := Page[B]{Offset: p.Offset, Total: p.Total, Next: p.Next}
+	for _, a := range p.Items {
+		out.Items = append(out.Items, item(a))
+	}
+	return out
+}

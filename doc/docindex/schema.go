@@ -7,10 +7,11 @@ import (
 	"strings"
 )
 
-// schemaVersion is stored as the file's user_version. Bump it for any change to
+// SchemaVersion is stored as the file's user_version. Bump it for any change to
 // the schema or to what is derived from a document or a row: an older index is
-// recreated, never migrated.
-const schemaVersion = 1
+// recreated, never migrated. A bump also adds a step to docstore's
+// stateMigrations, so that an older binary stops before it opens a newer index.
+const SchemaVersion = 1
 
 // documents.doc is the rowid of the document's fts entry, which holds the only
 // copy of its body. fts stores its content: a contentless table cannot subtract
@@ -82,7 +83,7 @@ CREATE VIRTUAL TABLE fts USING fts5(
 );
 `
 
-// prepare brings the file to schemaVersion. It reads the version before
+// prepare brings the file to SchemaVersion. It reads the version before
 // anything that writes, so a newer file is never modified.
 func prepare(ctx context.Context, db *sql.DB) error {
 	version, err := readVersion(ctx, db)
@@ -96,12 +97,12 @@ func prepare(ctx context.Context, db *sql.DB) error {
 	if mode != "wal" {
 		return fmt.Errorf("set WAL mode: journal mode stayed %q", mode)
 	}
-	if version == schemaVersion {
+	if version == SchemaVersion {
 		return nil
 	}
 	return write(ctx, db, func(tx *sql.Tx) error {
 		version, err := readVersion(ctx, tx)
-		if err != nil || version == schemaVersion {
+		if err != nil || version == SchemaVersion {
 			return err
 		}
 		return recreate(ctx, tx)
@@ -117,8 +118,8 @@ func readVersion(ctx context.Context, q queryer) (int, error) {
 	if err := q.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return 0, fmt.Errorf("read schema version: %w", err)
 	}
-	if version > schemaVersion {
-		return 0, fmt.Errorf("%w: version %d, this binary reads %d", ErrNewerSchema, version, schemaVersion)
+	if version > SchemaVersion {
+		return 0, fmt.Errorf("%w: version %d, this binary reads %d", ErrNewerSchema, version, SchemaVersion)
 	}
 	return version, nil
 }
@@ -146,7 +147,7 @@ ORDER BY sql NOT LIKE 'CREATE VIRTUAL%'`)
 	if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("create schema: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, schemaVersion)); err != nil {
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, SchemaVersion)); err != nil {
 		return fmt.Errorf("stamp schema version: %w", err)
 	}
 	return nil

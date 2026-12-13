@@ -317,6 +317,19 @@ func (a *applier) file(p string, f file, blobs map[string][]byte) error {
 	return fmt.Errorf("unknown file kind %d", f.kind)
 }
 
+// storedTime is t as the modified column holds it: in its own zone, else in UTC,
+// else the zero time. Go formats years and zones that it does not parse, and a
+// stored time that does not parse fails every query that returns its document.
+func storedTime(t time.Time) string {
+	for _, t := range []time.Time{t, t.UTC()} {
+		s := t.Format(time.RFC3339Nano)
+		if back, err := time.Parse(time.RFC3339Nano, s); err == nil && back.Equal(t) {
+			return s
+		}
+	}
+	return time.Time{}.Format(time.RFC3339Nano)
+}
+
 func (a *applier) document(p string, f file, body []byte) error {
 	if f.removed {
 		err := a.exec(`DELETE FROM fts WHERE rowid = (SELECT doc FROM documents WHERE store = ? AND path = ?)`,
@@ -341,7 +354,7 @@ ON CONFLICT (store, path) DO UPDATE SET
     title = excluded.title, modified = excluded.modified, author = excluded.author
 RETURNING doc`,
 		a.store.Key, p, dir, f.name, address, f.id, title(string(body)),
-		f.stamp.time.Format(time.RFC3339Nano), f.stamp.author).Scan(&doc)
+		storedTime(f.stamp.time), f.stamp.author).Scan(&doc)
 	if err != nil {
 		return err
 	}
@@ -430,7 +443,7 @@ func (a *applier) related(id string, b batch) error {
 			continue
 		}
 		err := a.exec(`UPDATE documents SET modified = ?, author = ? WHERE doc = ?`,
-			latest.time.Format(time.RFC3339Nano), latest.author, d.doc)
+			storedTime(latest.time), latest.author, d.doc)
 		if err != nil {
 			return err
 		}

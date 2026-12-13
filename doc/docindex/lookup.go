@@ -27,7 +27,8 @@ type Document struct {
 	// RowError is why the row does not decode, or "".
 	RowError string
 	// Modified and Author are those of the last commit that wrote or removed
-	// the body, the row, or an attachment.
+	// the body, the row, or an attachment. Modified is zero when that commit has
+	// no date that RFC 3339 can write.
 	Modified time.Time
 	Author   string
 }
@@ -46,12 +47,14 @@ type BackLink struct {
 	Document Document
 }
 
-// Candidate is an address a fragment can match.
+// Candidate is a document a fragment can match by its address.
 type Candidate struct {
 	Store   Store
 	Address string
 	// Name is the address's last segment.
 	Name string
+	// ID is empty for an unregistered document.
+	ID string
 }
 
 // MinPrefixLength is the fewest characters ByIDPrefix accepts.
@@ -116,7 +119,8 @@ ORDER BY s.name, s.key, d.path`, append([]any{covered}, args...)...)
 	return out, err
 }
 
-// Candidates returns each distinct address of the covered stores.
+// Candidates returns every document of the covered stores. Files added by hand
+// can share an address, so one can repeat.
 func (x *Index) Candidates(ctx context.Context, stores []string) (_ []Candidate, err error) {
 	defer annotate(&err, "list candidates")
 	covered, err := jsonList(stores)
@@ -126,13 +130,13 @@ func (x *Index) Candidates(ctx context.Context, stores []string) (_ []Candidate,
 	var out []Candidate
 	err = x.read(ctx, func(tx *sql.Tx) error {
 		out, err = collect(ctx, tx, func(rows *sql.Rows) (c Candidate, err error) {
-			err = rows.Scan(&c.Store.Key, &c.Store.Name, &c.Address, &c.Name)
+			err = rows.Scan(&c.Store.Key, &c.Store.Name, &c.Address, &c.Name, &c.ID)
 			return c, err
 		}, `
-SELECT DISTINCT s.key, s.name, d.address, d.name
+SELECT s.key, s.name, d.address, d.name, d.id
 FROM documents d JOIN stores s ON s.key = d.store
 WHERE d.store IN (SELECT value FROM json_each(?))
-ORDER BY s.name, s.key, d.address`, covered)
+ORDER BY s.name, s.key, d.address, d.path`, covered)
 		return err
 	})
 	return out, err

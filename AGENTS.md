@@ -10,7 +10,7 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock`, `namematch` |
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
 | `git/` | The document store's git layer: `gitcli` (isolated git runs, version check, identity read), `githost` (driver contract, read-back, retry, cost record; in-memory, local, and GitHub API drivers; `Env` for token, proxy, and CA bundle); `gitlock` (the lock record protocol: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED`) |
-| `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars), `docformat` (ids, filenames, rows, and `config.cue`, in CUE); `docindex` (the SQLite FTS5 read model); `docstore` not built yet |
+| `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars), `docformat` (ids, filenames, rows, and `config.cue`, in CUE); `docindex` (the SQLite FTS5 read model); `docstore` (the stores on one machine: `Layout` and its state version, registry, local stores, index upkeep, resolution, and reads; writes to documents and hosted stores not built yet) |
 | `internal/` | `gittest`, the hermetic git environment, bare-repo fixtures, a local githost driver fixture, the fake GitHub host, and the githost driver contract suite for `git/` and `doc/` tests |
 | `.golangci.yml` | golangci-lint v2 config |
 
@@ -65,12 +65,12 @@ The depguard rules in `.golangci.yml` are the allowlist, and `golangci-lint run`
   - `doc/orderkey` imports only the standard library, so tk can take it without CUE or SQLite; its tests too
   - `doc/docformat` imports the standard library, `cuelang.org/go`, `doc/docaddress`, `doc/orderkey`, and itself; no `clikit/fault`, since it declares no codes
   - `doc/docindex` imports the standard library, `modernc.org/sqlite`, `clikit/fault`, and other `doc` packages
-  - `doc/docstore` imports the standard library, `cuelang.org/go`, `doc` and `git` packages, and `clikit/namematch`, `clikit/fault`, `clikit/filelock`, `clikit/atomicfile`, and `clikit/xdg`
+  - `doc/docstore` imports the standard library, `doc` and `git` packages, and `clikit/namematch`, `clikit/fault`, `clikit/filelock`, `clikit/atomicfile`, and `clikit/xdg`
 - `internal/gittest` imports the standard library and `git` packages
 - Tests in `git/` and `doc/` may also import `internal/gittest` and `clikit/fault`, except `doc/orderkey` tests
 - The rules name each `git/` and `doc/` package directory, because a pattern for all of `git/` or `doc/` also matches a checkout under a folder of that name. A new package there needs its directory added to its rule and to the `other` exclusions, or `other` holds it to the standard library
 
-One limit is not yet enforced: only `doc/docstore`'s registry file may import `cuelang.org/go`. The change that adds that file excludes it from the `doc-docstore` and `doc-docstore-test` rules, gives it its own rule, and drops `cuelang.org/go` from those two.
+Only `doc/docstore/registryfile.go` in `doc/docstore` may import `cuelang.org/go`, and it has its own rule: the standard library and `cuelang.org/go`. It imports CUE's parser and formatter, never `cuecontext`, which adds eight indirect modules.
 
 Any other directory, including every other `internal/` directory, is held to the standard library by the `other` rule until it gets its own rule. No package imports cobra, pflag, agentdex, or any CLI repository. Widening a rule needs owner approval.
 
@@ -84,6 +84,8 @@ Any other directory, including every other `internal/` directory, is held to the
 - A domain code belongs to the package that raises it. A future x package that raises domain codes gets a depguard rule allowing `clikit/fault`
 - Adding a canonical code breaks any CLI that declared the same name with `MustDomain`: it panics at start. Check the CLIs before adding one, and release it as a breaking change
 - Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`, `gitcli.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process
+- `doc/docstore` state has one format version, the number of steps in `stateMigrations` plus one. A change to the registry, a state record, or docindex's `SchemaVersion` adds a step in the same release; a test pins the state and schema versions together
+- `doc/docstore` takes its locks in the order Layout, then store: code holding a store's lock releases it before taking the Layout lock, and neither is held across a host round trip
 - `atomicfile` and `filelock` never create directories; the caller (or `xdg.Ensure`) does. `filelock` never deletes its lock file
 - `skill` has no code-mapping function: its errors carry codes through fault's interfaces, and its tests assert the payloads through `fault.Payload`
 - Text output, error rendering, and field selection get the design and test effort; keep the JSON envelope minimal

@@ -16,6 +16,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/p3bot/x/git/gitcli"
 )
 
 // RequestTimeout bounds each host request a driver makes that can move a ref,
@@ -139,6 +141,16 @@ type Event struct {
 // made it. A driver may make requests concurrently, so a Trace must be safe
 // for concurrent use. A nil Trace is silent.
 type Trace func(Event)
+
+// Git returns tr as a gitcli trace hook, which is nil for a nil Trace.
+func (tr Trace) Git() func(gitcli.Event) {
+	if tr == nil {
+		return nil
+	}
+	return func(e gitcli.Event) {
+		tr(Event{Name: "git " + e.Args[0], Start: e.Start, Duration: e.Duration, Git: &e})
+	}
+}
 
 func (tr Trace) emit(e Event) {
 	if tr != nil {

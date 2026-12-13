@@ -122,13 +122,7 @@ func NewGitHub(ctx context.Context, owner, repo string, opts GitHubOptions) (*Gi
 	}
 	client.CheckRedirect = checkRedirect
 	network := opts.Env.GitNetwork()
-	var gitTrace func(gitcli.Event)
-	if opts.Trace != nil {
-		gitTrace = func(e gitcli.Event) {
-			opts.Trace(Event{Name: "git " + e.Args[0], Start: e.Start, Duration: e.Duration, Git: &e})
-		}
-	}
-	local, err := gitcli.New(gitcli.Options{Env: opts.Env.GitEnv(), Trace: gitTrace})
+	local, err := gitcli.New(gitcli.Options{Env: opts.Env.GitEnv(), Trace: opts.Trace.Git()})
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +133,7 @@ func NewGitHub(ctx context.Context, owner, repo string, opts GitHubOptions) (*Gi
 		Config: []gitcli.ConfigEntry{
 			{Key: "http." + gitURL + "/.extraHeader", Value: "Authorization: Basic " + basic},
 		},
-		Trace: gitTrace,
+		Trace: opts.Trace.Git(),
 	})
 	if err != nil {
 		return nil, err

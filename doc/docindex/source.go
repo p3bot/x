@@ -33,7 +33,7 @@ type Change struct {
 	Removed bool
 	// Blob is the id of the content written; empty for a removal.
 	Blob string
-	// Author and Time are the commit's.
+	// Author and Time are the commit's. Time is zero when it has no usable date.
 	Author string
 	Time   time.Time
 }

@@ -19,15 +19,18 @@ import (
 	"unicode/utf8"
 )
 
+// ErrNotDurable matches a failure of Write that came after the new file was
+// already in place, so the replacement happened but may not survive a crash.
+var ErrNotDurable = errors.New("the new file is in place but may not survive a crash")
+
 // Write writes data to path with mode perm, replacing any existing file.
 //
 // perm is applied to the temp file explicitly, so the umask does not narrow
 // it. Write never creates directories: a missing parent fails with an error
 // matching fs.ErrNotExist. A nil return means the new contents are durable.
-// A failure before the rename removes the temp file and leaves an existing
-// file at path unchanged. A failure to sync the directory after the rename
-// (reported as "sync dir") means the new file is already in place but the
-// replacement may not survive a crash.
+// A failure to sync the directory after the rename matches ErrNotDurable. Any
+// other failure removes the temp file and leaves an existing file at path
+// unchanged.
 //
 // When path is a symlink, Write follows it and replaces the file it resolves
 // to, so a link into a dotfiles checkout survives and its target gets the new
@@ -75,7 +78,7 @@ func Write(path string, data []byte, perm fs.FileMode) (err error) {
 	// synced a crash can undo it. The deferred cleanup's Remove of the temp
 	// name now reports not-exist, which it ignores, so dest is never touched.
 	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("write %s: sync dir: %w", path, err)
+		return fmt.Errorf("write %s: %w: sync dir: %w", path, ErrNotDurable, err)
 	}
 	return nil
 }

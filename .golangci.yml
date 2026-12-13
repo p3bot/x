@@ -192,10 +192,10 @@ linters:
           list-mode: strict
           files:
             - "**/doc/docstore/**"
+            - "!**/doc/docstore/registryfile.go"
             - "!$test"
           allow:
             - $gostd
-            - cuelang.org/go
             - github.com/p3bot/x/doc/
             - github.com/p3bot/x/git/
             - github.com/p3bot/x/clikit/namematch
@@ -209,7 +209,6 @@ linters:
             - "**/doc/docstore/**_test.go"
           allow:
             - $gostd
-            - cuelang.org/go
             - github.com/p3bot/x/doc/
             - github.com/p3bot/x/git/
             - github.com/p3bot/x/clikit/namematch
@@ -218,6 +217,13 @@ linters:
             - github.com/p3bot/x/clikit/atomicfile
             - github.com/p3bot/x/clikit/xdg
             - github.com/p3bot/x/internal/gittest
+        doc-docstore-registry:
+          list-mode: strict
+          files:
+            - "**/doc/docstore/registryfile.go"
+          allow:
+            - $gostd
+            - cuelang.org/go
         internal-gittest:
           list-mode: strict
           files:
