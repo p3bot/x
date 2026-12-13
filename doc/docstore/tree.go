@@ -3,7 +3,6 @@ package docstore
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/p3bot/x/clikit/xdg"
 	"github.com/p3bot/x/doc/docformat"
-	"github.com/p3bot/x/doc/orderkey"
 	"github.com/p3bot/x/git/gitcli"
 )
 
@@ -164,7 +162,9 @@ func (r repo) contents(ctx context.Context, set fileSet) (map[string][]byte, err
 type change struct {
 	path, mode string
 	data       []byte
-	remove     bool
+	// blob is a blob the repository holds, written in place of data.
+	blob   string
+	remove bool
 }
 
 const fileMode = "100644"
@@ -194,7 +194,11 @@ func (s *Stores) withChanges(ctx context.Context, st Store, commit string, chang
 	var entries bytes.Buffer
 	for _, c := range changes {
 		mode, blob := "0", strings.Repeat("0", len(commit))
-		if !c.remove {
+		switch {
+		case c.remove:
+		case c.blob != "":
+			mode, blob = c.mode, c.blob
+		default:
 			out, err := r.run(ctx, bytes.NewReader(c.data), "hash-object", "-w", "--no-filters", "--stdin")
 			if err != nil {
 				return fmt.Errorf("store %s: %w", c.path, err)
@@ -264,9 +268,13 @@ func (s *Stores) firstRow(ctx context.Context, st Store, rec record, head string
 		}
 	}
 	row[docformat.FieldCreated] = docformat.StringValue(created.Format(time.RFC3339))
-	row[docformat.FieldChanged] = docformat.StringValue(s.now().Format(time.RFC3339))
+	touch(row, s.now())
 	if _, staged := row[docformat.FieldOrder]; !staged {
-		order, err := r.orderAfter(ctx, t, dir)
+		keys, err := r.orderKeys(ctx, t, dir, rec.ID)
+		if err != nil {
+			return nil, err
+		}
+		order, err := keys.last("")
 		if err != nil {
 			return nil, err
 		}
@@ -288,46 +296,4 @@ func (r repo) addedAt(ctx context.Context, head, p string) (time.Time, error) {
 		return t, nil
 	}
 	return time.Time{}, nil
-}
-
-// orderAfter returns a key after the last valid order key of the documents in
-// dir. A row that does not decode has none.
-func (r repo) orderAfter(ctx context.Context, t tree, dir string) (string, error) {
-	rows := fileSet{}
-	for p := range t {
-		c := docformat.Classify(p)
-		if c.Class != docformat.ClassDocument || path.Dir(p) != dir {
-			continue
-		}
-		rowPath, err := docformat.RowPath(c.ID)
-		if err != nil {
-			return "", err
-		}
-		if f, ok := t[rowPath]; ok {
-			rows[rowPath] = f
-		}
-	}
-	contents, err := r.contents(ctx, rows)
-	if err != nil {
-		return "", err
-	}
-	last := ""
-	for _, src := range contents {
-		row, err := docformat.DecodeRow(src)
-		if err != nil {
-			continue
-		}
-		if key, ok := row[docformat.FieldOrder].Text(); ok && orderkey.Valid(key) {
-			last = max(last, key)
-		}
-	}
-	// The one valid key that cannot bound another sorts before every new one.
-	if last == orderkey.SmallestInteger {
-		last = ""
-	}
-	key, err := orderkey.KeyBetween(last, "")
-	if err != nil {
-		return "", errors.Join(fmt.Errorf("docstore: no order key follows the last in %q", dir), err)
-	}
-	return key, nil
 }

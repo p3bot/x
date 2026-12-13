@@ -49,6 +49,13 @@ var (
 	CodeInvalidFilename = fault.MustDomain("INVALID_FILENAME", fault.ExitUsage)
 	// CodeConflictMarkers: a file still holds the markers a rebase wrote.
 	CodeConflictMarkers = fault.MustDomain("CONFLICT_MARKERS", fault.ExitUsage)
+	// CodeInvalidValue: the schema refuses a metadata value.
+	CodeInvalidValue = fault.MustDomain("INVALID_VALUE", fault.ExitUsage)
+	// CodeRowConflict: the head and the write gave a metadata field different
+	// values.
+	CodeRowConflict = fault.MustDomain("ROW_CONFLICT", fault.ExitConflict)
+	// CodeUnregistered: the document has no id, or was never committed.
+	CodeUnregistered = fault.MustDomain("UNREGISTERED", fault.ExitConflict)
 	// CodeTooLarge: an attachment is over the store's size cap.
 	CodeTooLarge = fault.MustDomain("TOO_LARGE", fault.ExitUsage)
 )
@@ -73,9 +80,9 @@ func invalidArgument(message, fix string) *fault.Error {
 	return fault.CodeInvalidArgument.New(message, fix)
 }
 
-// errUnregistered is the error of a store that was forgotten after the
+// errForgotten is the error of a store that was forgotten after the
 // operation read the registry.
-func errUnregistered(key string) *fault.Error {
+func errForgotten(key string) *fault.Error {
 	return fault.CodeNotFound.New(fmt.Sprintf("store %s was forgotten while the command ran", key), "run the command again")
 }
 

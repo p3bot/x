@@ -81,6 +81,9 @@ func StringListValue(items ...string) Value {
 	return Value{kind: KindList, items: vs}
 }
 
+// ListValue returns the list of items as a Value.
+func ListValue(items ...Value) Value { return Value{kind: KindList, items: slices.Clone(items)} }
+
 // Kind returns v's kind, or 0 for the zero Value.
 func (v Value) Kind() Kind { return v.kind }
 

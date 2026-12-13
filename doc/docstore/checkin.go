@@ -6,20 +6,16 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/doc/docaddress"
 	"github.com/p3bot/x/doc/docformat"
-	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/git/githost"
-	"github.com/p3bot/x/git/gitlock"
 )
 
 // CheckedIn is how a checkin ended.
@@ -31,8 +27,9 @@ type CheckedIn struct {
 	CheckoutInfo
 	// Commit is the commit that holds the edit, or empty when none was made.
 	Commit string
-	// Unchanged reports that there was nothing to commit, and the checkout ended
-	// as Discard ends one. It is false when a later change kept the checkout.
+	// Unchanged reports that there was nothing to commit, because nothing was
+	// changed or the head already holds the staged metadata, and the checkout
+	// ended as Discard ends one. It is false when a later change kept the checkout.
 	Unchanged bool
 	// Lock is what became of the checkout's lock, once it is committed or had
 	// nothing to commit. A checkout that a later change kept holds no lock.
@@ -77,7 +74,7 @@ func (s *Stores) checkin(ctx context.Context, p string) (CheckedIn, error) {
 	var e *edit
 	var finished *Rebase
 	err = s.withStore(ctx, co.st.Key, func() error {
-		if finished, err = s.finishRebase(co); err != nil || finished != nil {
+		if finished, err = s.finishRebase(ctx, co); err != nil || finished != nil {
 			return err
 		}
 		if e, err = s.readEdit(ctx, co); err != nil {
@@ -85,36 +82,40 @@ func (s *Stores) checkin(ctx context.Context, p string) (CheckedIn, error) {
 		}
 		return s.checkMarkers(e)
 	})
-	if err != nil {
-		return out, kept(co, err)
-	}
 	// An interrupted checkin's rebase is all that this one does.
 	if finished != nil {
 		out.CheckoutInfo, out.Rebase = co.info(), finished
-		return out, kept(co, s.errRebased(co, *finished))
+		return out, kept(co, join(s.errRebased(co, *finished), err))
 	}
-	if e.unchanged() {
-		if out.Lock, out.Cost, err = s.releaseLock(ctx, co); err != nil {
-			return out, kept(co, err)
-		}
-		left, err := s.endCheckin(ctx, e, "")
-		if left {
-			out.CheckoutInfo = co.info()
-			return out, kept(co, s.errChangedSince(co, ""))
-		}
-		out.Unchanged = err == nil
+	if err != nil {
 		return out, kept(co, err)
 	}
-
 	c := &committer{stores: s, edit: e, out: &out}
-	if err := c.run(ctx); err != nil {
+	if !e.unchanged() {
+		if err := c.run(ctx); err != nil {
+			return out, kept(co, err)
+		}
+	}
+	if out.Commit == "" {
+		var cost githost.Cost
+		out.Lock, cost, err = s.releaseLock(ctx, co)
+		out.Cost.Add(cost)
+		if err != nil {
+			return out, kept(co, err)
+		}
+		left, conflicts, err := s.endCheckin(ctx, e, "")
+		if left {
+			out.CheckoutInfo = co.info()
+			return out, kept(co, join(s.errChangedSince(co, "", conflicts), err))
+		}
+		out.Unchanged = err == nil
 		return out, kept(co, err)
 	}
 	out.Address, out.New, out.Lock = fileAddress(co.st, e.bodyPath()), false, LockNone
 	if co.rec.Kind == kindConfig {
 		out.Address = docaddress.Address{}
 	}
-	if c.hold != nil {
+	if c.w.hold != nil {
 		out.Lock = LockReleased
 	}
 	for _, key := range e.changed() {
@@ -134,11 +135,11 @@ func (s *Stores) checkin(ctx context.Context, p string) (CheckedIn, error) {
 	ctx, cancel := detached(ctx)
 	defer cancel()
 	indexErr := s.refreshIndex(ctx, co.st.Key)
-	left, err := s.endCheckin(ctx, e, out.Commit)
+	left, conflicts, err := s.endCheckin(ctx, e, out.Commit)
 	if left {
 		out.CheckoutInfo = co.info()
 		// The conflict comes first, as its code is the one to report.
-		return out, kept(co, join(s.errChangedSince(co, out.Commit), indexErr))
+		return out, kept(co, join(s.errChangedSince(co, out.Commit, conflicts), join(err, indexErr)))
 	}
 	if err := join(indexErr, err); err != nil {
 		return out, fmt.Errorf("%s is checked in as %s, but not cleanly: %w", co.label(), out.Commit, err)
@@ -148,9 +149,11 @@ func (s *Stores) checkin(ctx context.Context, p string) (CheckedIn, error) {
 
 // endCheckin ends the checkout of an edit that was committed as commit, or had
 // nothing to commit when that is empty. Its lock is settled already. When a file
-// changed since the edit was read, it keeps the checkout instead, ready for
-// another checkin, and reports true.
-func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left bool, err error) {
+// or the staged metadata changed since the edit was read, it keeps the checkout
+// instead, ready for another checkin, and reports true, whatever fails after the
+// record says so. conflicts are the later staged fields that commit gave another
+// value: the next checkin commits them, so only this call can report them.
+func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left bool, conflicts []FieldConflict, err error) {
 	co := e.co
 	err = s.withStore(ctx, co.st.Key, func() error {
 		rec, err := s.readRecord(co.st.Key, co.rec.name())
@@ -165,7 +168,7 @@ func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left b
 		if err != nil {
 			return err
 		}
-		if same {
+		if same && rec.StagedRow == co.rec.StagedRow {
 			return s.remove(co)
 		}
 
@@ -174,7 +177,7 @@ func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left b
 		rebased := rec.Base != old.Base || rec.Pending != nil
 		if commit == "" || rebased {
 			err = s.save(co, func(rec *record) { rec.Token = "" })
-			left = err == nil
+			left = replaced(err)
 			return err
 		}
 		// The record takes either name until it moves, and only the committed one
@@ -184,63 +187,78 @@ func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left b
 				return fmt.Errorf("docstore: rename checked-in document: %w", err)
 			}
 		}
-		if err := s.save(co, func(rec *record) {
-			rec.Base, rec.RowBase, rec.Path, rec.Token, rec.StagedRow = commit, commit, target, "", ""
+		row := record{ID: rec.ID, RowBase: commit}
+		if rec.StagedRow != old.StagedRow {
+			if row, conflicts, err = s.stagedSince(ctx, co.st, old, rec, commit); err != nil {
+				return err
+			}
+		}
+		err = s.save(co, func(rec *record) {
+			rec.Base, rec.RowBase, rec.Path, rec.Token, rec.StagedRow = commit, row.RowBase, target, "", row.StagedRow
 			if rec.Kind != kindConfig {
 				rec.Kind = kindDocument
 			}
-		}); err != nil {
+		})
+		if left = replaced(err); err != nil {
 			return err
 		}
-		left = true
 		return s.dropOldClaims(co, old)
 	})
-	return left && err == nil, err
+	return left, conflicts, err
 }
 
-// errChangedSince reports a checkout kept by endCheckin.
-func (s *Stores) errChangedSince(co *checkout, commit string) error {
+// stagedSince returns later with its row moved onto commit, which holds what was
+// staged in committed, and the fields that commit gave another value.
+func (s *Stores) stagedSince(ctx context.Context, st Store, committed, later record, commit string) (record, []FieldConflict, error) {
+	_, base, err := s.stagedRows(ctx, st, committed)
+	if err != nil {
+		return record{}, nil, err
+	}
+	_, row, err := s.stagedRows(ctx, st, later)
+	if err != nil {
+		return record{}, nil, err
+	}
+	conflicts, err := s.rebaseRow(ctx, st, &later, commit, base, row)
+	return later, conflicts, err
+}
+
+// errChangedSince reports a checkout kept by endCheckin, with its conflicts.
+func (s *Stores) errChangedSince(co *checkout, commit string, conflicts []FieldConflict) error {
+	v := s.settings.Vocabulary
+	fix := command(v.Checkin, co.file(), "check it in") + " again to commit the later change"
+	if len(conflicts) > 0 {
+		fix = v.rowConflictFix(co.label()) + ", then " + fix
+	}
 	done := "nothing was committed"
 	if commit != "" {
 		done = "the edit before that is committed as " + commit
 	}
 	return fault.CodeConflict.New(
-		fmt.Sprintf("the checkout of %s changed while it was being checked in; %s, and the later change is still in the checkout", co.label(), done),
-		command(s.settings.Vocabulary.Checkin, co.file(), "check it in")+" again to commit the later change")
+		fmt.Sprintf("the checkout of %s changed while it was being checked in; %s, and the later change is still in the checkout", co.label(), done), fix).
+		WithDetails(conflictDetails(conflicts)...)
 }
 
 // refreshIndex brings a store's index to its head.
 func (s *Stores) refreshIndex(ctx context.Context, key string) error {
 	cover := func(reg registry) ([]Store, error) {
 		if !reg.has(key) {
-			return nil, errUnregistered(key)
+			return nil, errForgotten(key)
 		}
 		return []Store{reg.byKey(key)}, nil
 	}
 	return s.withIndex(ctx, cover, func(*session) error { return nil })
 }
 
-// Bounds of the checkin loop, which runs again when another writer moved the
-// branch between the head it built on and its write.
-const (
-	checkinAttempts = 8
-	retryBase       = 50 * time.Millisecond
-	retryMax        = 2 * time.Second
-)
-
 // committer commits one edit.
 type committer struct {
 	*edit
 	stores *Stores
 	out    *CheckedIn
-	host   *githost.Host
-	locks  *gitlock.Locks
-	// hold is nil for a checkout with no lock.
-	hold   *gitlock.Hold
-	branch string
-	author gitcli.Signature
+	w      *branchWriter
 }
 
+// run commits the edit, and sets out.Commit. It leaves that empty when the head
+// already holds all that the edit changes.
 func (c *committer) run(ctx context.Context) error {
 	s, co := c.stores, c.co
 	if co.settings.ReadOnly {
@@ -250,49 +268,15 @@ func (c *committer) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if c.author, err = s.identity(ctx, reg, co.st); err != nil {
-		return err
-	}
-	if c.host, c.locks, err = s.hostOf(co.st); err != nil {
+	if c.w, err = s.newBranchWriter(ctx, reg, co.st, &c.out.Cost); err != nil {
 		return err
 	}
 	if co.rec.Token != "" {
-		if c.hold, err = c.locks.Resume(co.rec.ID, co.rec.Token, co.label()); err != nil {
+		if c.w.hold, err = c.w.locks.Resume(co.rec.ID, co.rec.Token, co.label()); err != nil {
 			return err
 		}
 	}
-	info, err := c.host.RepoInfo(ctx)
-	if err != nil {
-		return err
-	}
-	c.branch = "refs/heads/" + info.DefaultBranch
-
-	for n := 1; ; n++ {
-		landed, err := c.attempt(ctx)
-		if _, coded := errors.AsType[codedError](err); n > 1 && !coded && errors.Is(err, context.DeadlineExceeded) {
-			return c.contended(n, err)
-		}
-		if err != nil || landed {
-			return err
-		}
-		wait := min(retryBase<<(n-1), retryMax)
-		wait += rand.N(wait / 2)
-		if deadline, ok := ctx.Deadline(); n == checkinAttempts || (ok && time.Until(deadline) < wait) {
-			return c.contended(n, nil)
-		}
-		if err := s.sleep(ctx, wait); err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return c.contended(n, err)
-			}
-			return fmt.Errorf("docstore: waiting to check in again: %w", err)
-		}
-	}
-}
-
-func (c *committer) contended(attempts int, cause error) error {
-	return CodeContended.New(
-		fmt.Sprintf("other writers moved the branch of store %s on each of %d attempts", c.co.st.AddressName, attempts),
-		c.stores.settings.Vocabulary.againFix()).WithCause(cause)
+	return c.w.loop(ctx, s.settings.Vocabulary.againFix(), c.attempt)
 }
 
 // attempt builds the commit on the current head and submits it. It reports
@@ -308,11 +292,11 @@ func (c *committer) attempt(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("store %s: %w", co.st.AddressName, err)
 	}
 	switch {
-	case c.hold != nil:
-		err = c.hold.Verify(ctx)
+	case c.w.hold != nil:
+		err = c.w.hold.Verify(ctx)
 	case co.rec.Kind != kindConfig:
-		if err = c.locks.CheckFree(ctx, co.rec.ID, co.label()); err != nil {
-			err = s.withHolderPath(ctx, c.locks, co, err)
+		if err = c.w.locks.CheckFree(ctx, co.rec.ID, co.label()); err != nil {
+			err = s.withHolderPath(ctx, c.w.locks, co.st, co.rec.ID, err)
 		}
 	}
 	if err != nil {
@@ -320,7 +304,7 @@ func (c *committer) attempt(ctx context.Context) (bool, error) {
 	}
 	lockIDs := 0
 	if co.rec.Kind == kindConfig {
-		held, err := c.locks.List(ctx)
+		held, err := c.w.locks.List(ctx)
 		if err != nil {
 			return false, err
 		}
@@ -343,50 +327,14 @@ func (c *committer) attempt(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	c.out.Cost.BranchAttempts++
-	update := githost.RefUpdate{Name: c.branch, Old: githost.At(head), New: githost.At(commit)}
-	lost, cause, err := c.submit(ctx, update)
-	switch {
-	case err != nil:
-		return false, err
-	case cause != nil:
-		return false, fault.CodeUpstreamError.New(
-			fmt.Sprintf("whether the checkin of %s landed cannot be told, so it may have: %v", co.label(), cause),
-			s.settings.Vocabulary.againFix()).WithCause(cause)
-	case lost:
-		return false, nil
+	if commit == "" {
+		return true, nil
 	}
-	c.out.Commit = commit
-	return true, nil
-}
-
-// errNoCause stands in for the cause an unresolved write did not give.
-var errNoCause = errors.New("the host did not say")
-
-// submit moves the branch, and with a hold ends the lock in the same write. It
-// reports a lost branch, or why the write is unresolved.
-func (c *committer) submit(ctx context.Context, update githost.RefUpdate) (lost bool, unresolved, err error) {
-	if c.hold != nil {
-		res, err := c.hold.Commit(ctx, gitlock.Write{Branch: &update})
-		c.out.Cost.Add(res.Cost)
-		if err == nil && res.Outcome == gitlock.Unresolved {
-			return false, causeOf(res.Cause), nil
-		}
-		return res.Outcome == gitlock.BranchLost, nil, err
+	landed, err := c.w.submit(ctx, head, commit, "the checkin of "+co.label(), s.settings.Vocabulary.againFix())
+	if landed {
+		c.out.Commit = commit
 	}
-	res, err := c.host.Transact(ctx, githost.Transaction{Updates: []githost.RefUpdate{update}})
-	c.out.Cost.Add(res.Cost)
-	if err == nil && res.Outcome == githost.Unresolved {
-		return false, causeOf(res.Cause), nil
-	}
-	return res.Outcome == githost.Lost, nil, err
-}
-
-func causeOf(err error) error {
-	if err == nil {
-		return errNoCause
-	}
-	return err
+	return landed, err
 }
 
 // buildDocument checks the edit against head and returns a commit of it. The
@@ -419,12 +367,8 @@ func (c *committer) buildDocument(ctx context.Context, head string) (string, err
 			at.Kind = kindDocument
 		}
 	}
-	policy, err := cfg.Policies.Resolve(storeDir(at.Path))
-	if err != nil {
+	if _, err := s.writable(cfg, at.Path, subjectLabel(co.st, at)); err != nil {
 		return "", err
-	}
-	if policy == docformat.PolicyReadonly {
-		return "", s.errReadOnlyPolicy(subjectLabel(co.st, at))
 	}
 	// Only an earlier write can have put a minted id at the head, so nothing
 	// there was the base of this edit.
@@ -448,21 +392,72 @@ func (c *committer) buildDocument(ctx context.Context, head string) (string, err
 	}
 	switch {
 	case rec.Kind == kindNew || rec.Kind == kindUnregistered:
-		row, err := s.firstRow(ctx, co.st, rec, head, t, path.Dir(target))
+		row, err := s.firstRow(ctx, co.st, rec, head, t, storeDir(target))
 		if err != nil {
 			return "", err
 		}
-		write, err := s.rowChange(rec.ID, row, cfg.Schema)
+		write, err := rowChange(rec.ID, row, cfg.Schema, c.schemaFix())
 		if err != nil {
 			return "", err
 		}
 		changes = append(changes, write)
 	case rec.StagedRow != "":
-		// Nothing stages a row on a committed document yet. Committing without
-		// it would lose it.
-		return "", fmt.Errorf("docstore: %s has staged metadata, which this version cannot write", co.label())
+		row, err := c.mergeStaged(ctx, head, t)
+		if err != nil {
+			return "", err
+		}
+		if row != nil {
+			write, err := rowChange(rec.ID, row, cfg.Schema, c.schemaFix())
+			if err != nil {
+				return "", err
+			}
+			changes = append(changes, write)
+		}
 	}
-	return s.commit(ctx, co.st, head, changes, s.settings.CommitPrefix+"checkin "+portable(co.st, target), c.author)
+	if len(changes) == 0 {
+		return "", nil
+	}
+	return s.commit(ctx, co.st, head, changes, s.settings.CommitPrefix+"checkin "+portable(co.st, target), c.w.author)
+}
+
+// mergeStaged merges the staged row into the row at head, and returns the row to
+// write, or nil when head already holds every staged value. On a conflict the
+// staged row is first moved onto head, where the next checkin applies it.
+func (c *committer) mergeStaged(ctx context.Context, head string, t tree) (docformat.Row, error) {
+	s, co := c.stores, c.co
+	base, staged, err := s.stagedRows(ctx, co.st, co.rec)
+	if err != nil {
+		return nil, err
+	}
+	now, err := s.readRow(ctx, co.st, t, co.rec.ID)
+	if err != nil {
+		return nil, err
+	}
+	merged, conflicts := mergeRows(base, now, staged)
+	if len(conflicts) > 0 {
+		moved := co.rec
+		if err := stageRow(&moved, head, now, merged); err != nil {
+			return nil, err
+		}
+		err := s.save(co, func(rec *record) { rec.RowBase, rec.StagedRow = moved.RowBase, moved.StagedRow })
+		if !replaced(err) {
+			return nil, err
+		}
+		// The next checkin finds no conflict, so this one reports it whatever else
+		// failed.
+		v := s.settings.Vocabulary
+		return nil, join(errRowConflict(co.label(), v.rowConflictFix(co.label())+", then "+v.againFix(), conflicts), err)
+	}
+	if len(changedFields(now, merged)) == 0 {
+		return nil, nil
+	}
+	touch(merged, s.now())
+	return merged, nil
+}
+
+func (c *committer) schemaFix() string {
+	v := c.stores.settings.Vocabulary
+	return command(v.MetaSet, c.co.label()+" <field> <value>", "correct the staged metadata") + ", then " + v.againFix()
 }
 
 // portable is a file's address under the store's real name, which a commit is
@@ -503,8 +498,9 @@ func errTooLarge(name string, sizeCap int64) error {
 		"make the file smaller, or keep it somewhere else and link to it").WithDetails([2]string{"size_cap", text})
 }
 
-// rowChange validates a row and returns the write of it.
-func (s *Stores) rowChange(id string, row docformat.Row, schema docformat.Schema) (change, error) {
+// rowChange validates a row and returns the write of it. fix says how to correct
+// a row that is SCHEMA_INVALID.
+func rowChange(id string, row docformat.Row, schema docformat.Schema, fix string) (change, error) {
 	if violations := docformat.ValidateRow(row, schema); len(violations) > 0 {
 		problems := make([]string, len(violations))
 		for i, v := range violations {
@@ -513,8 +509,7 @@ func (s *Stores) rowChange(id string, row docformat.Row, schema docformat.Schema
 				problems[i] += ", want one of " + strings.Join(v.Accepted, ", ")
 			}
 		}
-		return change{}, CodeSchemaInvalid.New("the metadata does not fit the store's schema: "+strings.Join(problems, "; "),
-			command(s.settings.Vocabulary.MetaSet, id+" <field> <value>", "correct the staged metadata")+", then "+s.settings.Vocabulary.againFix())
+		return change{}, CodeSchemaInvalid.New("the metadata does not fit the store's schema: "+strings.Join(problems, "; "), fix)
 	}
 	data, err := docformat.EncodeRow(row, schema)
 	if err != nil {
@@ -556,7 +551,7 @@ func (c *committer) buildConfig(ctx context.Context, head string, locks int) (st
 			fmt.Sprintf("the driver of store %s cannot change while the store has locks, and it has %d", co.st.AddressName, locks),
 			"keep the driver as it is, or check in or discard every checkout of the store on every machine first")
 	}
-	return s.commit(ctx, co.st, head, c.changes(), s.settings.CommitPrefix+"store config checkin "+co.st.Name, c.author)
+	return s.commit(ctx, co.st, head, c.changes(), s.settings.CommitPrefix+"store config checkin "+co.st.Name, c.w.author)
 }
 
 func (s *Stores) errBadConfig(problem string) *fault.Error {

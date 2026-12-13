@@ -114,13 +114,15 @@ type Vocabulary struct {
 	List   gitlock.Template
 	// Checkouts lists this machine's checkouts, and takes no label.
 	Checkouts   gitlock.Template
+	Checkout    gitlock.Template
 	Checkin     gitlock.Template
 	Discard     gitlock.Template
 	Diff        gitlock.Template
 	LockRelease gitlock.Template
 	MetaGet     gitlock.Template
-	MetaSet     gitlock.Template
-	Order       gitlock.Template
+	// MetaSet takes a document, a field, and a value.
+	MetaSet gitlock.Template
+	Order   gitlock.Template
 	// Move takes a document and its new address.
 	Move gitlock.Template
 	// Delete takes a document.
@@ -210,6 +212,13 @@ func (v Vocabulary) discardFix() string { return command(v.Discard, "<path>", "d
 
 func (v Vocabulary) againFix() string {
 	return command(v.Checkin, "<path>", "check in") + " again"
+}
+
+// rowConflictFix tells the holder of a checkout how to settle staged metadata
+// that the head changed too.
+func (v Vocabulary) rowConflictFix(label string) string {
+	return command(v.MetaGet, label, "read the metadata of "+label) + " and change any staged value that should not replace the head's (" +
+		command(v.MetaSet, label+" <field> <value>", "set the field again") + ", or " + command(v.Order, label, "order the document again") + ")"
 }
 
 // getFirst starts the fix of an error that an earlier, interrupted checkin can

@@ -166,7 +166,7 @@ func (ses *session) moved(ctx context.Context, key string) (bool, error) {
 	case err != nil:
 		return false, err
 	case built == "":
-		return false, errUnregistered(key)
+		return false, errForgotten(key)
 	case built == ses.heads[key]:
 		return false, nil
 	}

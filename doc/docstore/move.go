@@ -1,0 +1,285 @@
+package docstore
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"path"
+
+	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/doc/docformat"
+)
+
+// Moved is the result of a Move. Written is the document at its new address once
+// the move is committed, and at its old one before.
+type Moved struct {
+	Written
+	From DocumentRef
+}
+
+// Move gives the document that in names, by its exact address, id, or alias, the
+// new address to, in the same store. Another name alone renames its file. Another
+// directory also takes its attachments there, and lists the document last, or at
+// place when that is not nil. It is one commit, and its id never changes.
+//
+// What other writers changed in the document meanwhile moves with it, but when
+// one of them moved it the error is CONFLICT. A document with a live checkout on
+// this machine is CHECKED_OUT.
+func (s *Stores) Move(ctx context.Context, in Input, to string, place *Place) (Moved, error) {
+	dest, err := s.resolveNew(ctx, to)
+	if err != nil {
+		return Moved{}, err
+	}
+	tgt, err := s.target(ctx, in)
+	if !tgt.found() {
+		return Moved{}, err
+	}
+	out := Moved{Written: tgt.written(), From: DocumentRef{Address: tgt.doc.Address, ID: tgt.doc.ID}}
+	if err == nil {
+		err = s.move(ctx, tgt, dest, place, &out)
+	}
+	return withResult(out, err)
+}
+
+func (s *Stores) move(ctx context.Context, tgt target, dest Resolution, place *Place, out *Moved) error {
+	doc := tgt.doc
+	st, label := doc.Store, documentLabel(doc)
+	if dest.Store.Key != st.Key {
+		return invalidArgument(fmt.Sprintf("%s is in another store than %s", dest.Address, label),
+			"give an address in the store "+st.AddressName+"; a document cannot move between stores yet")
+	}
+	if err := s.refuseLive(ctx, tgt); err != nil {
+		return err
+	}
+	order := resolvedPlace{rank: RankLast}
+	if place != nil {
+		var err error
+		if order, err = s.resolvePlace(ctx, *place); err != nil {
+			return err
+		}
+	}
+	name, err := docformat.DocumentFilename(doc.ID, path.Base(dest.Address.Path()))
+	if err != nil {
+		return fmt.Errorf("docstore: %w", err)
+	}
+	file := path.Join(path.Dir(dest.Address.Path()), name)
+	dir := storeDir(file)
+	moves := dir != storeDir(doc.Path)
+
+	plan := func(ctx context.Context, at site) (writePlan, error) {
+		now, err := s.unmovedFiles(at.tree, doc)
+		if err != nil {
+			return writePlan{}, err
+		}
+		from, err := s.writable(at.cfg, doc.Path, label)
+		if err != nil {
+			return writePlan{}, err
+		}
+		into, err := s.writable(at.cfg, file, dest.Address.String())
+		if err != nil {
+			return writePlan{}, err
+		}
+		p := writePlan{
+			exclusive: from == docformat.PolicyExclusive || into == docformat.PolicyExclusive,
+			message:   "move " + portable(st, doc.Path) + " " + portable(st, file),
+		}
+		if err := s.checkName(st, at.tree, file, record{Kind: kindDocument, ID: doc.ID}, s.moveNameFix); err != nil {
+			return writePlan{}, err
+		}
+		if file != doc.Path {
+			p.changes = relocate(now[bodyKey], file)
+		}
+		for _, key := range sortedKeys(now) {
+			att, dest := now[key], path.Join(path.Dir(file), key)
+			if key == bodyKey || !moves || att.path == dest {
+				continue
+			}
+			if other, taken := at.tree[dest]; taken && other.blob != att.blob {
+				return writePlan{}, fault.CodeConflict.New(fmt.Sprintf("the destination already holds a different file as %s", dest),
+					"ask the user to remove one of the two files from the store's repository with git")
+			}
+			p.changes = append(p.changes, relocate(att, dest)...)
+		}
+		if !moves && place == nil {
+			return p, nil
+		}
+		row, err := s.readRow(ctx, st, at.tree, doc.ID)
+		if err != nil {
+			return writePlan{}, err
+		}
+		next := maps.Clone(row)
+		if moves {
+			// A key of the old directory says nothing about a place in the new one.
+			delete(next, docformat.FieldOrder)
+		}
+		if err := s.setOrder(ctx, at, placed{id: doc.ID, dir: dir}, order, next); err != nil {
+			return writePlan{}, err
+		}
+		if !moves && len(changedFields(row, next)) == 0 {
+			return p, nil
+		}
+		write, err := s.oneShotRow(doc.ID, label, next, at.cfg.Schema)
+		p.changes = append(p.changes, write)
+		return p, err
+	}
+	if err := s.oneShot(ctx, tgt, plan, &out.Written); err != nil {
+		return err
+	}
+	if out.Commit != "" {
+		out.Address = dest.Address
+	}
+	return s.committed(ctx, out.Written)
+}
+
+// relocate moves a file as it is.
+func relocate(f treeFile, to string) []change {
+	return []change{{path: f.path, remove: true}, {path: to, mode: f.mode, blob: f.blob}}
+}
+
+func (s *Stores) moveNameFix(address, _ string) string {
+	return command(s.settings.Vocabulary.Get, address, "read "+address) + " to see what it is, then choose another name"
+}
+
+// refuseLive refuses a move or a delete of a document that has a live checkout or
+// no committed row.
+func (s *Stores) refuseLive(ctx context.Context, tgt target) error {
+	switch {
+	case tgt.live != nil:
+		return s.errLive(tgt)
+	case tgt.isNew || tgt.doc.ID == "":
+		return s.errUnregistered(ctx, tgt.doc, tgt.isNew)
+	}
+	return nil
+}
+
+// unmovedFiles returns the files of doc as the tree holds them, or an error when
+// it is no longer where it was found.
+func (s *Stores) unmovedFiles(t tree, doc Document) (fileSet, error) {
+	now := t.files(record{Kind: kindDocument, ID: doc.ID, Path: doc.Path})
+	body, held := now[bodyKey]
+	switch {
+	case !held:
+		return nil, s.errGone(documentLabel(doc))
+	case body.path != doc.Path:
+		return nil, s.errChangedMeanwhile(doc, "another writer moved it to "+fileAddress(doc.Store, body.path).String())
+	}
+	return now, nil
+}
+
+func (s *Stores) errChangedMeanwhile(doc Document, how string) error {
+	label := documentLabel(doc)
+	return fault.CodeConflict.New(fmt.Sprintf("%s changed while the command ran, so nothing was committed: %s", label, how),
+		command(s.settings.Vocabulary.Get, doc.ID, "read the document")+" as it is now, then run the command again if it still applies")
+}
+
+// Deleted is the result of a Delete.
+type Deleted struct {
+	Written
+	// ReferencedBy is the documents, of every registered store, whose relations
+	// still name the deleted one.
+	ReferencedBy []DocumentRef
+	// BackLinksErr is why ReferencedBy may lack documents of some stores, which it
+	// names. Once the delete is committed, nil means that the list is complete.
+	BackLinksErr error
+}
+
+// Delete removes the document that in names, by its exact address, id, or alias,
+// with its attachments and its metadata, in one commit. Only the store's history
+// then holds it. When another writer changed any of these since the document was
+// found, nothing is deleted and the error is CONFLICT. A document with a live
+// checkout on this machine is CHECKED_OUT.
+func (s *Stores) Delete(ctx context.Context, in Input) (Deleted, error) {
+	tgt, err := s.target(ctx, in)
+	if !tgt.found() {
+		return Deleted{}, err
+	}
+	out := Deleted{Written: tgt.written()}
+	if err == nil {
+		err = s.delete(ctx, tgt, &out)
+	}
+	return withResult(out, err)
+}
+
+func (s *Stores) delete(ctx context.Context, tgt target, out *Deleted) error {
+	if err := s.refuseLive(ctx, tgt); err != nil {
+		return err
+	}
+	doc := tgt.doc
+	st := doc.Store
+	var was tree
+	if err := s.withStore(ctx, st.Key, func() (err error) {
+		was, err = s.repo(st).tree(ctx, tgt.head)
+		return err
+	}); err != nil {
+		return err
+	}
+	found, err := was.owned(doc)
+	if err != nil {
+		return err
+	}
+	plan := func(_ context.Context, at site) (writePlan, error) {
+		if _, err := s.unmovedFiles(at.tree, doc); err != nil {
+			return writePlan{}, err
+		}
+		policy, err := s.writable(at.cfg, doc.Path, documentLabel(doc))
+		if err != nil {
+			return writePlan{}, err
+		}
+		now, err := at.tree.owned(doc)
+		if err != nil {
+			return writePlan{}, err
+		}
+		if !maps.Equal(found, now) {
+			return writePlan{}, s.errChangedMeanwhile(doc, "another writer changed its content, attachments, or metadata")
+		}
+		p := writePlan{exclusive: policy == docformat.PolicyExclusive, message: "delete " + portable(st, doc.Path)}
+		for _, file := range sortedKeys(now) {
+			p.changes = append(p.changes, change{path: file, remove: true})
+		}
+		return p, nil
+	}
+	if err := s.oneShot(ctx, tgt, plan, &out.Written); err != nil {
+		return err
+	}
+
+	// The documents that name the deleted one are reported even when its own
+	// index could not follow the delete.
+	unclean := s.committed(ctx, out.Written)
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	links, err := s.backLinks(ctx, doc.ID)
+	out.BackLinksErr = err
+	seen := map[DocumentRef]bool{}
+	for _, l := range links {
+		for _, ref := range l.Documents {
+			if !seen[ref] {
+				seen[ref] = true
+				out.ReferencedBy = append(out.ReferencedBy, ref)
+			}
+		}
+	}
+	return unclean
+}
+
+// owned returns the files that a delete of doc removes: its body, and its row and
+// attachments wherever they are filed. A copy made outside docstore can share its
+// id, and then keeps those.
+func (t tree) owned(doc Document) (tree, error) {
+	row, err := docformat.RowPath(doc.ID)
+	if err != nil {
+		return nil, fmt.Errorf("docstore: %w", err)
+	}
+	out := tree{}
+	for p, f := range t {
+		c := docformat.Classify(p)
+		switch {
+		case p == doc.Path:
+			out[p] = f
+		case c.Class == docformat.ClassDocument && c.ID == doc.ID:
+			return tree{doc.Path: t[doc.Path]}, nil
+		case p == row, c.Class == docformat.ClassAttachment && c.ID == doc.ID:
+			out[p] = f
+		}
+	}
+	return out, nil
+}

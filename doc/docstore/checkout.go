@@ -113,25 +113,27 @@ func (s *Stores) CheckoutConfig(ctx context.Context, store string) (Checkout, er
 
 // Create starts a checkout of a document that does not exist yet, at an exact
 // new address, holding a scaffold. Nothing is committed before its checkin, and
-// until then only its id names it.
-func (s *Stores) Create(ctx context.Context, address string) (Checkout, error) {
+// until then only its id names it. meta is its first metadata, checked as MetaSet
+// and MetaAdd check theirs before anything is made, and staged in the checkout.
+func (s *Stores) Create(ctx context.Context, address string, meta ...FieldValue) (Checkout, error) {
 	res, err := s.resolveNew(ctx, address)
 	if err != nil {
 		return Checkout{}, err
 	}
 	title := strings.ReplaceAll(path.Base(res.Address.Path()), "-", " ")
-	return s.createDocument(ctx, res, []byte("# "+strings.ToUpper(title[:1])+title[1:]+"\n"))
+	return s.createDocument(ctx, res, []byte("# "+strings.ToUpper(title[:1])+title[1:]+"\n"), meta)
 }
 
-// CreateWithBody is Create with the whole document given, checked in at once. A
+// CreateWithBody is Create with the whole document given, checked in at once, so
+// that one commit holds the body and the metadata. A
 // checkin that is refused keeps the checkout, and its error carries the
 // CheckedIn with fault.WithResult, as Checkin's does.
-func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte) (CheckedIn, error) {
+func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte, meta ...FieldValue) (CheckedIn, error) {
 	res, err := s.resolveNew(ctx, address)
 	if err != nil {
 		return CheckedIn{}, err
 	}
-	co, err := s.createDocument(ctx, res, body)
+	co, err := s.createDocument(ctx, res, body, meta)
 	if err != nil {
 		return CheckedIn{}, err
 	}
@@ -146,8 +148,12 @@ func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte
 	return out, nil
 }
 
-func (s *Stores) createDocument(ctx context.Context, res Resolution, body []byte) (Checkout, error) {
-	return s.start(ctx, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md"}, body)
+func (s *Stores) createDocument(ctx context.Context, res Resolution, body []byte, meta []FieldValue) (Checkout, error) {
+	staged, err := s.initialRow(ctx, res.Store, meta)
+	if err != nil {
+		return Checkout{}, err
+	}
+	return s.start(ctx, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md", StagedRow: staged}, body)
 }
 
 // hostOf returns a store's repository as the host of its branch and locks.
@@ -195,7 +201,7 @@ func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte) (
 		return Checkout{}, err
 	}
 	if !reg.has(st.Key) {
-		return Checkout{}, errUnregistered(st.Key)
+		return Checkout{}, errForgotten(st.Key)
 	}
 	b := &starter{stores: s, checkout: s.checkout(reg, st, rec)}
 	if _, b.locks, err = s.hostOf(st); err != nil {
@@ -286,24 +292,10 @@ func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
 		default:
 			b.rec.Path = found.path
 		}
-		plan.policy, err = cfg.Policies.Resolve(storeDir(b.rec.Path))
-		if err != nil {
-			return err
-		}
-		if plan.policy == docformat.PolicyReadonly {
-			return s.errReadOnlyPolicy(fileAddress(b.st, b.rec.Path).String())
-		}
-		return nil
+		plan.policy, err = s.writable(cfg, b.rec.Path, fileAddress(b.st, b.rec.Path).String())
+		return err
 	})
 	return plan, err
-}
-
-// storeDir is the directory of a file as policies name it, "" for the top.
-func storeDir(file string) string {
-	if dir := path.Dir(file); dir != "." {
-		return dir
-	}
-	return ""
 }
 
 // mintID gives the document an id that the head does not hold, and a new
@@ -345,8 +337,8 @@ func (s *Stores) checkName(st Store, t tree, file string, rec record, fix func(a
 // prepareLock finds what a lock records of its holder, so that a checkout that
 // cannot take one is refused before it leaves anything.
 func (b *starter) prepareLock(ctx context.Context, reg registry) (err error) {
-	if b.stores.host == "" {
-		return errors.New("docstore: a checkout under an exclusive policy needs the host name in Options")
+	if err := b.stores.checkHost(); err != nil {
+		return err
 	}
 	b.author, err = b.stores.identity(ctx, reg, b.st)
 	return err
@@ -396,19 +388,11 @@ func (b *starter) lock(ctx context.Context, reg registry) error {
 			return err
 		}
 	}
-	hold, res, err := b.locks.Acquire(ctx, gitlock.Request{
-		ID: b.rec.ID, Kind: gitlock.KindCheckout, Label: b.label(),
-		Holder:   gitlock.Holder{Name: b.author.Name, Host: s.host, PID: s.pid},
-		Identity: gitlock.Identity{Name: b.author.Name, Email: b.author.Email},
-	})
-	b.cost.Add(res.Cost)
-	if err != nil {
-		return s.withHolderPath(ctx, b.locks, b.checkout, err)
-	}
+	hold, cost, err := s.acquire(ctx, b.locks, gitlock.KindCheckout, b.st, b.rec.ID, b.label(), b.author)
+	b.cost.Add(cost)
 	b.hold = hold
-	if res.Outcome != gitlock.Applied {
-		return fault.CodeUpstreamError.New(fmt.Sprintf("whether the lock on %s was taken cannot be told: %v", b.label(), res.Cause),
-			"run the command again").WithCause(res.Cause)
+	if err != nil {
+		return err
 	}
 	return s.withStore(ctx, b.st.Key, func() error {
 		return s.save(b.checkout, func(rec *record) { rec.Token = hold.Token() })
@@ -417,20 +401,20 @@ func (b *starter) lock(ctx context.Context, reg registry) error {
 
 // withHolderPath adds to a LOCKED error the path of the checkout that holds the
 // lock, when it is on this machine.
-func (s *Stores) withHolderPath(ctx context.Context, locks *gitlock.Locks, co *checkout, err error) error {
+func (s *Stores) withHolderPath(ctx context.Context, locks *gitlock.Locks, st Store, id string, err error) error {
 	if !hasCode(err, gitlock.CodeLocked) {
 		return err
 	}
-	cur, held, readErr := locks.Read(ctx, co.rec.ID)
-	recs, recErr := s.records(co.st.Key)
+	cur, held, readErr := locks.Read(ctx, id)
+	recs, recErr := s.records(st.Key)
 	if readErr != nil || recErr != nil {
 		return join(err, join(readErr, recErr))
 	}
-	i := slices.IndexFunc(recs, func(r record) bool { return held && r.ID == co.rec.ID && r.Token == cur.Token })
+	i := slices.IndexFunc(recs, func(r record) bool { return held && r.ID == id && r.Token == cur.Token })
 	if i < 0 {
 		return err
 	}
-	return amend(err, [2]string{"checkout_path", s.live(co.st, recs[i]).Path})
+	return amend(err, [2]string{"checkout_path", s.live(st, recs[i]).Path})
 }
 
 // copy writes the checkout's files, the body first, and then records the head

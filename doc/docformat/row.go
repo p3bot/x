@@ -38,15 +38,28 @@ type Row map[string]Value
 // rule as config.cue, but decoding is open: every field is kept, whatever
 // its name or value. Every failure is a *DecodeError.
 func DecodeRow(src []byte) (Row, error) {
-	fields, err := parseData("row", src)
+	fields, err := RowFields(src)
 	if err != nil {
 		return nil, err
 	}
 	row := make(Row, len(fields))
 	for _, f := range fields {
-		row[f.Name] = f.Value.sorted()
+		row[f.Name] = f.Value
 	}
 	return row, nil
+}
+
+// RowFields decodes a row file as DecodeRow does, and returns its fields in
+// the order the file holds them.
+func RowFields(src []byte) ([]Field, error) {
+	fields, err := parseData("row", src)
+	if err != nil {
+		return nil, err
+	}
+	for i := range fields {
+		fields[i].Value = fields[i].Value.sorted()
+	}
+	return fields, nil
 }
 
 // EncodeRow encodes row as a row file: the built-in fields present, in their

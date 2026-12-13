@@ -1,0 +1,862 @@
+package docstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/p3bot/x/doc/docaddress"
+	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/doc/docindex"
+)
+
+// Metadata is what a store knows of a document besides its body.
+type Metadata struct {
+	// Resolution is the document, with its title, modified time, and author.
+	Resolution
+	// Commit is the head the metadata was read at.
+	Commit string
+	// Fields is the built-in fields the row holds in their fixed order, then
+	// every field of the store's schema in schema order, then the row's other
+	// fields as stored. With a ConfigErr it is the row's fields as stored. A
+	// document never committed has only the fields staged for it.
+	Fields []MetaField
+	// ConfigErr is why the store's schema is not known, or nil.
+	ConfigErr   error
+	Attachments []AttachmentInfo
+	BackLinks   []BackLinks
+	// BackLinksErr is why BackLinks may lack the links from some stores, which it
+	// names, or nil when the list is complete.
+	BackLinksErr error
+	// Live is the checkout editing the document on this machine, or nil.
+	Live *LiveCheckout
+	// LiveErr is why it could not be told whether Live has lost its lock, or nil.
+	// The checkout is then treated as live.
+	LiveErr error
+}
+
+// MetaField is one metadata field of a document.
+type MetaField struct {
+	Name string
+	// Type is empty for a field the schema does not declare.
+	Type docformat.FieldType
+	// Value is the committed value, or the zero Value for none.
+	Value docformat.Value
+	// Staged reports that the live checkout changes the field to StagedValue, or
+	// removes it when that is the zero Value.
+	Staged      bool
+	StagedValue docformat.Value
+}
+
+// AttachmentInfo describes an attachment.
+type AttachmentInfo struct {
+	// Name is the name GetAttachment takes.
+	Name string
+	// Size is in bytes.
+	Size      int64
+	MediaType string
+}
+
+// DocumentRef names a document. Its Address is zero for a path that has none.
+type DocumentRef struct {
+	Address docaddress.Address
+	ID      string
+}
+
+// BackLinks is the documents, of every registered store, that name a document
+// in one relation field.
+type BackLinks struct {
+	Field     string
+	Documents []DocumentRef
+}
+
+// MetaGet returns the metadata of the document that in names, with what its live
+// checkout on this machine has staged. It needs no valid config.cue, and a store
+// that cannot be read costs only the links from it.
+func (s *Stores) MetaGet(ctx context.Context, in Input) (Metadata, error) {
+	var out Metadata
+	var rec *record
+	staged := map[string]docformat.Value{}
+	err := s.withDocument(ctx, in, AcceptFind, func(ses *session, res Resolution) (err error) {
+		st, doc := res.Store, *res.Document
+		out = Metadata{Resolution: res, Commit: ses.heads[st.Key]}
+		clear(staged)
+		if rec, err = s.claimant(st.Key, claimOf(doc)); err != nil {
+			return err
+		}
+		if rec != nil && rec.Base != "" && rec.StagedRow != "" {
+			base, row, err := s.stagedRows(ctx, st, *rec)
+			if err != nil {
+				return err
+			}
+			for _, name := range changedFields(base, row) {
+				staged[name] = row[name]
+			}
+		}
+		schema, err := s.schemaAt(ctx, st, out.Commit)
+		if configUnusable(err) {
+			out.ConfigErr = err
+		} else if err != nil {
+			return err
+		}
+		if res.New {
+			out.Fields = metaFields(schema, nil)
+			return nil
+		}
+		return s.committedMetadata(ctx, doc, schema, &out)
+	})
+	if err != nil {
+		return Metadata{}, err
+	}
+	// The links come from other stores, whose locks are never taken under this
+	// one's. Nothing can name a document that has no id or was never committed.
+	if !out.New && out.Document.ID != "" {
+		out.BackLinks, out.BackLinksErr = s.backLinks(ctx, out.Document.ID)
+		if err := out.BackLinksErr; err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return Metadata{}, err
+		}
+	}
+	if rec != nil {
+		// The host is asked only now, as no lock is held across a round trip.
+		live, err := s.stillLive(ctx, out.Store, *rec)
+		if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return Metadata{}, err
+		}
+		out.LiveErr = err
+		if live || err != nil {
+			out.Live = s.live(out.Store, *rec)
+			out.markStaged(staged)
+		}
+	}
+	if out.New {
+		out.Fields = slices.DeleteFunc(out.Fields, func(f MetaField) bool { return !f.Staged })
+	}
+	return out, nil
+}
+
+// markStaged adds the staged values to the fields.
+func (m *Metadata) markStaged(staged map[string]docformat.Value) {
+	for _, name := range sortedKeys(staged) {
+		i := slices.IndexFunc(m.Fields, func(f MetaField) bool { return f.Name == name })
+		if i < 0 {
+			i = len(m.Fields)
+			if rank := slices.Index(builtinFields, name); rank >= 0 && m.ConfigErr == nil {
+				i = 0
+				for i < len(m.Fields) {
+					if at := slices.Index(builtinFields, m.Fields[i].Name); at < 0 || at > rank {
+						break
+					}
+					i++
+				}
+			}
+			m.Fields = slices.Insert(m.Fields, i, MetaField{Name: name})
+		}
+		m.Fields[i].Staged, m.Fields[i].StagedValue = true, staged[name]
+	}
+}
+
+var builtinFields = []string{docformat.FieldCreated, docformat.FieldChanged, docformat.FieldOrder, docformat.FieldAliases}
+
+// metaFields lists a row's fields as Metadata.Fields orders them. A nil schema
+// is an unknown one.
+func metaFields(schema docformat.Schema, stored []docformat.Field) []MetaField {
+	var out []MetaField
+	take := func(name string, typ docformat.FieldType, always bool) {
+		i := slices.IndexFunc(stored, func(f docformat.Field) bool { return f.Name == name })
+		if i >= 0 {
+			out = append(out, MetaField{Name: name, Type: typ, Value: stored[i].Value})
+		} else if always {
+			out = append(out, MetaField{Name: name, Type: typ})
+		}
+	}
+	if schema != nil {
+		for _, name := range builtinFields {
+			take(name, "", false)
+		}
+		for _, f := range schema {
+			take(f.Name, f.Type, true)
+		}
+	}
+	for _, f := range stored {
+		if !slices.ContainsFunc(out, func(m MetaField) bool { return m.Name == f.Name }) {
+			take(f.Name, "", false)
+		}
+	}
+	return out
+}
+
+// schemaAt returns the store's schema at commit, never nil without an error.
+func (s *Stores) schemaAt(ctx context.Context, st Store, commit string) (docformat.Schema, error) {
+	src, err := s.config(ctx, st, commit)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := s.decodeConfig(st, src)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Schema == nil {
+		return docformat.Schema{}, nil
+	}
+	return cfg.Schema, nil
+}
+
+// committedMetadata reads into out what the document's own store holds of it.
+func (s *Stores) committedMetadata(ctx context.Context, doc Document, schema docformat.Schema, out *Metadata) error {
+	r := s.repo(doc.Store)
+	var stored []docformat.Field
+	if doc.ID != "" {
+		t, err := r.tree(ctx, out.Commit)
+		if err != nil {
+			return err
+		}
+		file, err := docformat.RowPath(doc.ID)
+		if err != nil {
+			return fmt.Errorf("docstore: %w", err)
+		}
+		// Document.RowError says why a row does not decode.
+		if f, ok := t[file]; ok && doc.RowError == "" {
+			contents, err := r.contents(ctx, fileSet{bodyKey: f})
+			if err != nil {
+				return err
+			}
+			if stored, err = docformat.RowFields(contents[bodyKey]); err != nil {
+				return fmt.Errorf("docstore: %w", err)
+			}
+		}
+		if out.Attachments, err = r.attachments(ctx, t, doc); err != nil {
+			return err
+		}
+	}
+	out.Fields = metaFields(schema, stored)
+	return nil
+}
+
+// attachments describes the attachments of doc, by name.
+func (r repo) attachments(ctx context.Context, t tree, doc Document) ([]AttachmentInfo, error) {
+	files := t.files(record{Kind: kindDocument, ID: doc.ID, Path: doc.Path})
+	delete(files, bodyKey)
+	ids := make([]string, 0, len(files))
+	for _, f := range files {
+		ids = append(ids, f.blob)
+	}
+	sizes, err := r.blobSizes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	var out []AttachmentInfo
+	for _, key := range sortedKeys(files) {
+		name := docformat.Classify(key).Name
+		out = append(out, AttachmentInfo{Name: name, Size: sizes[files[key].blob], MediaType: mediaType(name)})
+	}
+	return out, nil
+}
+
+// backLinks returns the documents of every registered store that name id in a
+// relation field, by field. Where a store's config.cue is missing or invalid, a
+// list that holds the id counts as a relation.
+//
+// A store that cannot be read hides nothing of the others: the links are then
+// theirs, and the error names it. The caller holds no lock.
+func (s *Stores) backLinks(ctx context.Context, id string) (links []BackLinks, err error) {
+	ses, err := s.openSession(ctx, s.pick())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = join(err, ses.close()) }()
+	var unread error
+	err = ses.recovering(ctx, func() (err error) {
+		links, unread, err = ses.backLinks(ctx, id)
+		return err
+	})
+	return links, join(err, unread)
+}
+
+// backLinks is Stores.backLinks in one session. unread is why each store that
+// could not be read was left out, and err is what stopped them all.
+func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks, unread, err error) {
+	// stops reports an error that is not of one store: damage to the index, which
+	// a reset mends, or the end of ctx.
+	stops := func(err error) bool {
+		return (errors.Is(err, docindex.ErrCorrupt) && !ses.recovered) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))
+	}
+	var read []string
+	for _, st := range ses.covered {
+		err := ses.update(ctx, st)
+		switch {
+		case err == nil:
+			read = append(read, st.Key)
+		case stops(err):
+			return nil, nil, err
+		default:
+			unread = join(unread, err)
+		}
+	}
+	if len(read) == 0 {
+		return nil, unread, nil
+	}
+	found, err := ses.index.BackLinks(ctx, read, id)
+	if err != nil {
+		return nil, unread, err
+	}
+	type schemaRead struct {
+		schema docformat.Schema
+		failed bool
+	}
+	schemas := map[string]schemaRead{}
+	byField := map[string][]DocumentRef{}
+	for _, l := range found {
+		doc := ses.document(l.Document)
+		known, done := schemas[doc.Store.Key]
+		if !done {
+			schema, err := ses.stores.schemaAt(ctx, doc.Store, ses.heads[doc.Store.Key])
+			known = schemaRead{schema: schema, failed: err != nil && !configUnusable(err)}
+			if known.failed {
+				if stops(err) {
+					return nil, nil, err
+				}
+				unread = join(unread, fmt.Errorf("read the schema of store %s: %w", doc.Store.AddressName, err))
+			}
+			schemas[doc.Store.Key] = known
+		}
+		if known.failed {
+			continue
+		}
+		if spec, _ := known.schema.Lookup(l.Field); known.schema == nil || spec.Type == docformat.FieldRelation {
+			byField[l.Field] = append(byField[l.Field], DocumentRef{Address: doc.Address, ID: doc.ID})
+		}
+	}
+	for _, field := range sortedKeys(byField) {
+		links = append(links, BackLinks{Field: field, Documents: byField[field]})
+	}
+	return links, unread, nil
+}
+
+// mediaType is fixed here for the types agents meet, since the mime package
+// answers differently on each machine.
+func mediaType(name string) string {
+	switch strings.TrimPrefix(path.Ext(name), ".") {
+	case "apng":
+		return "image/apng"
+	case "avif":
+		return "image/avif"
+	case "bmp":
+		return "image/bmp"
+	case "gif":
+		return "image/gif"
+	case "ico":
+		return "image/vnd.microsoft.icon"
+	case "jpeg", "jpg":
+		return "image/jpeg"
+	case "png":
+		return "image/png"
+	case "svg":
+		return "image/svg+xml"
+	case "webp":
+		return "image/webp"
+	case "css":
+		return "text/css"
+	case "csv":
+		return "text/csv"
+	case "htm", "html":
+		return "text/html"
+	case "md":
+		return "text/markdown"
+	case "log", "txt":
+		return "text/plain"
+	case "js", "mjs":
+		return "text/javascript"
+	case "xml":
+		return "application/xml"
+	case "json":
+		return "application/json"
+	case "yaml", "yml":
+		return "application/yaml"
+	case "pdf":
+		return "application/pdf"
+	case "gz":
+		return "application/gzip"
+	case "tar":
+		return "application/x-tar"
+	case "zip":
+		return "application/zip"
+	case "mp3":
+		return "audio/mpeg"
+	case "wav":
+		return "audio/wav"
+	case "mp4":
+		return "video/mp4"
+	case "webm":
+		return "video/webm"
+	}
+	return "application/octet-stream"
+}
+
+// MetaSet sets a text or enum field of the document that in names, which must be
+// its exact address, id, or alias.
+//
+// With a live checkout on this machine the change is staged there, and the next
+// checkin commits it. Otherwise it is one commit, merged with whatever other
+// writers changed in the document's metadata: a field they gave another value
+// meanwhile is ROW_CONFLICT, and nothing is committed.
+func (s *Stores) MetaSet(ctx context.Context, in Input, field, value string) (Written, error) {
+	return s.writeField(ctx, in, fieldWrite{op: opSet, field: field, values: []string{value}})
+}
+
+// MetaUnset removes a text or enum field, as MetaSet sets one.
+func (s *Stores) MetaUnset(ctx context.Context, in Input, field string) (Written, error) {
+	return s.writeField(ctx, in, fieldWrite{op: opUnset, field: field})
+}
+
+// MetaAdd adds items to a list or relation field in one write, as MetaSet does.
+// A relation item is the exact address, id, or alias of a committed document,
+// and is kept as its id.
+func (s *Stores) MetaAdd(ctx context.Context, in Input, field string, values ...string) (Written, error) {
+	return s.writeField(ctx, in, fieldWrite{op: opAdd, field: field, values: values})
+}
+
+// MetaRemove removes items from a list or relation field in one write, as
+// MetaSet does. An item the field holds is removed as it is, so a relation to a
+// document that is gone can be removed by its id. Any other is read as MetaAdd
+// reads it.
+func (s *Stores) MetaRemove(ctx context.Context, in Input, field string, values ...string) (Written, error) {
+	return s.writeField(ctx, in, fieldWrite{op: opRemove, field: field, values: values})
+}
+
+type fieldOp string
+
+const (
+	opSet    fieldOp = "set"
+	opUnset  fieldOp = "unset"
+	opAdd    fieldOp = "add"
+	opRemove fieldOp = "remove"
+)
+
+// fieldWrite is a change to one schema field.
+type fieldWrite struct {
+	op     fieldOp
+	field  string
+	values []string
+}
+
+func (s *Stores) writeField(ctx context.Context, in Input, w fieldWrite) (Written, error) {
+	return s.writeRow(ctx, in, rowWrite{
+		action: "meta " + string(w.op),
+		detail: w.field,
+		prepare: func(ctx context.Context, _ Document, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
+			return s.prepareField(ctx, in.Text, w, schema, row)
+		},
+	})
+}
+
+// rowEdit changes row, the metadata of the document d, against one head.
+type rowEdit func(ctx context.Context, at site, d placed, row docformat.Row) error
+
+// placed is a document as it is filed at a head.
+type placed struct{ id, dir string }
+
+// prepareField checks a field write against the schema and the row as it is now,
+// and resolves the documents it names. The caller holds no lock. label names the
+// document in a fix.
+func (s *Stores) prepareField(ctx context.Context, label string, w fieldWrite, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
+	spec, err := s.writableField(label, w, schema)
+	if err != nil {
+		return nil, err
+	}
+	switch w.op {
+	case opUnset:
+		return func(_ context.Context, _ site, _ placed, row docformat.Row) error {
+			delete(row, w.field)
+			return nil
+		}, nil
+	case opSet:
+		value := docformat.StringValue(w.values[0])
+		if err := checkValues(docformat.Schema{spec}, w.field, value, "give a value the field accepts"); err != nil {
+			return nil, err
+		}
+		return func(_ context.Context, _ site, _ placed, row docformat.Row) error {
+			row[w.field] = value
+			return nil
+		}, nil
+	case opAdd, opRemove:
+	}
+	if len(w.values) == 0 {
+		return nil, invalidArgument("no value is given to "+string(w.op), "give at least one value")
+	}
+	held := row[w.field].Items()
+	items := make([]string, len(w.values))
+	for i, value := range w.values {
+		items[i] = value
+		if w.op == opRemove && slices.ContainsFunc(held, docformat.StringValue(value).Equal) {
+			continue
+		}
+		if spec.Type == docformat.FieldRelation {
+			doc, err := s.reference(ctx, Input{Text: value})
+			if err != nil {
+				return nil, err
+			}
+			items[i] = doc.ID
+			continue
+		}
+		if err := checkValues(docformat.Schema{spec}, w.field, docformat.StringListValue(value), "give items the field accepts, each as one value"); err != nil {
+			return nil, err
+		}
+	}
+	if w.op == opAdd {
+		return addItems(w.field, items), nil
+	}
+	return func(_ context.Context, _ site, d placed, row docformat.Row) error {
+		if err := checkList(d, row, w.field); err != nil {
+			return err
+		}
+		setField(row, w.field, docformat.ListValue(itemsBeyond(row[w.field], docformat.StringListValue(items...))...))
+		return nil
+	}, nil
+}
+
+// addItems adds the items that a list field lacks.
+func addItems(field string, items []string) rowEdit {
+	return func(_ context.Context, _ site, d placed, row docformat.Row) error {
+		if err := checkList(d, row, field); err != nil {
+			return err
+		}
+		for _, item := range items {
+			held := row[field].Items()
+			if value := docformat.StringValue(item); !slices.ContainsFunc(held, value.Equal) {
+				row[field] = docformat.ListValue(append(held, value)...)
+			}
+		}
+		return nil
+	}
+}
+
+// checkList refuses to change a field written outside docstore as something
+// other than a list, whose value would be lost.
+func checkList(d placed, row docformat.Row, field string) error {
+	if isList(row[field]) {
+		return nil
+	}
+	return CodeSchemaInvalid.New(fmt.Sprintf("the field %s of %s holds %s, which is not a list", field, d.id, row[field]),
+		"ask the user to correct the document's row file in the store's repository with git")
+}
+
+// writableField returns the declaration of the field to write, or
+// INVALID_ARGUMENT for one that w cannot write.
+func (s *Stores) writableField(label string, w fieldWrite, schema docformat.Schema) (docformat.FieldSpec, error) {
+	refuse := func(message, fix string) (docformat.FieldSpec, error) {
+		return docformat.FieldSpec{}, invalidArgument(message, fix)
+	}
+	switch w.field {
+	case docformat.FieldOrder:
+		return refuse("the order key is not written as a field", command(s.settings.Vocabulary.Order, label, "order the document")+" to change where it is listed")
+	case docformat.FieldCreated, docformat.FieldChanged, docformat.FieldAliases,
+		"id", "address", "title", "name", "path", "modified", "author":
+		return refuse(fmt.Sprintf("the field %s is kept by the store and cannot be written", w.field), "write a field that the store's schema declares")
+	}
+	spec, ok := schema.Lookup(w.field)
+	if !ok {
+		names := make([]string, len(schema))
+		for i, f := range schema {
+			names[i] = f.Name
+		}
+		return docformat.FieldSpec{}, invalidArgument(fmt.Sprintf("the store's schema declares no field %q", w.field),
+			"write a field that the store's schema declares").WithValidValues(names...)
+	}
+	list := spec.Type == docformat.FieldList || spec.Type == docformat.FieldRelation
+	if scalar := w.op == opSet || w.op == opUnset; scalar && list {
+		return refuse(fmt.Sprintf("%s is a %s field, which %s does not change", w.field, spec.Type, w.op), "add or remove its items")
+	} else if !scalar && !list {
+		return refuse(fmt.Sprintf("%s is a %s field, which %s does not change", w.field, spec.Type, w.op), "set or unset it")
+	}
+	return spec, nil
+}
+
+// checkValues returns INVALID_VALUE for a value that the schema refuses in the
+// field.
+func checkValues(schema docformat.Schema, field string, v docformat.Value, fix string) error {
+	for _, text := range append(v.Items(), v) {
+		if s, ok := text.Text(); ok && !utf8.ValidString(s) {
+			return CodeInvalidValue.New(fmt.Sprintf("a value for %s is not valid UTF-8", field), fix)
+		}
+	}
+	violations := docformat.ValidateRow(docformat.Row{field: v}, schema)
+	if len(violations) == 0 {
+		return nil
+	}
+	first := violations[0]
+	message := fmt.Sprintf("%s does not accept %s", field, first.Value)
+	if first.Rule == docformat.RuleForbiddenCharacter {
+		message = fmt.Sprintf("an item of %s cannot hold a comma, tab, or line break, as %s does", field, first.Value)
+	}
+	err := CodeInvalidValue.New(message, fix)
+	if len(first.Accepted) > 0 {
+		err = err.WithValidValues(first.Accepted...)
+	}
+	return err
+}
+
+// resolvable reports whether an input of this text is looked up as an alias.
+func resolvable(alias string) bool {
+	kind := docaddress.Classify(alias)
+	return kind == docaddress.KindID || kind == docaddress.KindPath
+}
+
+// rowWrite is a change to a document's metadata.
+type rowWrite struct {
+	// action and detail are the words of the commit message around the address.
+	action, detail string
+	// prepare checks the change before anything is staged or locked, against the
+	// document's metadata as it is now, staged changes included. doc has the id
+	// that a checkout minted for an unregistered document.
+	prepare func(ctx context.Context, doc Document, schema docformat.Schema, row docformat.Row) (rowEdit, error)
+}
+
+// writeRow stages or commits w, as MetaSet says.
+func (s *Stores) writeRow(ctx context.Context, in Input, w rowWrite) (Written, error) {
+	for {
+		tgt, err := s.target(ctx, in)
+		if !tgt.found() {
+			return Written{}, err
+		}
+		out := tgt.written()
+		if err != nil {
+			return withResult(out, err)
+		}
+		again := false
+		if tgt.live != nil {
+			again, err = s.stageWrite(ctx, tgt, w, &out)
+		} else {
+			err = s.commitWrite(ctx, tgt, w, &out)
+		}
+		if !again {
+			return withResult(out, err)
+		}
+	}
+}
+
+// stageWrite applies w to what the document's live checkout has staged, at the
+// head the record is saved under. A neighbour that moves after that, before
+// the checkin, is not looked at again: the staged key is then a value like any
+// other. It reports true when that checkout ended or lost its lock meanwhile,
+// and the document must be found again.
+func (s *Stores) stageWrite(ctx context.Context, tgt target, w rowWrite, out *Written) (again bool, err error) {
+	st, live := tgt.doc.Store, *tgt.live
+	if live.Base == "" {
+		return false, s.errLive(tgt)
+	}
+	current := func() (*record, error) {
+		rec, err := s.claimant(st.Key, claimOf(tgt.doc))
+		if rec == nil || rec.name() != live.name() || rec.Token != live.Token {
+			again = err == nil
+			return nil, err
+		}
+		return rec, nil
+	}
+	// atHead reads the head this hold will save under: its tree, the directory
+	// of the document's body there, and whether that directory allows a write.
+	var at site
+	var row docformat.Row
+	d := placed{id: live.ID}
+	atHead := func(rec *record) error {
+		var err error
+		if at, err = s.siteAtHead(ctx, st); err != nil {
+			return err
+		}
+		file := rec.Path
+		if body, held := at.tree.files(*rec)[bodyKey]; held {
+			file = body.path
+		}
+		d.dir = storeDir(file)
+		_, err = s.writable(at.cfg, file, documentLabel(tgt.doc))
+		return err
+	}
+	err = s.withStore(ctx, st.Key, func() error {
+		rec, err := current()
+		if err != nil || again {
+			return err
+		}
+		if err = atHead(rec); err != nil {
+			return err
+		}
+		_, row, err = s.stagedRows(ctx, st, *rec)
+		return err
+	})
+	if err != nil || again {
+		return again, err
+	}
+	doc := tgt.doc
+	doc.ID = live.ID
+	// prepare stays outside the lock. The schema is the first head's, an early
+	// check; the checkin validates the row at the head it commits.
+	schema := at.cfg.Schema
+	edit, err := w.prepare(ctx, doc, schema, row)
+	if err != nil {
+		return false, err
+	}
+	err = s.withStore(ctx, st.Key, func() error {
+		rec, err := current()
+		if err != nil || again {
+			return err
+		}
+		if err = atHead(rec); err != nil {
+			return err
+		}
+		base, row, err := s.stagedRows(ctx, st, *rec)
+		if err != nil {
+			return err
+		}
+		next := maps.Clone(row)
+		if err := edit(ctx, at, d, next); err != nil {
+			return err
+		}
+		out.ID, out.Live, out.Outcome = rec.ID, s.live(st, *rec), WriteUnchanged
+		if len(changedFields(row, next)) == 0 {
+			return nil
+		}
+		staged := *rec
+		if err := stageRow(&staged, rec.RowBase, base, next); err != nil {
+			return err
+		}
+		if err := s.save(s.checkout(tgt.reg, st, *rec), func(r *record) {
+			r.RowBase, r.StagedRow = staged.RowBase, staged.StagedRow
+		}); err != nil {
+			return err
+		}
+		out.Outcome = WriteStaged
+		return nil
+	})
+	return again, err
+}
+
+// errLive refuses a write that a live checkout is in the way of.
+func (s *Stores) errLive(tgt target) error {
+	return s.errCheckedOut(documentLabel(tgt.doc)+" has a checkout on this machine", *s.live(tgt.doc.Store, *tgt.live))
+}
+
+// commitWrite commits w to a document with no live checkout.
+func (s *Stores) commitWrite(ctx context.Context, tgt target, w rowWrite, out *Written) error {
+	doc := tgt.doc
+	st, label := doc.Store, documentLabel(doc)
+	if tgt.isNew || doc.ID == "" {
+		return s.errUnregistered(ctx, doc, tgt.isNew)
+	}
+	var schema docformat.Schema
+	var base docformat.Row
+	err := s.withStore(ctx, st.Key, func() error {
+		at, err := s.siteAtHead(ctx, st)
+		if err != nil {
+			return err
+		}
+		if _, err := s.writable(at.cfg, doc.Path, label); err != nil {
+			return err
+		}
+		schema = at.cfg.Schema
+		base, err = s.readRow(ctx, st, at.tree, doc.ID)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	edit, err := w.prepare(ctx, doc, schema, base)
+	if err != nil {
+		return err
+	}
+	plan := func(ctx context.Context, at site) (writePlan, error) {
+		body, held := at.tree.document(doc.ID, doc.Path)
+		if !held {
+			return writePlan{}, s.errGone(label)
+		}
+		policy, err := s.writable(at.cfg, body.path, label)
+		if err != nil {
+			return writePlan{}, err
+		}
+		head, err := s.readRow(ctx, st, at.tree, doc.ID)
+		if err != nil {
+			return writePlan{}, err
+		}
+		// The edit is made to the head's row, not to the one first read, so that
+		// a write with nothing to change is one the head already holds.
+		next := maps.Clone(head)
+		if err := edit(ctx, at, placed{id: doc.ID, dir: storeDir(body.path)}, next); err != nil {
+			return writePlan{}, err
+		}
+		if conflicts := overwritten(base, head, next); len(conflicts) > 0 {
+			return writePlan{}, errRowConflict(label, "run the command again, which applies it to the new head", conflicts)
+		}
+		if len(changedFields(head, next)) == 0 {
+			return writePlan{}, nil
+		}
+		write, err := s.oneShotRow(doc.ID, label, next, at.cfg.Schema)
+		if err != nil {
+			return writePlan{}, err
+		}
+		return writePlan{
+			changes: []change{write}, exclusive: policy == docformat.PolicyExclusive,
+			message: strings.TrimSpace(w.action + " " + portable(st, body.path) + " " + w.detail),
+		}, nil
+	}
+	if err := s.oneShot(ctx, tgt, plan, out); err != nil {
+		return err
+	}
+	return s.committed(ctx, *out)
+}
+
+// oneShotRow is rowChange for a row that a one-shot write changed.
+func (s *Stores) oneShotRow(id, label string, row docformat.Row, schema docformat.Schema) (change, error) {
+	touch(row, s.now())
+	v := s.settings.Vocabulary
+	return rowChange(id, row, schema, command(v.Checkout, label, "check out "+label)+", correct each field there ("+
+		command(v.MetaSet, label+" <field> <value>", "set it again")+"), and "+command(v.Checkin, "<path>", "check it in"))
+}
+
+func (s *Stores) errGone(label string) error {
+	return CodeDeletedAtHead.New(fmt.Sprintf("%s was deleted by another writer", label),
+		command(s.settings.Vocabulary.Get, label, "read "+label)+" to confirm it is gone before running the command again")
+}
+
+// FieldValue is one initial value of a new document's metadata: the value of a
+// text or enum field, or one item of a list or relation field.
+type FieldValue struct{ Field, Value string }
+
+// initialRow checks the metadata given to a new document of st, and returns it as
+// a staged row. It writes nothing.
+func (s *Stores) initialRow(ctx context.Context, st Store, fields []FieldValue) (string, error) {
+	if len(fields) == 0 {
+		return "", nil
+	}
+	var at site
+	err := s.withStore(ctx, st.Key, func() (err error) {
+		at, err = s.siteAtHead(ctx, st)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	row := docformat.Row{}
+	for i, f := range fields {
+		w := fieldWrite{op: opAdd, field: f.Field, values: []string{f.Value}}
+		if spec, _ := at.cfg.Schema.Lookup(f.Field); spec.Type == docformat.FieldText || spec.Type == docformat.FieldEnum {
+			w.op = opSet
+			if slices.ContainsFunc(fields[:i], func(earlier FieldValue) bool { return earlier.Field == f.Field }) {
+				return "", invalidArgument(fmt.Sprintf("%s holds one value and is given more than once", f.Field), "give it once")
+			}
+		}
+		edit, err := s.prepareField(ctx, "<id>", w, at.cfg.Schema, row)
+		if err != nil {
+			return "", err
+		}
+		if err := edit(ctx, at, placed{}, row); err != nil {
+			return "", err
+		}
+	}
+	var rec record
+	if err := stageRow(&rec, "", docformat.Row{}, row); err != nil {
+		return "", err
+	}
+	return rec.StagedRow, nil
+}

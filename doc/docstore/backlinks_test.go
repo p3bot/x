@@ -1,0 +1,124 @@
+package docstore
+
+import (
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/git/githost"
+)
+
+// linkedStores is the store of metaStore, and the stores near and far, each with
+// a document that relates to idA.
+func linkedStores(t *testing.T) (s *Stores, st, far Store) {
+	t.Helper()
+	s, st = metaStore(t, docformat.PolicyExclusive)
+	for name, id := range map[string]string{"near": idC, "far": "ddddddddd2"} {
+		other := initStore(t, s, name, "")
+		commitDocs(t, s, other, map[string]string{
+			"config.cue":     configWith(name, docformat.PolicyExclusive, testFields),
+			id + "-links.md": "links\n", rowPath(t, id): "related: [\"" + idA + "\"]\n",
+		})
+		if name == "far" {
+			far = other
+		}
+	}
+	return s, st, far
+}
+
+func addresses(refs []DocumentRef) string {
+	var out []string
+	for _, r := range refs {
+		out = append(out, r.Address.String())
+	}
+	slices.Sort(out)
+	return strings.Join(out, " ")
+}
+
+// hide takes a store's repository away, until the returned function or the
+// test's end.
+func hide(t *testing.T, s *Stores, st Store) (restore func()) {
+	t.Helper()
+	dir := s.layout.repoDir(st.Key)
+	if err := os.Rename(dir, dir+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	restore = func() { _ = os.Rename(dir+".gone", dir) }
+	t.Cleanup(restore)
+	return restore
+}
+
+func wantUnread(t *testing.T, err error, store string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "store "+store) {
+		t.Errorf("BackLinksErr = %v, want store %s", err, store)
+	}
+}
+
+func TestMetaGetBesideABrokenStore(t *testing.T) {
+	s, _, far := linkedStores(t)
+	read := func(want string) Metadata {
+		t.Helper()
+		m := metaGet(t, s, "scratch:notes/plan")
+		if len(m.BackLinks) != 1 || m.BackLinks[0].Field != "related" || addresses(m.BackLinks[0].Documents) != want {
+			t.Errorf("back-links = %+v, want %s", m.BackLinks, want)
+		}
+		if got := metaField(m, "status").Value.String(); got != `"draft"` {
+			t.Errorf("status = %s", got)
+		}
+		return m
+	}
+	if m := read("far:links near:links"); m.BackLinksErr != nil {
+		t.Errorf("BackLinksErr = %v", m.BackLinksErr)
+	}
+	restore := hide(t, s, far)
+	wantUnread(t, read("near:links").BackLinksErr, "far")
+	restore()
+	if m := read("far:links near:links"); m.BackLinksErr != nil {
+		t.Errorf("BackLinksErr = %v", m.BackLinksErr)
+	}
+}
+
+func TestDeleteBesideABrokenStore(t *testing.T) {
+	s, _, far := linkedStores(t)
+	hide(t, s, far)
+	out, err := s.Delete(t.Context(), Input{Text: "scratch:notes/plan"})
+	if err != nil || out.Outcome != WriteCommitted || addresses(out.ReferencedBy) != "near:links" {
+		t.Errorf("delete = %+v, %v", out, err)
+	}
+	wantUnread(t, out.BackLinksErr, "far")
+}
+
+func TestDeleteThatItsOwnIndexCannotFollow(t *testing.T) {
+	s, st, _ := linkedStores(t)
+	restore := func() {}
+	s.hook(hooks{transact: func(tx githost.Transaction, call func() (string, githost.Usage, error)) (string, githost.Usage, error) {
+		id, usage, err := call()
+		if movesBranch(tx) {
+			restore = hide(t, s, st)
+		}
+		return id, usage, err
+	}})
+	out, err := s.Delete(t.Context(), Input{Text: "scratch:notes/plan"})
+	if err == nil || !strings.Contains(err.Error(), "not cleanly") || addresses(out.ReferencedBy) != "far:links near:links" {
+		t.Errorf("delete = %+v, %v", out, err)
+	}
+	wantUnread(t, out.BackLinksErr, "scratch")
+	restore()
+	if out.Commit != headOf(t, s, st) {
+		t.Errorf("commit = %q", out.Commit)
+	}
+}
+
+func TestBackLinksEndWithTheirContext(t *testing.T) {
+	s, _, _ := linkedStores(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if links, err := s.backLinks(ctx, idA); !errors.Is(err, context.Canceled) || links != nil {
+		t.Errorf("links = %+v, %v", links, err)
+	}
+}

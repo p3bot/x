@@ -1,0 +1,340 @@
+package docstore
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/doc/docaddress"
+	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/git/githost"
+	"github.com/p3bot/x/git/gitlock"
+)
+
+// WriteOutcome is how a write to a document ended.
+type WriteOutcome string
+
+// The outcomes. A write that failed before it committed has none.
+const (
+	// WriteCommitted: the change is one commit at the head.
+	WriteCommitted WriteOutcome = "committed"
+	// WriteStaged: the change waits in the document's checkout for its checkin.
+	WriteStaged WriteOutcome = "staged"
+	// WriteUnchanged: there was nothing to change, so nothing was written.
+	WriteUnchanged WriteOutcome = "unchanged"
+)
+
+// Written is the result of a write to a document that takes no checkout. An
+// error after the document was found carries it with fault.WithResult. Its
+// Commit is then set when the change was committed and only what follows failed.
+type Written struct {
+	Store Store
+	// Address is the document's address, after the write. It is zero for a
+	// document never committed, and for a path that has none.
+	Address docaddress.Address
+	ID      string
+	Outcome WriteOutcome
+	// Commit is the commit that holds the change, or empty when none was made.
+	Commit string
+	// Live is the checkout that a staged change waits in, or nil.
+	Live *LiveCheckout
+	Cost githost.Cost
+}
+
+// target is the document that a write names.
+type target struct {
+	reg registry
+	doc Document
+	// isNew is Resolution.New.
+	isNew bool
+	// head is the commit the document was found at.
+	head string
+	// live is the document's live checkout, or nil.
+	live *record
+}
+
+func (t target) written() Written {
+	return Written{Store: t.doc.Store, Address: t.doc.Address, ID: t.doc.ID}
+}
+
+// found reports whether the document was found.
+func (t target) found() bool { return t.doc.Store.Key != "" }
+
+// target finds the document that in names exactly, and its live checkout. It
+// refuses a store that is read-only on this machine. Beside an error it returns
+// the document when that was found, for the caller to attach to the error.
+func (s *Stores) target(ctx context.Context, in Input) (target, error) {
+	var t target
+	err := s.withDocument(ctx, in, AcceptExact, func(ses *session, res Resolution) error {
+		t = target{reg: ses.reg, doc: *res.Document, isNew: res.New, head: ses.heads[res.Store.Key]}
+		return nil
+	})
+	if err != nil {
+		return t, err
+	}
+	if s.settings.store(t.reg, t.doc.Store).ReadOnly {
+		return t, s.errReadOnlyMachine(t.doc.Store)
+	}
+	t.live, err = s.liveRecord(ctx, t.doc)
+	return t, err
+}
+
+// reference finds a document that another document's metadata is to name.
+func (s *Stores) reference(ctx context.Context, in Input) (Document, error) {
+	var doc Document
+	var isNew bool
+	err := s.withDocument(ctx, in, AcceptExact, func(_ *session, res Resolution) error {
+		doc, isNew = *res.Document, res.New
+		return nil
+	})
+	if err == nil && (isNew || doc.ID == "") {
+		err = s.errUnregistered(ctx, doc, isNew)
+	}
+	return doc, err
+}
+
+// errUnregistered refuses a write that needs a committed row or id.
+func (s *Stores) errUnregistered(ctx context.Context, doc Document, isNew bool) error {
+	v, label := s.settings.Vocabulary, documentLabel(doc)
+	if isNew {
+		live, err := s.liveCheckout(doc)
+		if err != nil {
+			return err
+		}
+		file := "<path>"
+		if live != nil {
+			file = live.Path
+		}
+		return CodeUnregistered.New(fmt.Sprintf("document %s was never checked in", label),
+			command(v.Checkin, file, "check it in")+" first, then run the command again; if that checkout lost its lock, "+
+				command(v.Discard, file, "discard it")+" and create the document again")
+	}
+	var policy docformat.Policy
+	err := s.withStore(ctx, doc.Store.Key, func() error {
+		at, err := s.siteAtHead(ctx, doc.Store)
+		if err == nil {
+			policy, err = at.cfg.Policies.Resolve(storeDir(doc.Path))
+		}
+		return err
+	})
+	if err != nil && !configUnusable(err) {
+		return err
+	}
+	fix := command(v.Checkout, label, "check out "+label) + ", then " + command(v.Checkin, "<path>", "check it in") +
+		", which gives it an id even with no edit, then run the command again"
+	if policy == docformat.PolicyReadonly {
+		fix = "the store's policy makes the document read-only, so it cannot get an id yet; ask the user to change the policy"
+	}
+	return CodeUnregistered.New(fmt.Sprintf("%s was added outside the store's tools and has no id yet", label), fix)
+}
+
+// site is a store at one head, as a write reads it.
+type site struct {
+	st   Store
+	head string
+	tree tree
+	cfg  docformat.Config
+}
+
+// siteAtHead reads the store's head. The caller holds the store's lock.
+func (s *Stores) siteAtHead(ctx context.Context, st Store) (site, error) {
+	head, err := s.repo(st).head(ctx)
+	if err != nil {
+		return site{}, fmt.Errorf("store %s: %w", st.AddressName, err)
+	}
+	return s.siteAt(ctx, st, head)
+}
+
+func (s *Stores) siteAt(ctx context.Context, st Store, head string) (site, error) {
+	src, err := s.config(ctx, st, head)
+	if err != nil {
+		return site{}, err
+	}
+	cfg, err := s.decodeConfig(st, src)
+	if err != nil {
+		return site{}, err
+	}
+	t, err := s.repo(st).tree(ctx, head)
+	return site{st: st, head: head, tree: t, cfg: cfg}, err
+}
+
+// writable returns the policy of the directory that file is in, and is READONLY
+// when that allows no write to what label names.
+func (s *Stores) writable(cfg docformat.Config, file, label string) (docformat.Policy, error) {
+	policy, err := cfg.Policies.Resolve(storeDir(file))
+	if err == nil && policy == docformat.PolicyReadonly {
+		err = s.errReadOnlyPolicy(label)
+	}
+	return policy, err
+}
+
+// writePlan is what a one-shot write does at one head. With no changes there is
+// nothing to write.
+type writePlan struct {
+	changes []change
+	message string
+	// exclusive reports that a policy asks for the document's lock.
+	exclusive bool
+}
+
+// oneShot writes one commit to a document with no checkout. Under an exclusive
+// policy it holds a command lock meanwhile, which the commit ends.
+type oneShot struct {
+	stores *Stores
+	tgt    target
+	// plan checks the write against a head. The caller holds the store's lock.
+	plan func(context.Context, site) (writePlan, error)
+	w    *branchWriter
+	cost *githost.Cost
+	// commit is the commit that landed, or empty.
+	commit string
+}
+
+// oneShot runs plan at the head, and again at each newer head until its commit
+// lands. Whatever the first plan refuses is refused before any lock is taken. A
+// refused write leaves no lock behind. It fills in how the write ended.
+func (s *Stores) oneShot(ctx context.Context, tgt target, plan func(context.Context, site) (writePlan, error), out *Written) (err error) {
+	o := &oneShot{stores: s, tgt: tgt, plan: plan, cost: &out.Cost}
+	st := tgt.doc.Store
+	var first writePlan
+	err = s.withStore(ctx, st.Key, func() error {
+		at, err := s.siteAtHead(ctx, st)
+		if err == nil {
+			first, err = plan(ctx, at)
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if len(first.changes) == 0 {
+		out.Outcome = WriteUnchanged
+		return nil
+	}
+	if o.w, err = s.newBranchWriter(ctx, tgt.reg, st, o.cost); err != nil {
+		return err
+	}
+	defer func() {
+		if o.w.hold != nil && o.commit == "" {
+			err = join(err, o.release(ctx))
+		}
+	}()
+	if first.exclusive {
+		if err := o.lock(ctx); err != nil {
+			return err
+		}
+	}
+	if err := o.w.loop(ctx, "run the command again", o.attempt); err != nil {
+		return err
+	}
+	if o.commit == "" {
+		out.Outcome = WriteUnchanged
+		return nil
+	}
+	out.Outcome, out.Commit = WriteCommitted, o.commit
+	return nil
+}
+
+func (o *oneShot) label() string { return documentLabel(o.tgt.doc) }
+
+func (o *oneShot) lock(ctx context.Context) error {
+	s := o.stores
+	if err := s.checkHost(); err != nil {
+		return err
+	}
+	hold, cost, err := s.acquire(ctx, o.w.locks, gitlock.KindCommand, o.w.st, o.tgt.doc.ID, o.label(), o.w.author)
+	o.cost.Add(cost)
+	o.w.hold = hold
+	return err
+}
+
+// release frees the command lock of a write that did not land. It is a
+// compare-and-swap from this write's own token and not a release of the hold,
+// which refuses to run after the hold's deadline.
+func (o *oneShot) release(ctx context.Context) error {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	res, err := o.w.locks.ForceRelease(ctx, o.w.hold.ID(), o.w.hold.Token(), o.label())
+	o.cost.Add(res.Cost)
+	switch {
+	case hasCode(err, gitlock.CodeLocked):
+		// Another holder has it now.
+		return nil
+	case err == nil && res.Outcome != gitlock.Applied:
+		err = fmt.Errorf("whether it was released cannot be told: %w", causeOf(res.Cause))
+	}
+	if err != nil {
+		return fmt.Errorf("the command lock on %s may be held until its limit of %s: %w", o.label(), gitlock.CommandLimit, err)
+	}
+	return nil
+}
+
+// attempt plans on the current head and submits the commit. It reports false
+// when the write must be planned again: another writer moved the branch, or the
+// policy there now asks for a lock, which it has then taken.
+func (o *oneShot) attempt(ctx context.Context) (bool, error) {
+	s, w := o.stores, o.w
+	head, err := s.repo(w.st).head(ctx)
+	if err != nil {
+		return false, fmt.Errorf("store %s: %w", w.st.AddressName, err)
+	}
+	if w.hold == nil {
+		if err := w.locks.CheckFree(ctx, o.tgt.doc.ID, o.label()); err != nil {
+			return false, s.withHolderPath(ctx, w.locks, w.st, o.tgt.doc.ID, err)
+		}
+	}
+	var plan writePlan
+	var commit string
+	err = s.withStore(ctx, w.st.Key, func() error {
+		at, err := s.siteAt(ctx, w.st, head)
+		if err != nil {
+			return err
+		}
+		if plan, err = o.plan(ctx, at); err != nil || len(plan.changes) == 0 || (plan.exclusive && w.hold == nil) {
+			return err
+		}
+		commit, err = s.commit(ctx, w.st, head, plan.changes, s.settings.CommitPrefix+plan.message, w.author)
+		return err
+	})
+	switch {
+	case err != nil:
+		return false, err
+	case len(plan.changes) == 0:
+		return true, nil
+	case commit == "":
+		return false, o.lock(ctx)
+	}
+	label := o.label()
+	landed, err := w.submit(ctx, head, commit, "the change to "+label,
+		command(s.settings.Vocabulary.MetaGet, label, "read the metadata of "+label)+" to see whether it did, and run the command again if not")
+	if landed {
+		o.commit = commit
+	}
+	return landed, err
+}
+
+// committed brings the index up to a write that landed. The write stands
+// whatever this returns.
+func (s *Stores) committed(ctx context.Context, out Written) error {
+	if out.Commit == "" {
+		return nil
+	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	if err := s.refreshIndex(ctx, out.Store.Key); err != nil {
+		return errUnclean(out, err)
+	}
+	return nil
+}
+
+func errUnclean(out Written, err error) error {
+	return fmt.Errorf("the change is committed as %s, but not cleanly: %w", out.Commit, err)
+}
+
+// withResult attaches a write's result to its error.
+func withResult[T any](out T, err error) (T, error) {
+	if err != nil {
+		err = fault.WithResult(err, out)
+	}
+	return out, err
+}

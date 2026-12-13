@@ -31,7 +31,7 @@ var kbVocabulary = Vocabulary{
 	StoreInit: words("kb store init --local"), StoreRegister: words("kb store register"),
 	StoreAlias: words("kb store alias"), StoreList: words("kb store list"), ConfigSet: words("kb config set"),
 	Diff: words("kb diff"), LockRelease: gitlock.Template{Words: []string{"kb", "lock", "release"}, Flags: []string{"--force"}},
-	MetaSet: words("kb meta set"), Move: words("kb move"), Delete: gitlock.Template{Words: []string{"kb", "delete"}, Flags: []string{"--force"}},
+	Checkout: words("kb checkout"), MetaGet: words("kb meta get"), MetaSet: words("kb meta set"), Order: words("kb order"), Move: words("kb move"), Delete: gitlock.Template{Words: []string{"kb", "delete"}, Flags: []string{"--force"}},
 	AliasFlag: "--alias", AttachNameFlag: "--name",
 }
 

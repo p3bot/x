@@ -63,7 +63,8 @@ type record struct {
 	Base string `json:"base,omitempty"`
 	// Token is the fencing token of the checkout's lock, or empty with no lock.
 	Token string `json:"token,omitempty"`
-	// RowBase is the commit whose row StagedRow was made from.
+	// RowBase is the commit whose row StagedRow was made from, or, with nothing
+	// staged, the next change is made from. It never moves back.
 	RowBase string `json:"row_base,omitempty"`
 	// StagedRow is the whole row file to write at checkin, or empty.
 	StagedRow string `json:"staged_row,omitempty"`
@@ -319,8 +320,8 @@ func fileAddress(st Store, file string) docaddress.Address {
 	return address(st, path.Join(path.Dir(file), name))
 }
 
-// save replaces the record with what change makes of it. The caller holds the
-// store's lock.
+// save replaces the record with what change makes of it. An error for which
+// replaced is true came after that. The caller holds the store's lock.
 func (s *Stores) save(co *checkout, change func(*record)) error {
 	rec, err := s.readRecord(co.st.Key, co.rec.name())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -334,12 +335,19 @@ func (s *Stores) save(co *checkout, change func(*record)) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicfile.Write(s.layout.recordFile(co.st.Key, rec.name()), b, 0o600); err != nil {
+	err = atomicfile.Write(s.layout.recordFile(co.st.Key, rec.name()), b, 0o600)
+	if replaced(err) {
+		co.rec = rec
+	}
+	if err != nil {
 		return fmt.Errorf("docstore: write checkout record: %w", err)
 	}
-	co.rec = rec
 	return nil
 }
+
+// replaced reports whether a save that returned err put the new record in place,
+// even if a crash may still lose it.
+func replaced(err error) bool { return err == nil || errors.Is(err, atomicfile.ErrNotDurable) }
 
 // unmoved reports a checkout that another command ended or changed since it was
 // opened, whose files then cannot be judged by the record this command read. A
@@ -351,7 +359,7 @@ func (s *Stores) unmoved(co *checkout) error {
 		return s.errEnded(co.dir)
 	case err != nil:
 		return err
-	case !rec.Started.Equal(co.rec.Started) || rec.Base != co.rec.Base || rec.StagedRow != co.rec.StagedRow ||
+	case !rec.Started.Equal(co.rec.Started) || rec.Base != co.rec.Base || rec.StagedRow != co.rec.StagedRow || rec.RowBase != co.rec.RowBase ||
 		rec.Token != co.rec.Token || rec.Pending != nil:
 		// What the error says was kept is what the checkout has now.
 		co.rec = rec
@@ -607,13 +615,46 @@ func (s *Stores) live(st Store, rec record) *LiveCheckout {
 
 func (s *Stores) age(rec record) time.Duration { return max(s.now().Sub(rec.Started), 0) }
 
-// liveCheckout returns the live checkout of a document, or nil.
-func (s *Stores) liveCheckout(d Document) (*LiveCheckout, error) {
-	claim := d.ID
-	if claim == "" {
-		claim = pathClaim(d.Path)
+// claimOf is the claim that a document's live checkout holds.
+func claimOf(d Document) string {
+	if d.ID == "" {
+		return pathClaim(d.Path)
 	}
-	rec, err := s.claimant(d.Store.Key, claim)
+	return d.ID
+}
+
+// liveRecord returns the record of the document's live checkout, or nil. A
+// checkout that recorded a lock it no longer holds is stale, and not live. An
+// error is returned when that cannot be told.
+func (s *Stores) liveRecord(ctx context.Context, d Document) (*record, error) {
+	rec, err := s.claimant(d.Store.Key, claimOf(d))
+	if err != nil || rec == nil {
+		return nil, err
+	}
+	live, err := s.stillLive(ctx, d.Store, *rec)
+	if err != nil || !live {
+		return nil, err
+	}
+	return rec, nil
+}
+
+// stillLive reports whether a checkout that its claim names is live, which asks
+// the host when it recorded a lock.
+func (s *Stores) stillLive(ctx context.Context, st Store, rec record) (bool, error) {
+	if rec.Token == "" {
+		return true, nil
+	}
+	_, locks, err := s.hostOf(st)
+	if err != nil {
+		return false, err
+	}
+	return s.holdsLock(ctx, locks, rec)
+}
+
+// liveCheckout returns the checkout that a document's claim names, or nil. It
+// does not ask whether the checkout still holds its lock.
+func (s *Stores) liveCheckout(d Document) (*LiveCheckout, error) {
+	rec, err := s.claimant(d.Store.Key, claimOf(d))
 	if err != nil || rec == nil {
 		return nil, err
 	}

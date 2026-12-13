@@ -106,7 +106,7 @@ func (s *Stores) lockStore(ctx context.Context, key string) (*filelock.Lock, err
 	}
 	reg, err := s.readRegistry()
 	if err == nil && !reg.has(key) {
-		err = errUnregistered(key)
+		err = errForgotten(key)
 	}
 	if err != nil {
 		return nil, join(err, lock.Release())

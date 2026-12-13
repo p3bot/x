@@ -423,3 +423,34 @@ func readFixtureF(f *testing.F, name string) []byte {
 	}
 	return b
 }
+
+func TestRowFieldsKeepFileOrder(t *testing.T) {
+	src := []byte("zeta: 1\nstatus: \"draft\"\ncreated: \"x\"\nalpha: {b: 1, a: 2}\n")
+	got, err := docformat.RowFields(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := decode(t, string(src))
+	var names []string
+	for _, f := range got {
+		names = append(names, f.Name)
+		if !f.Value.Equal(row[f.Name]) {
+			t.Errorf("%s = %s, DecodeRow has %s", f.Name, f.Value, row[f.Name])
+		}
+	}
+	if want := []string{"zeta", "status", "created", "alpha"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("fields = %v, want %v", names, want)
+	}
+	if _, err := docformat.RowFields([]byte("status: ")); err == nil {
+		t.Error("a malformed row decoded")
+	}
+}
+
+func TestListValueIsACopy(t *testing.T) {
+	items := []docformat.Value{docformat.StringValue("a"), docformat.StringValue("b")}
+	v := docformat.ListValue(items...)
+	items[0] = docformat.StringValue("z")
+	if !v.Equal(docformat.StringListValue("a", "b")) {
+		t.Errorf("list = %s", v)
+	}
+}

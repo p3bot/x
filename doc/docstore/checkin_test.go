@@ -1137,27 +1137,6 @@ func TestTightenedSchema(t *testing.T) {
 	}
 }
 
-// A commit is kept from losing metadata that nothing can write yet.
-func TestStagedRowOfACommittedDocument(t *testing.T) {
-	s := newStores(t)
-	st := initStore(t, s, "scratch", "")
-	commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan"})
-	co := checkOut(t, s, "plan")
-	opened, err := s.openCheckout(t.Context(), co.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.save(opened, func(r *record) { r.StagedRow = "order: \"a1\"\n" }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Checkin(t.Context(), co.Path); err == nil || headOf(t, s, st) != co.Base {
-		t.Errorf("checkin = %v", err)
-	}
-	if out, err := s.Discard(t.Context(), co.Path); err != nil || !out.DroppedStaged {
-		t.Errorf("Discard = %+v, %v", out, err)
-	}
-}
-
 func TestAttach(t *testing.T) {
 	s := newStores(t)
 	s.settings.Vocabulary = kbVocabulary

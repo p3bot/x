@@ -30,6 +30,10 @@ type Attached struct {
 	Link string
 	// Existing reports that the checkout already held the same file.
 	Existing bool
+	// Rebase is the interrupted rebase that this call finished, or nil. An error
+	// after it was finished carries an Attached that holds only this, with
+	// fault.WithResult.
+	Rebase *Rebase
 }
 
 // Attach copies the file at source into the checkout that p, any path in its
@@ -82,7 +86,8 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 
 	out := Attached{Name: attachment, Path: filepath.Join(co.dir, filename), Link: link(attachment, filename)}
 	err = s.withStore(ctx, co.st.Key, func() error {
-		if _, err := s.finishRebase(co); err != nil {
+		var err error
+		if out.Rebase, err = s.finishRebase(ctx, co); err != nil {
 			return err
 		}
 		if err := s.unmoved(co); err != nil {
@@ -91,7 +96,7 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 		if !present(co.dir) {
 			return s.errDocumentMissing(co)
 		}
-		err := atomicfile.Create(out.Path, data, 0o600)
+		err = atomicfile.Create(out.Path, data, 0o600)
 		if !errors.Is(err, fs.ErrExist) {
 			return err
 		}
@@ -105,6 +110,9 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 		}
 		return nil
 	})
+	if err != nil && out.Rebase != nil {
+		return withResult(Attached{Rebase: out.Rebase}, err)
+	}
 	if err != nil {
 		return Attached{}, err
 	}
@@ -177,6 +185,9 @@ type Diff struct {
 	Staged bool
 	// Unchanged reports that a checkin would commit nothing.
 	Unchanged bool
+	// Rebase is the interrupted rebase that this call finished, or nil. An error
+	// after it was finished carries the Diff with fault.WithResult.
+	Rebase *Rebase
 }
 
 // Diff compares the checkout that p, any path in its directory, names with the
@@ -186,12 +197,14 @@ func (s *Stores) Diff(ctx context.Context, p string) (Diff, error) {
 	if err != nil {
 		return Diff{}, err
 	}
-	out := Diff{CheckoutInfo: co.info(), Staged: co.rec.StagedRow != ""}
+	var out Diff
 	err = s.withStore(ctx, co.st.Key, func() error {
-		if _, err := s.finishRebase(co); err != nil {
+		var err error
+		out.Rebase, err = s.finishRebase(ctx, co)
+		out.CheckoutInfo, out.Staged = co.info(), co.rec.StagedRow != ""
+		if err != nil {
 			return err
 		}
-		out.CheckoutInfo = co.info()
 		e, err := s.readEdit(ctx, co)
 		if err != nil {
 			return err
@@ -209,6 +222,9 @@ func (s *Stores) Diff(ctx context.Context, p string) (Diff, error) {
 			return nil
 		})
 	})
+	if err != nil && out.Rebase != nil {
+		return withResult(out, err)
+	}
 	if err != nil {
 		return Diff{}, err
 	}

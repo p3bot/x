@@ -31,6 +31,9 @@ type Rebase struct {
 	// HeadCopies are the paths of the head's version of each conflicting binary
 	// file, which the checkout does not hold. They are for reading only.
 	HeadCopies []string
+	// RowConflicts are the staged metadata fields that the head gave another
+	// value. They stay staged, and the next checkin commits them.
+	RowConflicts []FieldConflict
 }
 
 // rebase combines the edit with what the head changed since base, moves the
@@ -144,17 +147,18 @@ func (s *Stores) rebase(ctx context.Context, c *committer, head string, now, bas
 		return err
 	}
 	s.rebaseStep()
-	out, err := s.applyRebase(co)
-	if err != nil {
+	out, err := s.applyRebase(ctx, co)
+	if out == nil {
 		return err
 	}
 	c.out.CheckoutInfo, c.out.Rebase = co.info(), out
-	return s.errRebased(co, *out)
+	return join(s.errRebased(co, *out), err)
 }
 
 // finishRebase applies the rebase that a process died in, and returns it, or nil
-// when the checkout has none pending. The caller holds the store's lock.
-func (s *Stores) finishRebase(co *checkout) (*Rebase, error) {
+// when the checkout has none pending. A rebase beside an error is as applyRebase
+// returns it. The caller holds the store's lock.
+func (s *Stores) finishRebase(ctx context.Context, co *checkout) (*Rebase, error) {
 	rec, err := s.readRecord(co.st.Key, co.rec.name())
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -168,7 +172,7 @@ func (s *Stores) finishRebase(co *checkout) (*Rebase, error) {
 	if !present(co.dir) {
 		return nil, s.errDocumentMissing(co)
 	}
-	return s.applyRebase(co)
+	return s.applyRebase(ctx, co)
 }
 
 // applyRebase makes the checkout what its pending rebase says, and then moves
@@ -176,7 +180,11 @@ func (s *Stores) finishRebase(co *checkout) (*Rebase, error) {
 // as the rebase found it nor as it leaves it was edited since, so it is kept,
 // and the rebased version is copied out for reading. The caller holds the
 // store's lock.
-func (s *Stores) applyRebase(co *checkout) (*Rebase, error) {
+//
+// A rebase returned beside an error is one that the record already holds, and
+// only what follows failed. No later call finds its conflicts again, so the
+// caller must report it. With an error alone the rebase is still pending.
+func (s *Stores) applyRebase(ctx context.Context, co *checkout) (*Rebase, error) {
 	p := co.rec.Pending
 	staged := s.layout.stagedDir(co.st.Key, co.rec.name())
 	reads := s.readsDirOf(co)
@@ -241,20 +249,32 @@ func (s *Stores) applyRebase(co *checkout) (*Rebase, error) {
 		s.rebaseStep()
 	}
 	old := co.rec
-	if err := s.save(co, func(rec *record) {
-		rec.Base, rec.Path, rec.Kind, rec.Pending = p.Head, p.Path, p.Kind, nil
-		// A staged row stays on the base it was made from until it is merged.
-		if rec.StagedRow == "" {
-			rec.RowBase = p.Head
+	row := record{ID: old.ID, RowBase: p.Head}
+	if old.StagedRow != "" {
+		row = old
+		base, staged, err := s.stagedRows(ctx, co.st, old)
+		if err != nil {
+			return nil, err
 		}
-	}); err != nil {
+		if out.RowConflicts, err = s.rebaseRow(ctx, co.st, &row, p.Head, base, staged); err != nil {
+			return nil, err
+		}
+	}
+	err := s.save(co, func(rec *record) {
+		rec.Base, rec.Path, rec.Kind, rec.Pending = p.Head, p.Path, p.Kind, nil
+		rec.RowBase, rec.StagedRow = row.RowBase, row.StagedRow
+	})
+	if !replaced(err) {
 		return nil, err
+	}
+	if err != nil {
+		return out, err
 	}
 	if err := s.dropOldClaims(co, old); err != nil {
-		return nil, err
+		return out, err
 	}
 	if err := os.RemoveAll(staged); err != nil {
-		return nil, fmt.Errorf("docstore: remove staged rebase: %w", err)
+		return out, fmt.Errorf("docstore: remove staged rebase: %w", err)
 	}
 	return out, nil
 }
@@ -295,16 +315,21 @@ func (s *Stores) errRebased(co *checkout, r Rebase) error {
 	if r.Renamed {
 		details = append(details, [2]string{"path", co.file()})
 	}
+	details = append(details, conflictDetails(r.RowConflicts)...)
+	row := ""
+	if len(r.RowConflicts) > 0 {
+		row = v.rowConflictFix(co.label()) + "; "
+	}
 	changed := co.label() + " changed at the head since it was checked out, so nothing was committed; "
 	if len(r.Conflicts) == 0 {
-		return CodeRebased.New(changed+"the checkout now holds both changes", v.reviewFix(co.file())).WithDetails(details...)
+		return CodeRebased.New(changed+"the checkout now holds both changes", row+v.reviewFix(co.file())).WithDetails(details...)
 	}
 	fix := "settle each conflicting file: edit a text file to remove its conflict markers, and keep, replace, or delete any other"
 	if len(r.HeadCopies) > 0 {
 		fix += " (the head's version is at " + strings.Join(r.HeadCopies, ", ") + ")"
 	}
 	return CodeConflicted.New(changed+"the checkout holds both changes, with conflicts in "+strings.Join(r.Conflicts, ", "),
-		fix+"; then "+v.reviewFix(co.file())).WithDetails(details...)
+		fix+"; "+row+"then "+v.reviewFix(co.file())).WithDetails(details...)
 }
 
 // isBinary is git's test, which git merge-file refuses a file by.
