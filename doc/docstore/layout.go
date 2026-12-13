@@ -20,8 +20,8 @@ type Layout struct {
 	State string
 	// Cache is for data that can be rebuilt. Nothing is kept there yet.
 	Cache string
-	// AgentRoot holds what an agent opens itself: the files copied out of a
-	// store.
+	// AgentRoot holds what an agent opens itself: the copies of checkouts and
+	// the files copied out of a store for reading.
 	AgentRoot string
 }
 
@@ -97,5 +97,31 @@ func (l Layout) recordsDir(key string) string { return filepath.Join(l.State, "s
 // checkoutsDir holds one entry per checkout of the store, document or config,
 // live or stale. While it holds any, the store cannot be forgotten.
 func (l Layout) checkoutsDir(key string) string { return filepath.Join(l.recordsDir(key), "checkouts") }
+
+func (l Layout) recordFile(key, name string) string {
+	return filepath.Join(l.checkoutsDir(key), name+recordExt)
+}
+
+// claimsDir holds the claim of each live checkout, which names its record.
+func (l Layout) claimsDir(key string) string { return filepath.Join(l.recordsDir(key), "claims") }
+
+func (l Layout) claimFile(key, claim string) string { return filepath.Join(l.claimsDir(key), claim) }
+
+// stagedDir holds the files that a checkout's pending rebase is to write.
+func (l Layout) stagedDir(key, name string) string {
+	return filepath.Join(l.recordsDir(key), "staged", name)
+}
+
+// scratchDir holds the temporary files of the operation that holds the store's
+// lock.
+func (l Layout) scratchDir(key string) string { return filepath.Join(l.recordsDir(key), "scratch") }
+
+// copiesRoot holds the copies of every store's checkouts, as
+// <store key>/<id or .config>/<ckid>.
+func (l Layout) copiesRoot() string { return filepath.Join(l.AgentRoot, "kb", "checkouts") }
+
+func (l Layout) copyDir(key string, rec record) string {
+	return filepath.Join(l.copiesRoot(), key, rec.subject(), rec.Ckid)
+}
 
 func (l Layout) readsDir(key string) string { return filepath.Join(l.AgentRoot, "kb", "reads", key) }

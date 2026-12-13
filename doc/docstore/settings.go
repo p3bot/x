@@ -121,6 +121,10 @@ type Vocabulary struct {
 	MetaGet     gitlock.Template
 	MetaSet     gitlock.Template
 	Order       gitlock.Template
+	// Move takes a document and its new address.
+	Move gitlock.Template
+	// Delete takes a document.
+	Delete gitlock.Template
 	// ConfigCheckout checks out a store's config.cue.
 	ConfigCheckout gitlock.Template
 	// StoreInit creates a local store, and takes its name.
@@ -138,6 +142,9 @@ type Vocabulary struct {
 	// AliasFlag is the flag by which StoreInit and StoreRegister take an
 	// alias, such as "--alias".
 	AliasFlag string
+	// AttachNameFlag is the flag by which the tool's attach command takes the
+	// attachment's name, such as "--name".
+	AttachNameFlag string
 }
 
 // command returns "run " and the command for label, or neutral when the tool
@@ -197,4 +204,30 @@ func (v Vocabulary) aliasOtherFix(store string) string {
 func (v Vocabulary) configInvalidFix(store string) string {
 	return command(v.ConfigCheckout, store, "check out the store's config.cue") + ", correct the copy, then " +
 		command(v.Checkin, "<path>", "check it in")
+}
+
+func (v Vocabulary) discardFix() string { return command(v.Discard, "<path>", "discard the checkout") }
+
+func (v Vocabulary) againFix() string {
+	return command(v.Checkin, "<path>", "check in") + " again"
+}
+
+// getFirst starts the fix of an error that an earlier, interrupted checkin can
+// have caused by saving this edit.
+func (v Vocabulary) getFirst(label string) string {
+	return command(v.Get, label, "read "+label) +
+		" first, because an interrupted command may already have saved this edit"
+}
+
+func (v Vocabulary) readOnlyMachineFix(store string) string {
+	key := "stores." + store + ".readonly"
+	if v.ConfigSet.IsZero() {
+		return "ask the user whether this machine should write to the store; its read-only setting for the store refuses it"
+	}
+	return "ask the user whether this machine should write to the store; only then run " + v.ConfigSet.Expand(key+" false")
+}
+
+func (v Vocabulary) reviewFix(path string) string {
+	return "review the merged copy (" + command(v.Diff, path, "compare it with the head") + "), then " +
+		command(v.Checkin, path, "check it in") + " again"
 }

@@ -1,6 +1,7 @@
 package docstore
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -24,6 +25,32 @@ var (
 	// CodeStoreConfigInvalid: the store's config.cue does not decode, or is
 	// newer than this module. Reads are served.
 	CodeStoreConfigInvalid = fault.MustDomain("STORE_CONFIG_INVALID", fault.ExitConfig)
+	// CodeReadOnly: the document's policy, or this machine's setting for the
+	// store, refuses the write.
+	CodeReadOnly = fault.MustDomain("READONLY", fault.ExitPermission)
+	// CodeNameTaken: another document in the directory, or another attachment
+	// in the checkout, has the name.
+	CodeNameTaken = fault.MustDomain("NAME_TAKEN", fault.ExitConflict)
+	// CodeDeletedAtHead: the checked-out document is gone from the head.
+	CodeDeletedAtHead = fault.MustDomain("DELETED_AT_HEAD", fault.ExitConflict)
+	// CodeSchemaInvalid: the row to write fails the schema at the head.
+	CodeSchemaInvalid = fault.MustDomain("SCHEMA_INVALID", fault.ExitConflict)
+	// CodeRebased: the head changed what the checkin writes. The checkout now
+	// holds both changes, and nothing was committed.
+	CodeRebased = fault.MustDomain("REBASED", fault.ExitConflict)
+	// CodeConflicted is CodeRebased where some changes could not be combined.
+	CodeConflicted = fault.MustDomain("CONFLICTED", fault.ExitConflict)
+	// CodeContended: other writers moved the branch on every attempt.
+	CodeContended = fault.MustDomain("CONTENDED", fault.ExitTransient)
+	// CodeDocumentMissing: the checkout does not hold its document file.
+	CodeDocumentMissing = fault.MustDomain("DOCUMENT_MISSING", fault.ExitUsage)
+	// CodeInvalidFilename: a file in a checkout, or one to attach, has a name
+	// the store cannot hold.
+	CodeInvalidFilename = fault.MustDomain("INVALID_FILENAME", fault.ExitUsage)
+	// CodeConflictMarkers: a file still holds the markers a rebase wrote.
+	CodeConflictMarkers = fault.MustDomain("CONFLICT_MARKERS", fault.ExitUsage)
+	// CodeTooLarge: an attachment is over the store's size cap.
+	CodeTooLarge = fault.MustDomain("TOO_LARGE", fault.ExitUsage)
 )
 
 const upgradeFix = "upgrade this tool to the version that last ran on this machine, or a later one"
@@ -51,3 +78,44 @@ func invalidArgument(message, fix string) *fault.Error {
 func errUnregistered(key string) *fault.Error {
 	return fault.CodeNotFound.New(fmt.Sprintf("store %s was forgotten while the command ran", key), "run the command again")
 }
+
+func hasCode(err error, code fault.Code) bool {
+	coded, ok := errors.AsType[codedError](err)
+	return ok && coded.Code() == code.String()
+}
+
+type codedError interface {
+	error
+	fault.Coder
+}
+
+// amend returns err with the pairs added to the details of its coded error. A
+// payload reads every field from the first coded error in the chain, so that
+// error is copied with the pairs on it, never wrapped. An error with no code is
+// returned unchanged.
+func amend(err error, pairs ...[2]string) error {
+	first, ok := errors.AsType[codedError](err)
+	if !ok {
+		return err
+	}
+	coded, ok := first.(*fault.Error)
+	if !ok {
+		return err
+	}
+	amended := coded.WithDetails(append(coded.Details(), pairs...)...)
+	if err.Error() == coded.Error() {
+		return amended
+	}
+	return &reworded{message: err.Error(), coded: amended, original: err}
+}
+
+// reworded is a coded error under a message of its own.
+type reworded struct {
+	message         string
+	coded, original error
+}
+
+func (e *reworded) Error() string { return e.message }
+
+// Unwrap puts the coded error first, where a payload finds it.
+func (e *reworded) Unwrap() []error { return []error{e.coded, e.original} }

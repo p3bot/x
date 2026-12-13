@@ -81,7 +81,7 @@ func (l *Locks) Acquire(ctx context.Context, req Request) (*Hold, Result, error)
 		}
 		old := githost.Absent()
 		if held {
-			if cur.Kind != KindCommand || cur.Limit == 0 {
+			if cur.lasting() {
 				return fail(l.locked(cur, label))
 			}
 			if !cur.Expired() {

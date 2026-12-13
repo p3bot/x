@@ -223,18 +223,6 @@ func (s *Stores) removeStore(ctx context.Context, ses *session, key string, lock
 	return lock, err
 }
 
-func (s *Stores) refuseCheckouts(st Store) error {
-	entries, err := os.ReadDir(s.layout.checkoutsDir(st.Key))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("docstore: read checkout records: %w", err)
-	}
-	if len(entries) == 0 {
-		return nil
-	}
-	return CodeCheckedOut.New(fmt.Sprintf("store %s has a checkout on this machine", st.AddressName),
-		s.settings.Vocabulary.checkedOutFix())
-}
-
 // ListStores returns the registered stores, by name.
 func (s *Stores) ListStores(ctx context.Context) ([]StoreStatus, error) {
 	reg, err := s.loadRegistry(ctx)

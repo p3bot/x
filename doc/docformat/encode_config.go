@@ -22,7 +22,7 @@ func EncodeConfig(cfg Config) ([]byte, error) {
 		fields = append(fields, Field{Name: "driver", Value: StringValue(string(cfg.Driver))})
 	}
 	if cfg.SizeCap != 0 && cfg.SizeCap != DefaultSizeCap {
-		size, err := formatSize(cfg.SizeCap)
+		size, err := FormatSize(cfg.SizeCap)
 		if err != nil {
 			return nil, fmt.Errorf("encode config: %w", err)
 		}
@@ -46,8 +46,9 @@ func EncodeConfig(cfg Config) ([]byte, error) {
 	return b, nil
 }
 
-// formatSize writes n in the largest unit that divides it, as parseSize reads.
-func formatSize(n int64) (string, error) {
+// FormatSize writes a size cap of n bytes as config.cue spells it, in the
+// largest unit that divides it, such as "20MiB".
+func FormatSize(n int64) (string, error) {
 	if n > 0 {
 		for _, u := range []struct {
 			suffix string

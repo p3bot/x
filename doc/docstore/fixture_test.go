@@ -38,7 +38,7 @@ func testLayout(t *testing.T) Layout {
 
 func openStores(t *testing.T, l Layout, set Settings) *Stores {
 	t.Helper()
-	s, err := New(Options{Layout: l, Settings: set, Git: gitcli.ProcessEnv()})
+	s, err := New(Options{Layout: l, Settings: set, Git: gitcli.ProcessEnv(), Host: "laptop", PID: 42})
 	if err != nil {
 		t.Fatal(err)
 	}

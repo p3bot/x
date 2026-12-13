@@ -57,6 +57,10 @@ type Info struct {
 // Expired reports whether the lock is a command lock whose limit has passed.
 func (i Info) Expired() bool { return i.Limit > 0 && i.Age >= i.Limit }
 
+// lasting reports whether the lock is held until somebody ends it. A message
+// that cannot be read counts as one.
+func (i Info) lasting() bool { return i.Kind != KindCommand || i.Limit == 0 }
+
 // decode reads a lock commit. It never fails: a message it cannot read
 // yields an Info with Problem set, which is held and never taken over.
 func decode(id string, c githost.Commit, hostNow time.Time) (info Info) {

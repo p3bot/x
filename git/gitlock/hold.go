@@ -157,3 +157,19 @@ func (h *Hold) Commit(ctx context.Context, w Write) (Result, error) {
 func (h *Hold) Release(ctx context.Context) (Result, error) {
 	return h.Commit(ctx, Write{})
 }
+
+// Verify reads the lock from the host and fails with FENCED for a checkout
+// hold, or LOCK_BUSY for a command hold, when it is no longer the hold's. It
+// proves nothing about a later write, which settles the lock itself.
+func (h *Hold) Verify(ctx context.Context) error {
+	cur, held, err := h.locks.Read(ctx, h.id)
+	switch {
+	case err != nil:
+		return err
+	case !held:
+		return h.lost("it was released")
+	case cur.Token != h.token:
+		return h.lost("it was replaced")
+	}
+	return nil
+}

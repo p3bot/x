@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/p3bot/x/clikit/fault"
@@ -77,6 +78,35 @@ func (r repo) head(ctx context.Context) (string, error) {
 // blob reads the file at p, relative to .docstore/, at commit.
 func (r repo) blob(ctx context.Context, commit, p string) ([]byte, error) {
 	return r.read(ctx, nil, "cat-file", "blob", commit+":"+path.Join(docformat.StoreDir, p))
+}
+
+// blobSizes returns the byte size of each blob. A missing blob is an error.
+func (r repo) blobSizes(ctx context.Context, ids []string) (map[string]int64, error) {
+	if len(ids) == 0 {
+		return map[string]int64{}, nil
+	}
+	out, err := r.read(ctx, strings.NewReader(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch-check")
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(lines) != len(ids) {
+		return nil, r.unreadable(fmt.Errorf("cat-file returned %d sizes for %d blobs", len(lines), len(ids)))
+	}
+	sizes := make(map[string]int64, len(ids))
+	for i, line := range lines {
+		// <oid> SP <type> SP <size>, or "<oid> missing".
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			return nil, r.unreadable(fmt.Errorf("blob %s: %s", ids[i], line))
+		}
+		n, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil {
+			return nil, r.unreadable(fmt.Errorf("blob %s: %s", ids[i], line))
+		}
+		sizes[ids[i]] = n
+	}
+	return sizes, nil
 }
 
 // objects reads the named objects in one batch. One git does not find is the

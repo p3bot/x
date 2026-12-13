@@ -25,6 +25,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -172,6 +173,9 @@ type Command struct {
 	// the identity unset, so a git that needs one fails.
 	Author    *Signature
 	Committer *Signature
+	// IndexFile, when set, is the absolute path of the index this run uses in
+	// place of the repository's own.
+	IndexFile string
 }
 
 // stderrLimit bounds the stderr an ExitError keeps.
@@ -218,10 +222,16 @@ func (g *Git) Run(ctx context.Context, cmd Command) ([]byte, error) {
 	if err := cmd.Committer.validate("committer"); err != nil {
 		return nil, err
 	}
+	if cmd.IndexFile != "" && !filepath.IsAbs(cmd.IndexFile) {
+		return nil, fmt.Errorf("gitcli: index file %q is not an absolute path", cmd.IndexFile)
+	}
 	if _, err := g.CheckVersion(ctx); err != nil {
 		return nil, err
 	}
 	env := g.isolatedEnv(cmd.Author, cmd.Committer)
+	if cmd.IndexFile != "" {
+		env = append(env, "GIT_INDEX_FILE="+cmd.IndexFile)
+	}
 	return g.exec(ctx, invocation{dir: cmd.Dir, args: cmd.Args, stdin: cmd.Stdin, env: env, config: g.config})
 }
 

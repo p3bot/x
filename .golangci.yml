@@ -202,6 +202,7 @@ linters:
             - github.com/p3bot/x/clikit/fault
             - github.com/p3bot/x/clikit/filelock
             - github.com/p3bot/x/clikit/atomicfile
+            - github.com/p3bot/x/clikit/duration
             - github.com/p3bot/x/clikit/xdg
         doc-docstore-test:
           list-mode: strict
@@ -215,6 +216,7 @@ linters:
             - github.com/p3bot/x/clikit/fault
             - github.com/p3bot/x/clikit/filelock
             - github.com/p3bot/x/clikit/atomicfile
+            - github.com/p3bot/x/clikit/duration
             - github.com/p3bot/x/clikit/xdg
             - github.com/p3bot/x/internal/gittest
         doc-docstore-registry:

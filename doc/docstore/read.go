@@ -21,21 +21,43 @@ type Content struct {
 	Body []byte
 	// Commit is the head the body was read at.
 	Commit string
+	// Live is the checkout editing the document on this machine, or nil. Body
+	// never holds its edits.
+	Live *LiveCheckout
 }
 
 // Get returns the body of the document that in names, at the head.
 func (s *Stores) Get(ctx context.Context, in Input) (Content, error) {
 	var content Content
-	err := s.withDocument(ctx, in, AcceptFind, func(ses *session, res Resolution) error {
+	err := s.withCommitted(ctx, in, func(ses *session, res Resolution, live *LiveCheckout) error {
 		commit := ses.heads[res.Store.Key]
 		body, err := s.repo(res.Store).blob(ctx, commit, res.Document.Path)
 		if err != nil {
 			return fmt.Errorf("read %s from store %s: %w", res.Document.Path, res.Store.AddressName, err)
 		}
-		content = Content{Resolution: res, Body: body, Commit: commit}
+		content = Content{Resolution: res, Body: body, Commit: commit, Live: live}
 		return nil
 	})
 	return content, err
+}
+
+// withCommitted is withDocument for a read of committed content, with the
+// document's live checkout.
+func (s *Stores) withCommitted(ctx context.Context, in Input, use func(*session, Resolution, *LiveCheckout) error) error {
+	return s.withDocument(ctx, in, AcceptFind, func(ses *session, res Resolution) error {
+		live, err := s.liveCheckout(*res.Document)
+		if err != nil {
+			return err
+		}
+		if res.New {
+			message := fmt.Sprintf("document %s was never checked in", res.Document.ID)
+			if live != nil {
+				message += ", and is being created at " + live.Path
+			}
+			return fault.CodeNotFound.New(message, command(s.settings.Vocabulary.Checkin, "<path>", "check it in")+" to commit it")
+		}
+		return use(ses, res, live)
+	})
 }
 
 // AttachmentCopy is an attachment copied out of its store.
@@ -47,6 +69,8 @@ type AttachmentCopy struct {
 	Path string
 	// Commit is the head the attachment was read at.
 	Commit string
+	// Live is as in Content.
+	Live *LiveCheckout
 }
 
 // GetAttachment copies an attachment of the document that in names, at the
@@ -54,7 +78,7 @@ type AttachmentCopy struct {
 // extension, without the owner's id.
 func (s *Stores) GetAttachment(ctx context.Context, in Input, name string) (AttachmentCopy, error) {
 	var out AttachmentCopy
-	err := s.withDocument(ctx, in, AcceptFind, func(ses *session, res Resolution) error {
+	err := s.withCommitted(ctx, in, func(ses *session, res Resolution, live *LiveCheckout) error {
 		att, err := ses.attachment(ctx, res, name)
 		if err != nil {
 			return err
@@ -68,7 +92,7 @@ func (s *Stores) GetAttachment(ctx context.Context, in Input, name string) (Atta
 		if err := writeCopy(dest, data); err != nil {
 			return err
 		}
-		out = AttachmentCopy{Resolution: res, Path: dest, Commit: commit}
+		out = AttachmentCopy{Resolution: res, Path: dest, Commit: commit, Live: live}
 		return nil
 	})
 	return out, err

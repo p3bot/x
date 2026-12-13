@@ -30,7 +30,9 @@ var kbVocabulary = Vocabulary{
 	Checkin: words("kb checkin"), Discard: words("kb discard"), ConfigCheckout: words("kb store config checkout"),
 	StoreInit: words("kb store init --local"), StoreRegister: words("kb store register"),
 	StoreAlias: words("kb store alias"), StoreList: words("kb store list"), ConfigSet: words("kb config set"),
-	AliasFlag: "--alias",
+	Diff: words("kb diff"), LockRelease: gitlock.Template{Words: []string{"kb", "lock", "release"}, Flags: []string{"--force"}},
+	MetaSet: words("kb meta set"), Move: words("kb move"), Delete: gitlock.Template{Words: []string{"kb", "delete"}, Flags: []string{"--force"}},
+	AliasFlag: "--alias", AttachNameFlag: "--name",
 }
 
 func registered(t *testing.T, s *Stores) []Store {
@@ -688,16 +690,20 @@ func TestForget(t *testing.T) {
 func TestForgetRefusesACheckout(t *testing.T) {
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
-	writeFile(t, filepath.Join(s.layout.checkoutsDir(st.Key), "ab23"), "")
-	// A first use creates the store's lock file, which is not a change here.
-	if _, err := s.Search(t.Context(), SearchRequest{}); err != nil {
-		t.Fatal(err)
-	}
+	commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan", idB + "-notes.md": "notes"})
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	oldest := checkOut(t, s, "plan")
+	now = now.Add(time.Hour)
+	checkOut(t, s, "notes")
+	now = now.Add(30 * time.Minute)
 	before := snapshot(t, s.layout)
 	s.settings.Vocabulary = kbVocabulary
 	_, err := s.Forget(t.Context(), "scratch")
 	if p := wantCode(t, err, "CHECKED_OUT", 5); !strings.Contains(p.Fix, "kb checkin <path>") || !strings.Contains(p.Fix, "report the path and age to the user") || !strings.Contains(p.Fix, "(run kb checkout)") {
 		t.Errorf("fix = %q", p.Fix)
+	} else if detail(p, "checkout_path") != oldest.Path || detail(p, "age") != "1h30m" {
+		t.Errorf("details = %v, want the oldest checkout", p.Details)
 	}
 	if after := snapshot(t, s.layout); !reflect.DeepEqual(before, after) {
 		t.Error("a refused forget changed the Layout")

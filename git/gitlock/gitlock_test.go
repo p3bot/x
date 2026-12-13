@@ -1425,3 +1425,47 @@ func TestLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func testVerify(t *testing.T, hk hostKind) {
+	for _, k := range kinds {
+		t.Run(k.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
+			h := f.acquire("doc", k.kind)
+			if err := h.Verify(ctx); err != nil {
+				t.Errorf("verify a held lock: %v", err)
+			}
+			if _, err := f.locks.ForceRelease(ctx, "doc", h.Token(), ""); err != nil {
+				t.Fatal(err)
+			}
+			wantCode(t, h.Verify(ctx), k.lost)
+			other := f.acquire("doc", gitlock.KindCheckout)
+			wantCode(t, h.Verify(ctx), k.lost)
+			if err := other.Verify(ctx); err != nil {
+				t.Errorf("verify the new holder: %v", err)
+			}
+		})
+	}
+}
+
+func TestVerify(t *testing.T) { eachHost(t, testVerify) }
+
+func testCheckFree(t *testing.T, hk hostKind) {
+	ctx := context.Background()
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
+	if err := f.locks.CheckFree(ctx, "doc", ""); err != nil {
+		t.Errorf("an absent lock: %v", err)
+	}
+	f.acquire("command", gitlock.KindCommand)
+	if err := f.locks.CheckFree(ctx, "command", ""); err != nil {
+		t.Errorf("a command lock: %v", err)
+	}
+	f.acquire("doc", gitlock.KindCheckout)
+	err := f.locks.CheckFree(ctx, "doc", "store:doc")
+	wantCode(t, err, gitlock.CodeLocked)
+	if !strings.Contains(err.Error(), "store:doc") {
+		t.Errorf("error = %v, want the label in it", err)
+	}
+}
+
+func TestCheckFree(t *testing.T) { eachHost(t, testCheckFree) }

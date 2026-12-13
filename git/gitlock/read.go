@@ -62,3 +62,17 @@ func (l *Locks) List(ctx context.Context) ([]Info, error) {
 	}
 	return infos, nil
 }
+
+// CheckFree fails with LOCKED when lock id is held by another checkout, or by
+// anything else that never expires. A command lock with a limit passes, since
+// it ends with its command. label is as in Request.
+func (l *Locks) CheckFree(ctx context.Context, id, label string) error {
+	cur, held, err := l.Read(ctx, id)
+	if err != nil {
+		return err
+	}
+	if held && cur.lasting() {
+		return l.locked(cur, labelOr(label, id))
+	}
+	return nil
+}

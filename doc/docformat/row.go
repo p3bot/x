@@ -14,7 +14,9 @@ import (
 const (
 	// FieldCreated is when the document was created, RFC 3339 with a zone.
 	FieldCreated = "created"
-	// FieldChanged is when the document last changed, RFC 3339 with a zone.
+	// FieldChanged is when the row was last written, RFC 3339 with a zone. A
+	// commit that changes only the body or an attachment writes no row, so
+	// when the document itself last changed comes from git.
 	FieldChanged = "changed"
 	// FieldOrder is the document's order key in its directory.
 	FieldOrder = "order"

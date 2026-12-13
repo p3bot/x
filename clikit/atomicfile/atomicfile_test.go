@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/p3bot/x/clikit/atomicfile"
@@ -254,4 +255,47 @@ func TestWriteDanglingSymlink(t *testing.T) {
 		t.Errorf("Lstat(%s) = %v, want it still missing", missing, err)
 	}
 	assertOnly(t, dir, "config")
+}
+
+func TestCreate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	const n = 8
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { errs[i] = atomicfile.Create(path, []byte(strings.Repeat(string(rune('a'+i)), 1000)), 0o600) })
+	}
+	wg.Wait()
+	won := -1
+	for i, err := range errs {
+		switch {
+		case err == nil && won < 0:
+			won = i
+		case !errors.Is(err, fs.ErrExist):
+			t.Errorf("create %d = %v beside the winner %d, want ErrExist", i, err, won)
+		}
+	}
+	if won < 0 {
+		t.Fatal("no create succeeded")
+	}
+	if got := readFile(t, path); got != strings.Repeat(string(rune('a'+won)), 1000) {
+		t.Errorf("content is not the winner's: %.10q", got)
+	}
+	assertOnly(t, dir, "f")
+}
+
+func TestCreateRefusesADanglingLink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "link")
+	if err := os.Symlink(filepath.Join(dir, "none"), path); err != nil {
+		t.Skip(err)
+	}
+	if err := atomicfile.Create(path, []byte("x"), 0o600); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("Create = %v, want ErrExist", err)
+	}
+	if err := atomicfile.Create(filepath.Join(dir, "missing", "f"), nil, 0o600); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Create = %v, want ErrNotExist", err)
+	}
+	assertOnly(t, dir, "link")
 }

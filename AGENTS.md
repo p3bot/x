@@ -10,7 +10,7 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock`, `namematch` |
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
 | `git/` | The document store's git layer: `gitcli` (isolated git runs, version check, identity read), `githost` (driver contract, read-back, retry, cost record; in-memory, local, and GitHub API drivers; `Env` for token, proxy, and CA bundle); `gitlock` (the lock record protocol: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED`) |
-| `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars), `docformat` (ids, filenames, rows, and `config.cue`, in CUE); `docindex` (the SQLite FTS5 read model); `docstore` (the stores on one machine: `Layout` and its state version, registry, local stores, index upkeep, resolution, and reads; writes to documents and hosted stores not built yet) |
+| `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars), `docformat` (ids, filenames, rows, and `config.cue`, in CUE); `docindex` (the SQLite FTS5 read model); `docstore` (the stores on one machine: `Layout` and its state version, registry, local stores, index upkeep, resolution, reads, and checkouts: create, checkin, discard, diff, attach, rebase, and the config checkout; metadata commands, move, delete, and hosted stores not built yet) |
 | `internal/` | `gittest`, the hermetic git environment, bare-repo fixtures, a local githost driver fixture, the fake GitHub host, and the githost driver contract suite for `git/` and `doc/` tests |
 | `.golangci.yml` | golangci-lint v2 config |
 
@@ -65,7 +65,7 @@ The depguard rules in `.golangci.yml` are the allowlist, and `golangci-lint run`
   - `doc/orderkey` imports only the standard library, so tk can take it without CUE or SQLite; its tests too
   - `doc/docformat` imports the standard library, `cuelang.org/go`, `doc/docaddress`, `doc/orderkey`, and itself; no `clikit/fault`, since it declares no codes
   - `doc/docindex` imports the standard library, `modernc.org/sqlite`, `clikit/fault`, and other `doc` packages
-  - `doc/docstore` imports the standard library, `doc` and `git` packages, and `clikit/namematch`, `clikit/fault`, `clikit/filelock`, `clikit/atomicfile`, and `clikit/xdg`
+  - `doc/docstore` imports the standard library, `doc` and `git` packages, and `clikit/namematch`, `clikit/fault`, `clikit/filelock`, `clikit/atomicfile`, `clikit/duration`, and `clikit/xdg`
 - `internal/gittest` imports the standard library and `git` packages
 - Tests in `git/` and `doc/` may also import `internal/gittest` and `clikit/fault`, except `doc/orderkey` tests
 - The rules name each `git/` and `doc/` package directory, because a pattern for all of `git/` or `doc/` also matches a checkout under a folder of that name. A new package there needs its directory added to its rule and to the `other` exclusions, or `other` holds it to the standard library
@@ -86,6 +86,10 @@ Any other directory, including every other `internal/` directory, is held to the
 - Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`, `gitcli.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process
 - `doc/docstore` state has one format version, the number of steps in `stateMigrations` plus one. A change to the registry, a state record, or docindex's `SchemaVersion` adds a step in the same release; a test pins the state and schema versions together
 - `doc/docstore` takes its locks in the order Layout, then store: code holding a store's lock releases it before taking the Layout lock, and neither is held across a host round trip
+- `doc/docstore` changes a claim, a checkout record, or a checkout's files only under the store's lock. A record holds the fencing token as soon as the lock is taken and the base commit last, and is removed last, so a process that dies at any step leaves a checkout that `Discard` ends
+- A checkin in `doc/docstore` ends its checkout only when the files are still those it read, compared and removed in one hold of the store's lock. Otherwise it keeps the checkout, without its lock, for another checkin
+- A rebase in `doc/docstore` stages its results and records them before it changes a checkout file; the next checkin, diff, or attach finishes one left pending
+- An error of `doc/docstore` or a package below it gains a detail through `amend`, which copies the coded error. Wrapping it would lose the detail
 - `atomicfile` and `filelock` never create directories; the caller (or `xdg.Ensure`) does. `filelock` never deletes its lock file
 - `skill` has no code-mapping function: its errors carry codes through fault's interfaces, and its tests assert the payloads through `fault.Payload`
 - Text output, error rendering, and field selection get the design and test effort; keep the JSON envelope minimal

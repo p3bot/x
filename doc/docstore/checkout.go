@@ -1,0 +1,697 @@
+package docstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/p3bot/x/clikit/atomicfile"
+	"github.com/p3bot/x/clikit/duration"
+	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/clikit/xdg"
+	"github.com/p3bot/x/doc/docaddress"
+	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/git/gitcli"
+	"github.com/p3bot/x/git/githost"
+	"github.com/p3bot/x/git/gitlock"
+)
+
+// CheckoutInfo identifies a checkout.
+type CheckoutInfo struct {
+	Store Store
+	// Address is the document's address where the checkout was made, or last
+	// rebased. It is zero for a config checkout, for a document never committed,
+	// which has none yet, and for a file whose path cannot be written as one.
+	Address docaddress.Address
+	// ID is the document's id, or empty for a config checkout.
+	ID   string
+	Ckid string
+	// Config reports a checkout of the store's config.cue.
+	Config bool
+	// New reports a document that was never committed.
+	New bool
+	// Path is the absolute path of the file to edit. Any path in its directory
+	// names the checkout.
+	Path string
+}
+
+func (co *checkout) info() CheckoutInfo {
+	info := CheckoutInfo{
+		Store: co.st, ID: co.rec.ID, Ckid: co.rec.Ckid, Path: co.file(),
+		Config: co.rec.Kind == kindConfig, New: co.rec.Kind == kindNew,
+	}
+	if !info.Config && !info.New {
+		info.Address = fileAddress(co.st, co.rec.Path)
+	}
+	return info
+}
+
+// Checkout is a checkout that has started.
+type Checkout struct {
+	CheckoutInfo
+	// Policy is the document's lock policy, or empty for a config checkout.
+	Policy docformat.Policy
+	// Base is the commit the copy was made from.
+	Base string
+	// ByFragment is as in Resolution.
+	ByFragment bool
+	Cost       githost.Cost
+}
+
+// Checkout copies the document that in names, with its attachments, to where
+// an agent can edit it, and under an exclusive policy takes its lock. It is
+// CHECKED_OUT while another checkout on this machine edits the document, and
+// LOCKED while one elsewhere does.
+func (s *Stores) Checkout(ctx context.Context, in Input) (Checkout, error) {
+	var res Resolution
+	err := s.withDocument(ctx, in, AcceptFind, func(_ *session, found Resolution) error {
+		res = found
+		return nil
+	})
+	if err != nil {
+		return Checkout{}, err
+	}
+	doc := *res.Document
+	if res.New {
+		live, err := s.liveCheckout(doc)
+		if err != nil {
+			return Checkout{}, err
+		}
+		if live != nil {
+			return Checkout{}, s.errCheckedOut("document "+doc.ID+" is being created in a checkout on this machine", *live)
+		}
+	}
+	kind := kindDocument
+	if doc.ID == "" {
+		kind = kindUnregistered
+	}
+	out, err := s.start(ctx, res.Store, record{Kind: kind, ID: doc.ID, Path: doc.Path}, nil)
+	out.ByFragment = res.ByFragment
+	return out, err
+}
+
+// CheckoutConfig copies a store's config.cue to where an agent can edit it,
+// whether or not it is valid. It takes no lock, and is CHECKED_OUT while
+// another checkout on this machine edits it.
+func (s *Stores) CheckoutConfig(ctx context.Context, store string) (Checkout, error) {
+	reg, err := s.loadRegistry(ctx)
+	if err != nil {
+		return Checkout{}, err
+	}
+	st, err := s.findStore(reg, store)
+	if err != nil {
+		return Checkout{}, err
+	}
+	return s.start(ctx, st, record{Kind: kindConfig, Path: docformat.ConfigFile}, nil)
+}
+
+// Create starts a checkout of a document that does not exist yet, at an exact
+// new address, holding a scaffold. Nothing is committed before its checkin, and
+// until then only its id names it.
+func (s *Stores) Create(ctx context.Context, address string) (Checkout, error) {
+	res, err := s.resolveNew(ctx, address)
+	if err != nil {
+		return Checkout{}, err
+	}
+	title := strings.ReplaceAll(path.Base(res.Address.Path()), "-", " ")
+	return s.createDocument(ctx, res, []byte("# "+strings.ToUpper(title[:1])+title[1:]+"\n"))
+}
+
+// CreateWithBody is Create with the whole document given, checked in at once. A
+// checkin that is refused keeps the checkout, and its error carries the
+// CheckedIn with fault.WithResult, as Checkin's does.
+func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte) (CheckedIn, error) {
+	res, err := s.resolveNew(ctx, address)
+	if err != nil {
+		return CheckedIn{}, err
+	}
+	co, err := s.createDocument(ctx, res, body)
+	if err != nil {
+		return CheckedIn{}, err
+	}
+	out, err := s.checkin(ctx, co.Path)
+	out.Cost.Add(co.Cost)
+	if out.Ckid == "" {
+		out.CheckoutInfo = co.CheckoutInfo
+	}
+	if err != nil {
+		return out, fault.WithResult(err, out)
+	}
+	return out, nil
+}
+
+func (s *Stores) createDocument(ctx context.Context, res Resolution, body []byte) (Checkout, error) {
+	return s.start(ctx, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md"}, body)
+}
+
+// hostOf returns a store's repository as the host of its branch and locks.
+func (s *Stores) hostOf(st Store) (*githost.Host, *gitlock.Locks, error) {
+	if st.Backend != BackendLocal {
+		return nil, nil, invalidArgument(fmt.Sprintf("store %s is hosted on %s, which this version cannot write to", st.AddressName, st.Backend),
+			"upgrade this tool, or name a local store")
+	}
+	driver, err := githost.NewLocal(s.layout.repoDir(st.Key), githost.LocalOptions{Env: s.env, Trace: s.trace, Now: s.now})
+	if err != nil {
+		return nil, nil, err
+	}
+	host := githost.New(s.wrapDriver(driver))
+	v := s.settings.Vocabulary
+	locks, err := gitlock.New(gitlock.Config{
+		Host: host, Now: s.now, Sleep: s.sleep,
+		Vocabulary: gitlock.Vocabulary{Release: v.LockRelease, Get: v.Get},
+	})
+	return host, locks, err
+}
+
+// starter starts one checkout.
+type starter struct {
+	*checkout
+	stores *Stores
+	locks  *gitlock.Locks
+	author gitcli.Signature
+	hold   *gitlock.Hold
+	cost   githost.Cost
+}
+
+// startPlan is what a checkout starts from at one head.
+type startPlan struct {
+	head   string
+	policy docformat.Policy
+	files  fileSet
+}
+
+// start makes a checkout of rec, whose body is body for a new document. Once
+// its record exists, a failure takes back every step, and a process that dies
+// leaves a checkout that Discard ends.
+func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte) (_ Checkout, err error) {
+	reg, err := s.loadRegistry(ctx)
+	if err != nil {
+		return Checkout{}, err
+	}
+	if !reg.has(st.Key) {
+		return Checkout{}, errUnregistered(st.Key)
+	}
+	b := &starter{stores: s, checkout: s.checkout(reg, st, rec)}
+	if _, b.locks, err = s.hostOf(st); err != nil {
+		return Checkout{}, err
+	}
+	plan, err := b.plan(ctx)
+	if err != nil {
+		return Checkout{}, err
+	}
+	if plan.policy == docformat.PolicyExclusive {
+		if err := b.prepareLock(ctx, reg); err != nil {
+			return Checkout{}, err
+		}
+	}
+
+	defer func() {
+		if err != nil && b.rec.Ckid != "" {
+			err = b.abandon(ctx, err)
+		}
+	}()
+	if err := b.claim(ctx); err != nil {
+		return Checkout{}, err
+	}
+	// The head is read after the lock, since a holder's checkin can land before
+	// its lock is free. A policy that became exclusive meanwhile starts again
+	// from there.
+	for {
+		if plan.policy == docformat.PolicyExclusive && b.hold == nil {
+			if err := b.lock(ctx, reg); err != nil {
+				return Checkout{}, err
+			}
+		}
+		if plan, err = b.plan(ctx); err != nil {
+			return Checkout{}, err
+		}
+		if plan.policy != docformat.PolicyExclusive || b.hold != nil {
+			break
+		}
+	}
+	if err := b.copy(ctx, plan, body); err != nil {
+		return Checkout{}, err
+	}
+	return Checkout{CheckoutInfo: b.info(), Policy: plan.policy, Base: plan.head, Cost: b.cost}, nil
+}
+
+// plan reads the head, refuses a checkout it does not allow, and updates the
+// record to it. The first call mints the id of a document that has none.
+func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
+	s := b.stores
+	if b.settings.ReadOnly {
+		return startPlan{}, s.errReadOnlyMachine(b.st)
+	}
+	err = s.withStore(ctx, b.st.Key, func() error {
+		r := s.repo(b.st)
+		if plan.head, err = r.head(ctx); err != nil {
+			return fmt.Errorf("store %s: %w", b.st.AddressName, err)
+		}
+		src, err := s.config(ctx, b.st, plan.head)
+		if err != nil {
+			return err
+		}
+		t, err := r.tree(ctx, plan.head)
+		if err != nil {
+			return err
+		}
+		if b.rec.Kind == kindConfig {
+			plan.files = t.files(b.rec)
+			return nil
+		}
+		cfg, err := s.decodeConfig(b.st, src)
+		if err != nil {
+			return err
+		}
+		if b.rec.ID == "" {
+			if err := b.mintID(t); err != nil {
+				return err
+			}
+		}
+		plan.files = t.files(b.rec)
+		found, held := plan.files[bodyKey]
+		switch {
+		case b.rec.Kind == kindNew:
+			if err := s.checkName(b.st, t, b.rec.Path, b.rec, s.createNameFix); err != nil {
+				return err
+			}
+		case !held || (b.rec.Kind == kindUnregistered && found.path != b.rec.Path):
+			return fault.CodeNotFound.New(fmt.Sprintf("%s changed at the head while it was being checked out", b.label()), "run the command again")
+		default:
+			b.rec.Path = found.path
+		}
+		plan.policy, err = cfg.Policies.Resolve(storeDir(b.rec.Path))
+		if err != nil {
+			return err
+		}
+		if plan.policy == docformat.PolicyReadonly {
+			return s.errReadOnlyPolicy(fileAddress(b.st, b.rec.Path).String())
+		}
+		return nil
+	})
+	return plan, err
+}
+
+// storeDir is the directory of a file as policies name it, "" for the top.
+func storeDir(file string) string {
+	if dir := path.Dir(file); dir != "." {
+		return dir
+	}
+	return ""
+}
+
+// mintID gives the document an id that the head does not hold, and a new
+// document the filename that starts with it.
+func (b *starter) mintID(t tree) error {
+	for range mintAttempts {
+		id, err := docformat.MintID(b.stores.rand)
+		if err != nil {
+			return fmt.Errorf("docstore: %w", err)
+		}
+		if t.holdsID(id) {
+			continue
+		}
+		b.rec.ID = id
+		if b.rec.Kind == kindNew {
+			b.rec.Path = path.Join(path.Dir(b.rec.Path), id+"-"+path.Base(b.rec.Path))
+		}
+		return nil
+	}
+	return errors.New("docstore: every new document id is already taken, so the random source may be repeating itself")
+}
+
+// checkName is NAME_TAKEN when another document beside the one at file has its
+// name. fix words the remedy from their shared address and the other's id, which
+// is empty for an unregistered one.
+func (s *Stores) checkName(st Store, t tree, file string, rec record, fix func(address, other string) string) error {
+	self := ""
+	if rec.Kind == kindUnregistered {
+		self = rec.Path
+	}
+	other, taken := t.named(path.Dir(file), docformat.Classify(file).Name, rec.ID, self)
+	if !taken {
+		return nil
+	}
+	name := fileAddress(st, file).String()
+	return CodeNameTaken.New("another document is already named "+name, fix(name, docformat.Classify(other.path).ID))
+}
+
+// prepareLock finds what a lock records of its holder, so that a checkout that
+// cannot take one is refused before it leaves anything.
+func (b *starter) prepareLock(ctx context.Context, reg registry) (err error) {
+	if b.stores.host == "" {
+		return errors.New("docstore: a checkout under an exclusive policy needs the host name in Options")
+	}
+	b.author, err = b.stores.identity(ctx, reg, b.st)
+	return err
+}
+
+// claim creates the checkout's record and takes its claims. A claim is taken
+// from another checkout only when that one recorded a lock it no longer holds.
+func (b *starter) claim(ctx context.Context) error {
+	s := b.stores
+	var stale *record
+	for {
+		var blocker *record
+		err := s.withStore(ctx, b.st.Key, func() (err error) {
+			blocker, err = s.tryClaim(b.checkout, stale)
+			return err
+		})
+		if err != nil || blocker == nil {
+			return err
+		}
+		if blocker.Token != "" {
+			held, err := s.holdsLock(ctx, b.locks, *blocker)
+			if err != nil {
+				return err
+			}
+			if !held {
+				stale = blocker
+				continue
+			}
+		}
+		return s.errCheckedOut(b.label()+" has a checkout on this machine", *s.live(b.st, *blocker))
+	}
+}
+
+// holdsLock reports whether the lock a checkout recorded is still its own.
+func (s *Stores) holdsLock(ctx context.Context, locks *gitlock.Locks, rec record) (bool, error) {
+	cur, held, err := locks.Read(ctx, rec.ID)
+	if err != nil {
+		return false, fmt.Errorf("read the lock of %s: %w", rec.ID, err)
+	}
+	return held && cur.Token == rec.Token, nil
+}
+
+func (b *starter) lock(ctx context.Context, reg registry) error {
+	s := b.stores
+	if b.author == (gitcli.Signature{}) {
+		if err := b.prepareLock(ctx, reg); err != nil {
+			return err
+		}
+	}
+	hold, res, err := b.locks.Acquire(ctx, gitlock.Request{
+		ID: b.rec.ID, Kind: gitlock.KindCheckout, Label: b.label(),
+		Holder:   gitlock.Holder{Name: b.author.Name, Host: s.host, PID: s.pid},
+		Identity: gitlock.Identity{Name: b.author.Name, Email: b.author.Email},
+	})
+	b.cost.Add(res.Cost)
+	if err != nil {
+		return s.withHolderPath(ctx, b.locks, b.checkout, err)
+	}
+	b.hold = hold
+	if res.Outcome != gitlock.Applied {
+		return fault.CodeUpstreamError.New(fmt.Sprintf("whether the lock on %s was taken cannot be told: %v", b.label(), res.Cause),
+			"run the command again").WithCause(res.Cause)
+	}
+	return s.withStore(ctx, b.st.Key, func() error {
+		return s.save(b.checkout, func(rec *record) { rec.Token = hold.Token() })
+	})
+}
+
+// withHolderPath adds to a LOCKED error the path of the checkout that holds the
+// lock, when it is on this machine.
+func (s *Stores) withHolderPath(ctx context.Context, locks *gitlock.Locks, co *checkout, err error) error {
+	if !hasCode(err, gitlock.CodeLocked) {
+		return err
+	}
+	cur, held, readErr := locks.Read(ctx, co.rec.ID)
+	recs, recErr := s.records(co.st.Key)
+	if readErr != nil || recErr != nil {
+		return join(err, join(readErr, recErr))
+	}
+	i := slices.IndexFunc(recs, func(r record) bool { return held && r.ID == co.rec.ID && r.Token == cur.Token })
+	if i < 0 {
+		return err
+	}
+	return amend(err, [2]string{"checkout_path", s.live(co.st, recs[i]).Path})
+}
+
+// copy writes the checkout's files, the body first, and then records the head
+// as its base, which marks it whole.
+func (b *starter) copy(ctx context.Context, plan startPlan, body []byte) error {
+	s := b.stores
+	return s.withStore(ctx, b.st.Key, func() error {
+		contents := map[string][]byte{bodyKey: body}
+		if b.rec.Kind != kindNew {
+			var err error
+			if contents, err = s.repo(b.st).contents(ctx, plan.files); err != nil {
+				return fmt.Errorf("read %s: %w", b.label(), err)
+			}
+		}
+		// Discard may have ended this checkout, whose directory must not come back.
+		if _, err := s.readRecord(b.st.Key, b.rec.name()); errors.Is(err, fs.ErrNotExist) {
+			return s.errEnded(b.dir)
+		} else if err != nil {
+			return err
+		}
+		if err := xdg.Ensure(b.dir); err != nil {
+			return fmt.Errorf("docstore: %w", err)
+		}
+		// bodyKey sorts first.
+		for _, key := range sortedKeys(contents) {
+			name := key
+			if key == bodyKey {
+				name = path.Base(b.rec.Path)
+			}
+			if err := atomicfile.Write(filepath.Join(b.dir, name), contents[key], 0o600); err != nil {
+				return fmt.Errorf("docstore: %w", err)
+			}
+		}
+		file := b.rec.Path
+		return s.save(b.checkout, func(rec *record) { rec.Path, rec.Base, rec.RowBase = file, plan.head, plan.head })
+	})
+}
+
+// cleanupTimeout bounds what must still be done once an operation's context has
+// ended.
+const cleanupTimeout = 30 * time.Second
+
+// detached returns a context for cleanup, which ctx's end does not stop.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+}
+
+// abandon takes back a checkout that failed to start, and returns cause with
+// what could not be taken back.
+func (b *starter) abandon(ctx context.Context, cause error) error {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	if b.hold != nil {
+		res, err := b.hold.Release(ctx)
+		if err == nil && res.Outcome != gitlock.Applied {
+			err = fmt.Errorf("whether it was released cannot be told: %w", res.Cause)
+		}
+		if err != nil && !hasCode(err, gitlock.CodeFenced) {
+			v := b.stores.settings.Vocabulary
+			cause = join(cause, fmt.Errorf("the lock on %s may still be held (%w); ask the user whether to %s", b.label(), err,
+				command(v.LockRelease, b.label(), "force-release it")))
+		}
+	}
+	return join(cause, b.stores.end(ctx, b.checkout))
+}
+
+func (s *Stores) errCheckedOut(message string, live LiveCheckout) *fault.Error {
+	return CodeCheckedOut.New(message, s.settings.Vocabulary.checkedOutFix()).WithDetails(
+		[2]string{"checkout_path", live.Path}, [2]string{"age", duration.Format(live.Age)})
+}
+
+func (s *Stores) errReadOnlyMachine(st Store) *fault.Error {
+	return CodeReadOnly.New(fmt.Sprintf("store %s is set read-only on this machine", st.AddressName),
+		s.settings.Vocabulary.readOnlyMachineFix(st.AddressName))
+}
+
+func (s *Stores) errReadOnlyPolicy(label string) *fault.Error {
+	return CodeReadOnly.New(fmt.Sprintf("the store's policy makes %s read-only", label),
+		s.settings.Vocabulary.discardFix()+" if there is one, or ask the user to change the policy")
+}
+
+func (s *Stores) createNameFix(address, _ string) string {
+	return command(s.settings.Vocabulary.Get, address, "read "+address) + " to see whether it covers the same thing, or choose another name"
+}
+
+// CheckoutStatus is one of this machine's checkouts, as ListCheckouts finds it.
+type CheckoutStatus struct {
+	CheckoutInfo
+	// Stale reports that the checkout lost its lock or its claim, so it blocks
+	// nothing and its checkin is refused or must first be rebased.
+	Stale bool
+	// StaleErr is why it could not be told whether the checkout is stale, or
+	// nil. Stale is then false and means nothing, and the checkout must be
+	// treated as live.
+	StaleErr error
+	// Unfinished reports a checkout that died while starting. Its files are not
+	// whole, and Path is its directory.
+	Unfinished bool
+	Started    time.Time
+	Age        time.Duration
+}
+
+// ListCheckouts returns every checkout on this machine, of documents and of
+// configs, oldest first. It changes nothing. A checkout whose staleness cannot
+// be told is listed with its StaleErr. The call fails when the registry or a
+// store's checkout records cannot be read, and when ctx ends.
+func (s *Stores) ListCheckouts(ctx context.Context) ([]CheckoutStatus, error) {
+	reg, err := s.loadRegistry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []CheckoutStatus
+	for _, st := range reg.stores {
+		recs, err := s.records(st.Key)
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range recs {
+			stale, err := s.stale(ctx, st, rec)
+			if err != nil {
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					return nil, err
+				}
+				stale, err = false, fmt.Errorf("store %s: %w", st.AddressName, err)
+			}
+			out = append(out, CheckoutStatus{
+				CheckoutInfo: s.checkout(reg, st, rec).info(), Stale: stale, StaleErr: err, Unfinished: rec.Base == "",
+				Started: rec.Started, Age: s.age(rec),
+			})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b CheckoutStatus) int { return a.Started.Compare(b.Started) })
+	return out, nil
+}
+
+func (s *Stores) stale(ctx context.Context, st Store, rec record) (bool, error) {
+	for _, claim := range rec.claims() {
+		held, err := s.claimant(st.Key, claim)
+		if err != nil {
+			return false, err
+		}
+		if held != nil && held.name() != rec.name() {
+			return true, nil
+		}
+	}
+	if rec.Token == "" {
+		return false, nil
+	}
+	_, locks, err := s.hostOf(st)
+	if err != nil {
+		return false, err
+	}
+	held, err := s.holdsLock(ctx, locks, rec)
+	return !held, err
+}
+
+// refuseCheckouts is CHECKED_OUT, naming the oldest, when the store has any
+// checkout.
+func (s *Stores) refuseCheckouts(st Store) error {
+	recs, err := s.records(st.Key)
+	if err != nil || len(recs) == 0 {
+		return err
+	}
+	return s.errCheckedOut(fmt.Sprintf("store %s has a checkout on this machine", st.AddressName), *s.live(st, recs[0]))
+}
+
+// LockEnd is what became of a checkout's lock when the checkout ended.
+type LockEnd string
+
+// The ends of a lock.
+const (
+	// LockNone: the checkout recorded no lock.
+	LockNone LockEnd = "none"
+	// LockReleased: the lock was the checkout's, and is free.
+	LockReleased LockEnd = "released"
+	// LockSkipped: the lock was already released, or taken by another
+	// checkout, so it was left alone.
+	LockSkipped LockEnd = "skipped"
+)
+
+// Discarded is a checkout that Discard ended.
+type Discarded struct {
+	CheckoutInfo
+	Lock LockEnd
+	// DroppedStaged reports that staged metadata went with the checkout.
+	DroppedStaged bool
+	Cost          githost.Cost
+}
+
+// Discard ends the checkout that p, any path in its directory, names, and
+// deletes its copy without committing anything. It releases the lock first, and
+// keeps everything when the release cannot be confirmed, so that it can be run
+// again. It works under every policy.
+func (s *Stores) Discard(ctx context.Context, p string) (Discarded, error) {
+	co, err := s.openCheckout(ctx, p)
+	if err != nil {
+		return Discarded{}, err
+	}
+	out := Discarded{CheckoutInfo: co.info(), DroppedStaged: co.rec.StagedRow != ""}
+	out.Lock, out.Cost, err = s.endUncommitted(ctx, co)
+	if err != nil {
+		return Discarded{}, err
+	}
+	return out, nil
+}
+
+// endUncommitted releases the checkout's lock, then removes the checkout.
+func (s *Stores) endUncommitted(ctx context.Context, co *checkout) (LockEnd, githost.Cost, error) {
+	end, cost, err := s.releaseLock(ctx, co)
+	if err == nil {
+		err = s.end(ctx, co)
+	}
+	return end, cost, kept(co, err)
+}
+
+func (s *Stores) releaseLock(ctx context.Context, co *checkout) (LockEnd, githost.Cost, error) {
+	if co.rec.Token == "" {
+		return LockNone, githost.Cost{}, nil
+	}
+	_, locks, err := s.hostOf(co.st)
+	if err != nil {
+		return "", githost.Cost{}, err
+	}
+	hold, err := locks.Resume(co.rec.ID, co.rec.Token, co.label())
+	if err != nil {
+		return "", githost.Cost{}, err
+	}
+	// A release alone cannot tell a lock that was already gone from one it ended.
+	var res gitlock.Result
+	if err = hold.Verify(ctx); err == nil {
+		res, err = hold.Release(ctx)
+	}
+	switch {
+	case hasCode(err, gitlock.CodeFenced):
+		return LockSkipped, res.Cost, nil
+	case err != nil:
+		return "", res.Cost, err
+	case res.Outcome != gitlock.Applied:
+		return "", res.Cost, fault.CodeUpstreamError.New(
+			fmt.Sprintf("whether the lock on %s was released cannot be told: %v", co.label(), res.Cause), "run the command again").WithCause(res.Cause)
+	}
+	return LockReleased, res.Cost, nil
+}
+
+// kept adds to an error that state or a wait can clear what the operation left
+// in place: the checkout, with its staged row and its lock when it has them.
+func kept(co *checkout, err error) error {
+	if err == nil {
+		return nil
+	}
+	switch fault.Payload(err).Exit() {
+	case fault.ExitPermission, fault.ExitConflict, fault.ExitTransient:
+	default:
+		return err
+	}
+	parts := []string{"checkout"}
+	if co.rec.StagedRow != "" {
+		parts = append(parts, "staged row")
+	}
+	if co.rec.Token != "" && !hasCode(err, gitlock.CodeFenced) {
+		parts = append(parts, "lock")
+	}
+	return amend(err, [2]string{"kept", strings.Join(parts, ", ")})
+}

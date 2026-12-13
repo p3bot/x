@@ -1,8 +1,14 @@
 // Package docstore keeps document stores on one machine: the registry of
 // stores and their aliases, each store's git repository, the search index over
-// them, and every read of a document. A store is the .docstore/ directory of
-// one bare repository, and every read comes from git objects at a recorded
-// commit, never from a working tree.
+// them, every read of a document, and the checkouts by which documents are
+// edited. A store is the .docstore/ directory of one bare repository, and every
+// read comes from git objects at a recorded commit, never from a working tree.
+//
+// A checkout is one edit session: a copy of a document and its attachments
+// under the agent root, with a record of the commit it was made from and, under
+// an exclusive policy, of its lock. Checkin writes it back in one commit and
+// Discard drops it. Both take the checkout's path, never an address, so that a
+// session can end only the checkout it was given.
 //
 // Every consumer on one machine, kb and tk included, must use one Layout. A
 // document has at most one live checkout per machine, and that holds only
@@ -15,8 +21,10 @@
 package docstore
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -33,9 +41,13 @@ type Options struct {
 	Git gitcli.Env
 	// Trace receives an event after each git invocation; nil is silent.
 	Trace githost.Trace
+	// Host and PID say where a checkout lock was taken. An operation that takes
+	// a lock fails when Host is empty.
+	Host string
+	PID  int
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
-	// Rand is the source of store keys; nil is crypto/rand.Reader.
+	// Rand is the source of store keys and ids; nil is crypto/rand.Reader.
 	Rand io.Reader
 }
 
@@ -51,17 +63,31 @@ type Stores struct {
 	env        gitcli.Env
 	git        *gitcli.Git
 	trace      githost.Trace
+	host       string
+	pid        int
 	now        func() time.Time
 	rand       io.Reader
 	migrations []migration
 	// release is replaced only by tests, as a real release does not fail.
 	release func(*filelock.Lock) error
+	// sleep and wrapDriver are replaced only by tests, to run the retry loop
+	// without waiting and to change how the host answers.
+	sleep      func(ctx context.Context, d time.Duration) error
+	wrapDriver func(githost.Driver) githost.Driver
+	// rebaseStep is replaced only by tests, to end a rebase between its steps.
+	rebaseStep func()
+	// opened is replaced only by tests, to run another command between the read
+	// of a checkout's record and the store's lock.
+	opened func()
 }
 
 // New returns the Stores of opts. It reads and creates nothing.
 func New(opts Options) (*Stores, error) {
 	if err := opts.Layout.validate(); err != nil {
 		return nil, err
+	}
+	if opts.PID < 0 {
+		return nil, fmt.Errorf("docstore: process id %d is negative", opts.PID)
 	}
 	git, err := gitcli.New(gitcli.Options{Env: opts.Git, Trace: opts.Trace.Git()})
 	if err != nil {
@@ -73,10 +99,16 @@ func New(opts Options) (*Stores, error) {
 		env:        opts.Git,
 		git:        git,
 		trace:      opts.Trace,
+		host:       opts.Host,
+		pid:        opts.PID,
 		now:        opts.Now,
 		rand:       opts.Rand,
 		migrations: stateMigrations(),
 		release:    (*filelock.Lock).Release,
+		sleep:      sleep,
+		wrapDriver: func(d githost.Driver) githost.Driver { return d },
+		rebaseStep: func() {},
+		opened:     func() {},
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -96,4 +128,15 @@ func join(err, other error) error {
 		return other
 	}
 	return errors.Join(err, other)
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }

@@ -1,5 +1,5 @@
-// Package atomicfile replaces a file's contents so that readers see either the
-// old file or the new one, never a partial write.
+// Package atomicfile replaces or creates a file so that readers see either the
+// old state or the whole new file, never a partial write.
 //
 // The data goes to a temp file in the destination directory, so the final
 // rename stays on one filesystem. After the rename the directory is synced,
@@ -35,11 +35,35 @@ var ErrNotDurable = errors.New("the new file is in place but may not survive a c
 // When path is a symlink, Write follows it and replaces the file it resolves
 // to, so a link into a dotfiles checkout survives and its target gets the new
 // contents. A missing path or a dangling link is written at path itself.
-func Write(path string, data []byte, perm fs.FileMode) (err error) {
+func Write(path string, data []byte, perm fs.FileMode) error {
 	dest, err := destination(path)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
+	return place(path, dest, data, perm, os.Rename)
+}
+
+// Create writes data to a new file at path with mode perm, and fails with an
+// error matching fs.ErrExist when anything is already there, a symlink
+// included. Of several concurrent calls one succeeds, and no reader ever sees
+// the file without its whole contents. It is otherwise as Write.
+//
+// It needs a filesystem with hard links.
+func Create(path string, data []byte, perm fs.FileMode) error {
+	return place(path, path, data, perm, func(tmp, dest string) error {
+		if err := os.Link(tmp, dest); err != nil {
+			return err
+		}
+		if err := os.Remove(tmp); err != nil {
+			return fmt.Errorf("%w: remove the temp file: %w", ErrNotDurable, err)
+		}
+		return nil
+	})
+}
+
+// place writes data to a temp file beside dest, then has move put it at dest.
+// path is the caller's name for dest, for errors.
+func place(path, dest string, data []byte, perm fs.FileMode, move func(tmp, dest string) error) (err error) {
 	dir, base := filepath.Split(dest)
 	if dir == "" {
 		dir = "."
@@ -71,10 +95,10 @@ func Write(path string, data []byte, perm fs.FileMode) (err error) {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write %s: close: %w", path, err)
 	}
-	if err := os.Rename(tmp.Name(), dest); err != nil {
+	if err := move(tmp.Name(), dest); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	// The rename changed dir, the directory holding dest; until dir is
+	// The move changed dir, the directory holding dest; until dir is
 	// synced a crash can undo it. The deferred cleanup's Remove of the temp
 	// name now reports not-exist, which it ignores, so dest is never touched.
 	if err := syncDir(dir); err != nil {

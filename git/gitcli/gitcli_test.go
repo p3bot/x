@@ -559,6 +559,28 @@ func TestRunCommitIdentity(t *testing.T) {
 	}
 }
 
+func TestRunIndexFile(t *testing.T) {
+	gittest.Hermetic(t)
+	repo, head := gittest.BareWithTree(t, map[string]string{"a": "a"})
+	index := filepath.Join(t.TempDir(), "index")
+	// An inherited index never reaches git; only the command's does.
+	inherited := filepath.Join(t.TempDir(), "inherited")
+	t.Setenv("GIT_INDEX_FILE", inherited)
+	g := newGit(t, gitcli.Options{})
+	if _, err := g.Run(t.Context(), gitcli.Command{Dir: repo, Args: []string{"read-tree", head}, IndexFile: index}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := g.Run(t.Context(), gitcli.Command{Dir: repo, Args: []string{"ls-files", "--cached"}, IndexFile: index})
+	if err != nil || string(out) != "a\n" {
+		t.Errorf("ls-files = %q, %v", out, err)
+	}
+	for _, p := range []string{inherited, filepath.Join(repo, "index")} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: %v, want no index there", p, err)
+		}
+	}
+}
+
 func TestRunCommitEarlyDate(t *testing.T) {
 	gittest.Hermetic(t)
 	repo := t.TempDir()
@@ -702,6 +724,7 @@ func TestRunRejectsBadCommands(t *testing.T) {
 		"committer name": {Dir: dir, Args: []string{"status"}, Committer: &gitcli.Signature{Email: "c@example.com"}},
 		"angle bracket":  {Dir: dir, Args: []string{"status"}, Author: &gitcli.Signature{Name: "A <x>", Email: "a@example.com"}},
 		"before 1970":    {Dir: dir, Args: []string{"status"}, Author: &gitcli.Signature{Name: "A", Email: "a@example.com", When: time.Unix(-1000, 0)}},
+		"relative index": {Dir: dir, Args: []string{"version"}, IndexFile: "index"},
 	} {
 		if _, err := g.Run(t.Context(), cmd); err == nil {
 			t.Errorf("%s: Run accepted %+v", name, cmd)

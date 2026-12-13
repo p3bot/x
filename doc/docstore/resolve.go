@@ -72,6 +72,10 @@ type Resolution struct {
 	Address docaddress.Address
 	// Document is nil for AcceptNew.
 	Document *Document
+	// New reports a document that a checkout on this machine is creating. Only
+	// its id names it, and nothing of it is committed, so Document holds just
+	// the Store, ID, Name, and Path.
+	New bool
 	// ByFragment reports that the input is not the document's address, id, or
 	// alias, but only part of its path, so a caller shows what it matched.
 	ByFragment bool
@@ -221,6 +225,15 @@ func (ses *session) resolve(ctx context.Context, q query) (Resolution, error) {
 	found, err := ses.exact(ctx, q)
 	if err != nil {
 		return Resolution{}, err
+	}
+	if len(found) == 0 && q.kind == docaddress.KindID {
+		doc, err := ses.stores.newDocument(ses.covered, q.Text)
+		if err != nil {
+			return Resolution{}, err
+		}
+		if doc != nil {
+			return Resolution{Store: doc.Store, Document: doc, New: true}, nil
+		}
 	}
 	byFragment := false
 	if len(found) == 0 && q.accept == AcceptFind {
