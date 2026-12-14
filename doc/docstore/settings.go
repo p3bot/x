@@ -71,7 +71,12 @@ func (s Settings) syncTTL(st StoreSettings) time.Duration {
 // on its own. Only an operation that creates a commit calls it, before it
 // creates anything.
 func (s *Stores) identity(ctx context.Context, reg registry, st Store) (gitcli.Signature, error) {
-	own := s.settings.store(reg, st).Identity
+	return s.resolveIdentity(ctx, s.settings.store(reg, st).Identity, st.AddressName)
+}
+
+// resolveIdentity is identity for the store with the identity own. An empty store
+// is none, whose fix then names no store's settings.
+func (s *Stores) resolveIdentity(ctx context.Context, own gitcli.Identity, store string) (gitcli.Signature, error) {
 	id := gitcli.Identity{
 		Name:  cmp.Or(own.Name, s.settings.Identity.Name),
 		Email: cmp.Or(own.Email, s.settings.Identity.Email),
@@ -94,13 +99,13 @@ func (s *Stores) identity(ctx context.Context, reg registry, st Store) (gitcli.S
 	if len(missing) > 0 {
 		return gitcli.Signature{}, fault.CodeConfigInvalid.New(
 			"no commit identity: the author "+strings.Join(missing, " and ")+" is not set",
-			s.settings.Vocabulary.identityFix(st.AddressName, missing))
+			s.settings.Vocabulary.identityFix(store, missing))
 	}
 	sig := gitcli.Signature{Name: id.Name, Email: id.Email}
 	if err := sig.Validate(); err != nil {
 		return gitcli.Signature{}, fault.CodeConfigInvalid.New(
 			"the commit identity is not valid: "+err.Error(),
-			s.settings.Vocabulary.identityFix(st.AddressName, []string{"name", "email"})).WithCause(err)
+			s.settings.Vocabulary.identityFix(store, []string{"name", "email"})).WithCause(err)
 	}
 	return sig, nil
 }
@@ -122,7 +127,9 @@ type Vocabulary struct {
 	MetaGet     gitlock.Template
 	// MetaSet takes a document, a field, and a value.
 	MetaSet gitlock.Template
-	Order   gitlock.Template
+	// MetaRemove takes a document, a field, and a value.
+	MetaRemove gitlock.Template
+	Order      gitlock.Template
 	// Move takes a document and its new address.
 	Move gitlock.Template
 	// Delete takes a document.
@@ -137,6 +144,8 @@ type Vocabulary struct {
 	// StoreList takes no label.
 	StoreList gitlock.Template
 	Sync      gitlock.Template
+	// Reindex rebuilds the index of every store, and takes no label.
+	Reindex gitlock.Template
 	// ConfigSet takes a setting's key and value. The keys of the commit
 	// identity are author.name and author.email, and the same under
 	// stores.<name>. for one store.
@@ -167,7 +176,11 @@ func (v Vocabulary) identityFix(store string, fields []string) string {
 	for i, f := range fields {
 		parts[i] = v.ConfigSet.Expand("author." + f + " <" + f + ">")
 	}
-	return "run " + strings.Join(parts, " and ") + ", or the same with stores." + store + ".author keys for that store alone"
+	fix := "run " + strings.Join(parts, " and ")
+	if store == "" {
+		return fix
+	}
+	return fix + ", or the same with stores." + store + ".author keys for that store alone"
 }
 
 func (v Vocabulary) findFix() string {

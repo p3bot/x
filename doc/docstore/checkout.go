@@ -551,17 +551,9 @@ func (s *Stores) ListCheckouts(ctx context.Context) ([]CheckoutStatus, error) {
 }
 
 func (s *Stores) stale(ctx context.Context, st Store, rec record) (bool, error) {
-	for _, claim := range rec.claims() {
-		held, err := s.claimant(st.Key, claim)
-		if err != nil {
-			return false, err
-		}
-		if held != nil && held.name() != rec.name() {
-			return true, nil
-		}
-	}
-	if rec.Token == "" {
-		return false, nil
+	lost, err := s.lostClaim(st.Key, rec)
+	if err != nil || lost || rec.Token == "" {
+		return lost, err
 	}
 	_, locks, err := s.hostOf(st)
 	if err != nil {
@@ -569,6 +561,20 @@ func (s *Stores) stale(ctx context.Context, st Store, rec record) (bool, error) 
 	}
 	held, err := s.holdsLock(ctx, locks, rec)
 	return !held, err
+}
+
+// lostClaim reports whether another checkout holds a claim of rec.
+func (s *Stores) lostClaim(key string, rec record) (bool, error) {
+	for _, claim := range rec.claims() {
+		held, err := s.claimant(key, claim)
+		if err != nil {
+			return false, err
+		}
+		if held != nil && held.name() != rec.name() {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // refuseCheckouts is CHECKED_OUT, naming the oldest, when the store has any

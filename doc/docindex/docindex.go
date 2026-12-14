@@ -34,6 +34,9 @@ var (
 	// ErrNewerSchema is Open's error for an index written by a newer version of
 	// this package. The file is left as it was.
 	ErrNewerSchema = errors.New("index schema is newer than this binary")
+	// ErrFilesystem is the error for an index on a network or FUSE filesystem,
+	// which Open refuses.
+	ErrFilesystem = errors.New("index is not on a local filesystem")
 )
 
 const busyTimeout = 5 * time.Second
@@ -62,9 +65,8 @@ func Open(ctx context.Context, path string) (*Index, error) {
 
 func open(ctx context.Context, path string, busy time.Duration, classify func(dir string) string) (_ *Index, err error) {
 	defer annotate(&err, "open "+path)
-	if label := classify(filepath.Dir(path)); label != "" {
-		return nil, fmt.Errorf("the directory is on a %s (non-local) filesystem, where WAL is unsafe: "+
-			"place the index on a local disk", label)
+	if err := checkFilesystem(path, classify); err != nil {
+		return nil, err
 	}
 	db, err := connect(path, busy)
 	if err != nil {
@@ -76,10 +78,19 @@ func open(ctx context.Context, path string, busy time.Duration, classify func(di
 	return &Index{db: db}, nil
 }
 
-// connect opens a handle without touching the file. It holds one connection,
-// since pooled connections of one process only contend with each other for
-// SQLite's locks.
-func connect(path string, busy time.Duration) (*sql.DB, error) {
+func checkFilesystem(path string, classify func(dir string) string) error {
+	if label := classify(filepath.Dir(path)); label != "" {
+		return fmt.Errorf("%w: its directory is on %s, where WAL is unsafe", ErrFilesystem, label)
+	}
+	return nil
+}
+
+func connect(path string, busy time.Duration) (*sql.DB, error) { return connectAs(path, "rwc", busy) }
+
+// connectAs opens a handle in one of SQLite's URI modes, without touching the
+// file. It holds one connection, since pooled connections of one process only
+// contend with each other for SQLite's locks.
+func connectAs(path, mode string, busy time.Duration) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -89,8 +100,8 @@ func connect(path string, busy time.Duration) (*sql.DB, error) {
 		slashed = "/" + slashed
 	}
 	// A URI, so that "?", "#", and "%" in a path stay part of the path.
-	dsn := fmt.Sprintf("file://%s?_pragma=busy_timeout(%d)&_txlock=immediate",
-		(&url.URL{Path: slashed}).EscapedPath(), busy.Milliseconds())
+	dsn := fmt.Sprintf("file://%s?mode=%s&_pragma=busy_timeout(%d)&_txlock=immediate",
+		(&url.URL{Path: slashed}).EscapedPath(), mode, busy.Milliseconds())
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

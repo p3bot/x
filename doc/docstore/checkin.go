@@ -502,14 +502,7 @@ func errTooLarge(name string, sizeCap int64) error {
 // a row that is SCHEMA_INVALID.
 func rowChange(id string, row docformat.Row, schema docformat.Schema, fix string) (change, error) {
 	if violations := docformat.ValidateRow(row, schema); len(violations) > 0 {
-		problems := make([]string, len(violations))
-		for i, v := range violations {
-			problems[i] = fmt.Sprintf("%s: %s (%s)", v.Field, v.Value, v.Rule)
-			if len(v.Accepted) > 0 {
-				problems[i] += ", want one of " + strings.Join(v.Accepted, ", ")
-			}
-		}
-		return change{}, CodeSchemaInvalid.New("the metadata does not fit the store's schema: "+strings.Join(problems, "; "), fix)
+		return change{}, CodeSchemaInvalid.New(describeViolations(violations), fix)
 	}
 	data, err := docformat.EncodeRow(row, schema)
 	if err != nil {
@@ -520,6 +513,21 @@ func rowChange(id string, row docformat.Row, schema docformat.Schema, fix string
 		return change{}, fmt.Errorf("docstore: %w", err)
 	}
 	return change{path: p, mode: fileMode, data: data}, nil
+}
+
+func describeViolations(violations []docformat.Violation) string {
+	problems := make([]string, len(violations))
+	for i, v := range violations {
+		problems[i] = fmt.Sprintf("%s: %s (%s)", v.Field, v.Value, v.Rule)
+		if len(v.Accepted) > 0 {
+			accepted := make([]string, len(v.Accepted))
+			for j, value := range v.Accepted {
+				accepted[j] = shown(value)
+			}
+			problems[i] += ", want one of " + strings.Join(accepted, ", ")
+		}
+	}
+	return "the metadata does not fit the store's schema: " + strings.Join(problems, "; ")
 }
 
 // buildConfig is buildDocument for a config checkout. locks is how many locks

@@ -228,10 +228,11 @@ type ReindexOutcome struct {
 }
 
 // Reindex rebuilds the index of the stores named, by name or alias, or of every
-// registered store when none is. Every store is tried, and each one's failure
-// is in its outcome: the error is only for what stopped them all, such as the
-// end of ctx. It then carries the outcomes of the stores already tried, if any,
-// with fault.WithResult.
+// registered store when none is. A damaged index file is first replaced, and the
+// next read of each other store then rebuilds that store too. Every store is
+// tried, and each one's failure is in its outcome: the error is only for what
+// stopped them all, such as the end of ctx. It then carries the outcomes of the
+// stores already tried, if any, with fault.WithResult.
 func (s *Stores) Reindex(ctx context.Context, stores ...string) (outcomes []ReindexOutcome, err error) {
 	ses, err := s.openSession(ctx, s.pick(stores...))
 	if err != nil {
@@ -243,24 +244,22 @@ func (s *Stores) Reindex(ctx context.Context, stores ...string) (outcomes []Rein
 			err = fault.WithResult(err, outcomes)
 		}
 	}()
-	rebuild := func() error {
-		outcomes = nil
-		for _, st := range ses.covered {
-			err := ses.build(ctx, st, ses.index.Rebuild)
-			// Damage is every store's, so a reset starts them all again.
-			if errors.Is(err, docindex.ErrCorrupt) && !ses.recovered {
-				outcomes = nil
-				return err
-			}
-			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-				return err
-			}
-			outcomes = append(outcomes, ReindexOutcome{Store: st, Err: err})
+	// A rebuild meets only the damage in the pages it touches, so the whole file is
+	// checked first. This is the operation's one recovery: damage met later is the
+	// outcome of the store that met it.
+	if !ses.recovered {
+		if err := ses.reset(ctx); err != nil {
+			return nil, err
 		}
-		return nil
 	}
-	err = ses.recovering(ctx, rebuild)
-	return outcomes, err
+	for _, st := range ses.covered {
+		err := ses.build(ctx, st, ses.index.Rebuild)
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return outcomes, err
+		}
+		outcomes = append(outcomes, ReindexOutcome{Store: st, Err: err})
+	}
+	return outcomes, nil
 }
 
 // forgetPartition removes the store's partition. lock is the store's, which a

@@ -58,6 +58,8 @@ var (
 	CodeUnregistered = fault.MustDomain("UNREGISTERED", fault.ExitConflict)
 	// CodeTooLarge: an attachment is over the store's size cap.
 	CodeTooLarge = fault.MustDomain("TOO_LARGE", fault.ExitUsage)
+	// CodeUnhealthy: at least one check of Doctor, or of its caller, is an error.
+	CodeUnhealthy = fault.MustDomain("UNHEALTHY", fault.ExitFailure)
 )
 
 const upgradeFix = "upgrade this tool to the version that last ran on this machine, or a later one"

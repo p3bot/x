@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/p3bot/x/clikit/filelock"
+	"github.com/p3bot/x/doc/docindex"
 	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/git/githost"
 )
@@ -79,6 +80,8 @@ type Stores struct {
 	// opened is replaced only by tests, to run another command between the read
 	// of a checkout's record and the store's lock.
 	opened func()
+	// checkIndex is replaced only by tests, to change what the index's check finds.
+	checkIndex func(ctx context.Context, path string) error
 }
 
 // New returns the Stores of opts. It reads and creates nothing.
@@ -109,6 +112,7 @@ func New(opts Options) (*Stores, error) {
 		wrapDriver: func(d githost.Driver) githost.Driver { return d },
 		rebaseStep: func() {},
 		opened:     func() {},
+		checkIndex: docindex.Check,
 	}
 	if s.now == nil {
 		s.now = time.Now

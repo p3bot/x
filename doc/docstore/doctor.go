@@ -1,0 +1,482 @@
+package docstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/doc/docindex"
+	"github.com/p3bot/x/doc/internal/access"
+	"github.com/p3bot/x/git/gitcli"
+)
+
+// CheckLevel is how much a problem stops.
+type CheckLevel string
+
+// The levels of a check result.
+const (
+	// LevelError is a problem that blocks reading, editing, or saving.
+	LevelError   CheckLevel = "error"
+	LevelWarning CheckLevel = "warning"
+)
+
+// The codes of check results that no command fails with. A result can also have
+// the code of an error, such as STORE_UNREADABLE.
+const (
+	// CheckStateUnwritable: this user cannot write a path that every read writes.
+	CheckStateUnwritable = "STATE_UNWRITABLE"
+	// CheckAgentRootUnwritable: this user cannot write where checkouts, or the
+	// files copied out for reading, are kept.
+	CheckAgentRootUnwritable = "AGENT_ROOT_UNWRITABLE"
+	// CheckStoreUnwritable: this user cannot write where a store's repository, or
+	// its checkout records, are kept.
+	CheckStoreUnwritable = "STORE_UNWRITABLE"
+	// CheckBadDirectoryName: a directory has a name that docstore would refuse.
+	CheckBadDirectoryName = "BAD_DIRECTORY_NAME"
+	// CheckOwnerlessFile: a file is neither a document nor names one it belongs to.
+	CheckOwnerlessFile = "OWNERLESS_FILE"
+	// CheckDuplicateID: several documents of one store have one id.
+	CheckDuplicateID = "DUPLICATE_ID"
+	// CheckInterruptedMove: documents of several stores have one id.
+	CheckInterruptedMove = "INTERRUPTED_MOVE"
+	// CheckMisplacedAttachment: an attachment is not beside its document.
+	CheckMisplacedAttachment = "MISPLACED_ATTACHMENT"
+	// CheckRowMissing: a document with an id has no metadata row.
+	CheckRowMissing = "ROW_MISSING"
+	// CheckEqualOrderKeys: documents of one directory share an order key.
+	CheckEqualOrderKeys = "EQUAL_ORDER_KEYS"
+	// CheckDanglingRelation: a relation names no document of a registered store.
+	CheckDanglingRelation = "DANGLING_RELATION"
+	// CheckDuplicateAlias: an alias names several documents, or is another
+	// document's id.
+	CheckDuplicateAlias = "DUPLICATE_ALIAS"
+	// CheckOldLock: a lock that no checkout on this machine holds is past
+	// Settings.LockAgeWarning.
+	CheckOldLock = "OLD_LOCK"
+	// CheckOldCheckout: a checkout on this machine is past Settings.LockAgeWarning.
+	CheckOldCheckout = "OLD_CHECKOUT"
+	// CheckStaleCheckout: a checkout on this machine lost its lock or its claim.
+	CheckStaleCheckout = "STALE_CHECKOUT"
+	// CheckIndexCorrupt: the index file is damaged.
+	CheckIndexCorrupt = "INDEX_CORRUPT"
+	// CheckIndexFilesystem: the index is on a filesystem that it cannot be used on.
+	CheckIndexFilesystem = "INDEX_FILESYSTEM"
+	// CheckIncomplete: a check could not run, so what it looks for is not known.
+	CheckIncomplete = "CHECK_INCOMPLETE"
+)
+
+// CheckResult is one problem that a check found.
+type CheckResult struct {
+	Level CheckLevel
+	Code  string
+	// Subject is the address of the document with the problem. Without one it is
+	// the store's address name, alone or with a path or an id after a colon, and
+	// it is empty for a problem of the machine.
+	Subject string
+	Problem string
+	// Fix says what to do, and never names a command that the tool lacks.
+	Fix string
+}
+
+// StoreHealth is the problems of one store.
+type StoreHealth struct {
+	Store   Store
+	Results []CheckResult
+}
+
+// Health is what Doctor found. With no results at all, every check ran and found
+// nothing.
+type Health struct {
+	// Machine is the problems of this machine, and those of several stores
+	// together.
+	Machine []CheckResult
+	// Stores is every registered store, by name.
+	Stores []StoreHealth
+}
+
+// Results returns every result, those of the machine first.
+func (h Health) Results() []CheckResult {
+	out := append([]CheckResult(nil), h.Machine...)
+	for _, st := range h.Stores {
+		out = append(out, st.Results...)
+	}
+	return out
+}
+
+// FoldChecks returns UNHEALTHY when any result is an error, and otherwise nil. A
+// caller with checks of its own folds them together with Doctor's.
+func FoldChecks(results []CheckResult) error {
+	failed := 0
+	for _, r := range results {
+		if r.Level == LevelError {
+			failed++
+		}
+	}
+	if failed == 0 {
+		return nil
+	}
+	found := "1 check result is an error"
+	if failed > 1 {
+		found = fmt.Sprintf("%d check results are errors", failed)
+	}
+	return CodeUnhealthy.New(found, "follow the fix of each error, then run the checks again")
+}
+
+// Doctor checks this machine's state and every registered store, and reports what
+// it finds as data. Its only error is the end of ctx.
+//
+// It only reads: it takes no lock and migrates nothing, so what other commands do
+// meanwhile can show in a result. A store forgotten while it runs is left out.
+func (s *Stores) Doctor(ctx context.Context) (Health, error) {
+	d := &doctor{stores: s, vocab: s.settings.Vocabulary, unwritable: map[string]bool{}}
+	health := d.run(ctx)
+	// What a check found once ctx had ended may only be that it had.
+	if err := ctx.Err(); err != nil {
+		return Health{}, fmt.Errorf("docstore: check health: %w", err)
+	}
+	return health, nil
+}
+
+// doctor is one run of the checks.
+type doctor struct {
+	stores *Stores
+	vocab  Vocabulary
+	// ctx is the run's context, so a fix can read the row a checkout staged from.
+	ctx context.Context
+	// noGit reports that git is unavailable, which is then a result of its own.
+	noGit bool
+	// exams is the registered stores as they were read, by name.
+	exams []*exam
+	// docs is the registered documents of every store that could be read, by id.
+	docs map[string][]located
+	// unwritable is the paths that already have a result for it.
+	unwritable map[string]bool
+}
+
+func (d *doctor) run(ctx context.Context) Health {
+	d.ctx = ctx
+	s := d.stores
+	var h Health
+	if _, err := s.git.CheckVersion(ctx); err != nil {
+		d.noGit = true
+		h.Machine = append(h.Machine, fromError("", err))
+	}
+	if _, err := s.stateVersion(); err != nil {
+		h.Machine = append(h.Machine, badFile(s.layout.versionFile(), err))
+		return h
+	}
+	reg, regErr := s.readRegistry()
+	if regErr != nil {
+		h.Machine = append(h.Machine, badFile(s.layout.registryFile(), regErr))
+	}
+	d.examine(ctx, reg)
+
+	h.Machine = append(h.Machine, d.checkState()...)
+	h.Machine = append(h.Machine, d.checkAgentRoot()...)
+	if regErr == nil && len(d.exams) == 0 {
+		h.Machine = append(h.Machine, d.checkIdentity(ctx, gitcli.Identity{}, "")...)
+	}
+	h.Machine = append(h.Machine, d.checkIndex(ctx)...)
+	h.Machine = append(h.Machine, d.checkMoves()...)
+	aliases, storeAliases := d.checkAliases()
+	h.Machine = append(h.Machine, aliases...)
+	unjudged := 0
+	for _, e := range d.exams {
+		shared, dirs := d.checkStoreDirs(e)
+		h.Machine = append(h.Machine, shared...)
+		results, skipped := d.checkStore(ctx, e)
+		unjudged += skipped
+		results = append(dirs, results...)
+		results = append(results, storeAliases[e.st.Key]...)
+		h.Stores = append(h.Stores, StoreHealth{Store: e.st, Results: results})
+	}
+	h.Machine = append(h.Machine, d.unjudgedRelations(unjudged)...)
+	return h
+}
+
+// fromError is the result, an error, of a check that failed with a coded error.
+func fromError(subject string, err error) CheckResult {
+	p := fault.Payload(err)
+	return CheckResult{Level: LevelError, Code: p.Code, Subject: subject, Problem: p.Message, Fix: p.Fix}
+}
+
+// badFile is the result of a state file that cannot be read, or whose content is
+// refused by a coded error.
+func badFile(file string, err error) CheckResult {
+	if _, coded := errors.AsType[codedError](err); coded {
+		return fromError("", err)
+	}
+	return CheckResult{
+		Level: LevelError, Code: fault.CodeConfigInvalid.String(),
+		Problem: fmt.Sprintf("%s cannot be read: %v", file, err),
+		Fix:     "ask the user to make the file at " + file + " readable",
+	}
+}
+
+// incomplete is the result of a check of what that err stopped, or none when the
+// cause is that git is unavailable, which has its own result.
+func (d *doctor) incomplete(subject, what string, err error) []CheckResult {
+	if d.noGit && hasCode(err, gitcli.CodeGitUnavailable) {
+		return nil
+	}
+	return []CheckResult{{
+		Level: LevelWarning, Code: CheckIncomplete, Subject: subject,
+		Problem: fmt.Sprintf("%s could not be checked: %v", what, err),
+		Fix:     "correct the cause that the problem names, then run the checks again",
+	}}
+}
+
+// checkState checks the paths that every read writes. Only the lock files that a
+// read takes are judged, so one that a forgotten store left is not.
+func (d *doctor) checkState() []CheckResult {
+	l := d.stores.layout
+	files := []string{l.layoutLock()}
+	for _, e := range d.exams {
+		files = append(files, l.storeLock(e.st.Key))
+	}
+	files = append(files, l.indexFile())
+	for _, side := range docindex.SideFiles(l.indexFile()) {
+		if _, err := os.Lstat(side); err == nil {
+			files = append(files, side)
+		}
+	}
+	var out []CheckResult
+	judge := func(p string, err error) {
+		if err != nil && !d.unwritable[p] {
+			d.unwritable[p] = true
+			out = append(out, CheckResult{
+				Level: LevelError, Code: CheckStateUnwritable,
+				Problem: fmt.Sprintf("this user cannot write %s, which every read needs: %v", p, err),
+				Fix:     "ask the user to make " + p + " writable",
+			})
+		}
+	}
+	for _, file := range files {
+		if at := access.Existing(file); at == file {
+			judge(file, access.File(file))
+		} else {
+			judge(at, access.Dir(at))
+		}
+	}
+	state := access.Existing(l.State)
+	judge(state, access.Dir(state))
+	return out
+}
+
+func (d *doctor) checkAgentRoot() []CheckResult {
+	var out []CheckResult
+	judged := map[string]bool{}
+	for _, dir := range []string{d.stores.layout.copiesRoot(), d.stores.layout.readsRoot()} {
+		at := access.Existing(dir)
+		err := access.Dir(at)
+		if err == nil || judged[at] {
+			continue
+		}
+		judged[at], d.unwritable[at] = true, true
+		out = append(out, CheckResult{
+			Level: LevelError, Code: CheckAgentRootUnwritable,
+			Problem: fmt.Sprintf("this user cannot write files under %s, which the agent root needs: %v", at, err),
+			Fix:     "ask the user to make the directory " + at + " writable, or to set another agent root",
+		})
+	}
+	return out
+}
+
+// checkIdentity checks that a commit to store, or to any store when it is empty,
+// would have an author.
+func (d *doctor) checkIdentity(ctx context.Context, own gitcli.Identity, store string) []CheckResult {
+	_, err := d.stores.resolveIdentity(ctx, own, store)
+	switch {
+	case err == nil:
+		return nil
+	case hasCode(err, fault.CodeConfigInvalid):
+		return []CheckResult{fromError(store, err)}
+	}
+	return d.incomplete(store, "the commit identity", err)
+}
+
+func (d *doctor) checkIndex(ctx context.Context) []CheckResult {
+	err := d.stores.checkIndex(ctx, d.stores.layout.indexFile())
+	switch {
+	case err == nil, errors.Is(err, docindex.ErrUnwritable):
+		// checkState reports what cannot be written.
+		return nil
+	case errors.Is(err, docindex.ErrNewerSchema):
+		return []CheckResult{fromError("", errUpgradeIndex(err))}
+	case errors.Is(err, docindex.ErrCorrupt):
+		return []CheckResult{{
+			Level: LevelWarning, Code: CheckIndexCorrupt, Problem: err.Error(),
+			Fix: command(d.vocab.Reindex, "", "rebuild the index of every store"),
+		}}
+	case errors.Is(err, docindex.ErrFilesystem):
+		return []CheckResult{{
+			Level: LevelError, Code: CheckIndexFilesystem, Problem: err.Error(),
+			Fix: "ask the user to put the state directory " + d.stores.layout.State + " on a local disk",
+		}}
+	}
+	return d.incomplete("", "the document index", err)
+}
+
+// examine reads every store of reg, and then leaves out those that were forgotten
+// meanwhile.
+func (d *doctor) examine(ctx context.Context, reg registry) {
+	failed := false
+	for _, st := range reg.stores {
+		e := &exam{st: st, settings: d.stores.settings.store(reg, st)}
+		d.read(ctx, e)
+		failed = failed || e.failed()
+		d.exams = append(d.exams, e)
+	}
+	if failed {
+		if now, err := d.stores.readRegistry(); err == nil {
+			kept := d.exams[:0]
+			for _, e := range d.exams {
+				if now.has(e.st.Key) {
+					kept = append(kept, e)
+				}
+			}
+			d.exams = kept
+		}
+	}
+	d.docs = map[string][]located{}
+	for _, e := range d.exams {
+		if e.view == nil {
+			continue
+		}
+		for _, f := range e.view.docs {
+			if f.ID != "" {
+				d.docs[f.ID] = append(d.docs[f.ID], located{e, f})
+			}
+		}
+	}
+}
+
+// exam is one registered store as it was read.
+type exam struct {
+	st       Store
+	settings StoreSettings
+	// view is nil when the store's documents were not read.
+	view *view
+	// unread is why not, or nil when git is unavailable.
+	unread error
+	// configErr is STORE_CONFIG_MISSING or STORE_CONFIG_INVALID, or nil.
+	configErr error
+	checkouts []foundCheckout
+	// records is why checkout records, or claims, could not be read.
+	records []error
+	// locks is the store's locks, when they were listed.
+	locks    []lockInfo
+	locksErr error
+}
+
+func (e *exam) failed() bool {
+	return e.unread != nil || e.locksErr != nil || len(e.records) > 0
+}
+
+// read reads a store once. Its checkouts come before its locks, so that a
+// checkout that starts meanwhile is never one that has no lock.
+func (d *doctor) read(ctx context.Context, e *exam) {
+	s := d.stores
+	recs, bad := s.readRecords(e.st.Key)
+	e.records = bad
+	listed := false
+	if !d.noGit {
+		head, err := s.repo(e.st).head(ctx)
+		if err != nil {
+			e.unread = fmt.Errorf("store %s: %w", e.st.AddressName, err)
+		} else {
+			e.view, e.configErr, e.unread = d.readView(ctx, e.st, head)
+			// Without a head, git may have found another repository in the
+			// directories above, whose locks say nothing of this store's.
+			listed = d.readLocks(ctx, e, recs)
+		}
+	}
+	for _, rec := range recs {
+		e.judge(s, rec, listed)
+	}
+}
+
+// checkStore returns the results of one store, and how many of its relations
+// could not be judged.
+func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, unjudged int) {
+	name := e.st.AddressName
+	if !e.settings.ReadOnly {
+		out = append(out, d.checkIdentity(ctx, e.settings.Identity, name)...)
+	}
+	switch {
+	case hasCode(e.unread, CodeStoreUnreadable):
+		out = append(out, fromError(name, e.unread))
+	case e.unread != nil:
+		out = append(out, d.incomplete(name, "the store's documents", e.unread)...)
+	}
+	if e.configErr != nil {
+		out = append(out, d.badConfig(e))
+	}
+	if e.view != nil {
+		out = append(out, d.checkFiles(e)...)
+		out = append(out, d.checkNames(e)...)
+		out = append(out, d.checkRows(e)...)
+		out = append(out, d.checkOrder(e)...)
+		dangling, skipped := d.checkRelations(e)
+		out, unjudged = append(out, dangling...), skipped
+	}
+	for _, err := range e.records {
+		out = append(out, d.incomplete(name, "a checkout on this machine", err)...)
+	}
+	// A store that cannot be read is already a result.
+	if e.locksErr != nil && e.unread == nil {
+		out = append(out, d.incomplete(name, "the store's locks", e.locksErr)...)
+	}
+	out = append(out, d.checkLocks(e)...)
+	out = append(out, d.checkCheckouts(e)...)
+	return out, unjudged
+}
+
+func (d *doctor) badConfig(e *exam) CheckResult {
+	r := fromError(e.st.AddressName, e.configErr)
+	// A config checkout on this machine refuses another. A missing config is
+	// restored with git, which needs none.
+	if c := e.holder("", docformat.ConfigFile); c != nil && hasCode(e.configErr, CodeStoreConfigInvalid) {
+		file := d.checkoutFile(e, c.rec)
+		todo := []string{"correct that copy", command(d.vocab.Checkin, file, "check it in")}
+		if c.rec.Base == "" {
+			todo = []string{command(d.vocab.Discard, file, "discard it"), r.Fix}
+		}
+		r.Fix = ifHeld(e.subject(docformat.ConfigFile), file, steps(todo...))
+	}
+	if e.settings.ReadOnly {
+		r.Level = LevelWarning
+		// The fix of an invalid config is a checkout, which this machine refuses. A
+		// missing one is restored with git.
+		if hasCode(e.configErr, CodeStoreConfigInvalid) {
+			r.Fix = steps(append(d.obstacles(e, ""), r.Fix)...)
+		}
+	}
+	return r
+}
+
+// obstacles returns what must change before a command can write the file, or
+// config.cue when file is empty.
+func (d *doctor) obstacles(e *exam, file string) []string {
+	var out []string
+	if e.settings.ReadOnly {
+		out = append(out, d.vocab.readOnlyMachineFix(e.st.AddressName))
+	}
+	switch {
+	case file == "":
+	case e.configErr != nil:
+		out = append(out, "correct the store's config.cue, as its own result says")
+	case e.view != nil:
+		if _, err := d.stores.writable(*e.view.cfg, file, file); hasCode(err, CodeReadOnly) {
+			out = append(out, "ask the user to change the store's policy, which makes "+e.subject(file)+" read-only")
+		}
+	}
+	return out
+}
+
+// steps joins what to do, in order.
+func steps(parts ...string) string { return strings.Join(parts, ", then ") }

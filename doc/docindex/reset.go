@@ -2,6 +2,7 @@ package docindex
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -32,8 +33,8 @@ func Reset(ctx context.Context, path string) (err error) {
 		return err
 	}
 	// The database goes last, so an interrupted Reset still finds it damaged.
-	for _, suffix := range []string{"-wal", "-shm", ""} {
-		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	for _, file := range append(SideFiles(path), path) {
+		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -47,7 +48,10 @@ func checkIntegrity(ctx context.Context, path string) (damaged bool, err error) 
 	}
 	// Closed before any delete, which Windows refuses on an open file.
 	defer func() { err = errors.Join(err, db.Close()) }()
+	return isDamaged(ctx, db)
+}
 
+func isDamaged(ctx context.Context, db *sql.DB) (bool, error) {
 	report, err := collect(ctx, db, scanOne[string], `PRAGMA integrity_check`)
 	switch {
 	case isCorrupt(err):

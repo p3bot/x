@@ -124,4 +124,7 @@ func (l Layout) copyDir(key string, rec record) string {
 	return filepath.Join(l.copiesRoot(), key, rec.subject(), rec.Ckid)
 }
 
-func (l Layout) readsDir(key string) string { return filepath.Join(l.AgentRoot, "kb", "reads", key) }
+// readsRoot holds the files copied out of every store for reading.
+func (l Layout) readsRoot() string { return filepath.Join(l.AgentRoot, "kb", "reads") }
+
+func (l Layout) readsDir(key string) string { return filepath.Join(l.readsRoot(), key) }

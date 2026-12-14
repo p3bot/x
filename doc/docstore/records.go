@@ -225,11 +225,20 @@ func (s *Stores) readRecord(key, name string) (record, error) {
 
 // records returns the store's checkouts, oldest first.
 func (s *Stores) records(key string) ([]record, error) {
+	out, bad := s.readRecords(key)
+	if len(bad) > 0 {
+		return nil, bad[0]
+	}
+	return out, nil
+}
+
+// readRecords returns the checkouts of the store whose records can be read,
+// oldest first, and why each other cannot.
+func (s *Stores) readRecords(key string) (out []record, bad []error) {
 	entries, err := os.ReadDir(s.layout.checkoutsDir(key))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("docstore: read checkout records: %w", err)
+		return nil, []error{fmt.Errorf("docstore: read checkout records: %w", err)}
 	}
-	var out []record
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), recordExt)
 		if !ok {
@@ -240,14 +249,15 @@ func (s *Stores) records(key string) ([]record, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			bad = append(bad, err)
+			continue
 		}
 		out = append(out, r)
 	}
 	slices.SortFunc(out, func(a, b record) int {
 		return cmp.Or(a.Started.Compare(b.Started), strings.Compare(a.name(), b.name()))
 	})
-	return out, nil
+	return out, bad
 }
 
 // claimant returns the checkout that holds a claim, or nil.
