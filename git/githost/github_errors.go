@@ -180,6 +180,19 @@ func limitedGraphQL(errs []graphQLError) bool {
 	return false
 }
 
+// gitCall is a git run against GitHub, as its failures name it.
+type gitCall struct {
+	name string
+	// access is what a refused token must be able to do.
+	access string
+}
+
+var (
+	gitPush  = gitCall{name: "push", access: "write to"}
+	gitClone = gitCall{name: "clone", access: "read"}
+	gitFetch = gitCall{name: "fetch", access: "read"}
+)
+
 // classifyGit returns the driver error for a failed git run against GitHub.
 // git's stderr is all it reports of the response, so its wording decides: a
 // rate limit first, with the default wait; then a refusal; any other
@@ -188,7 +201,7 @@ func limitedGraphQL(errs []graphQLError) bool {
 //
 // A push that a repository rule or a hook declined is a refusal. A bare
 // "[remote rejected]" is not, as git also prints it for a ref lock race.
-func classifyGit(err error) error {
+func classifyGit(err error, call gitCall) error {
 	if err == nil {
 		return nil
 	}
@@ -199,6 +212,9 @@ func classifyGit(err error) error {
 	if !ok {
 		return err
 	}
+	if missing := missingObjectRefusal(exit); missing != nil {
+		return missing
+	}
 	stderr := strings.ToLower(exit.Stderr)
 	switch {
 	case strings.Contains(stderr, "rate limit") || strings.Contains(stderr, "http 429") || strings.Contains(stderr, "error: 429"):
@@ -207,7 +223,7 @@ func classifyGit(err error) error {
 		strings.Contains(stderr, "could not read username") || strings.Contains(stderr, "could not read password"):
 		return &RefusedError{Err: fault.CodeAuthExpired.New("GitHub refused the git credentials: "+exit.Error(), "Renew the token").WithCause(err)}
 	case strings.Contains(stderr, "error: 403") || strings.Contains(stderr, "permission to") && strings.Contains(stderr, "denied"):
-		return &RefusedError{Err: fault.CodePermissionDenied.New("GitHub refused the git push: "+exit.Error(), "Use a token that can write to the repository").WithCause(err)}
+		return &RefusedError{Err: fault.CodePermissionDenied.New("GitHub refused the git "+call.name+": "+exit.Error(), "Use a token that can "+call.access+" the repository").WithCause(err)}
 	case strings.Contains(stderr, "hook declined") || strings.Contains(stderr, "repository rule violations"):
 		return &RefusedError{Err: fault.CodeUpstreamRejected.New("GitHub declined the git push:\n"+declinedReason(exit.Stderr),
 			"Change the content or the repository rule that declined it; a retry cannot help").WithCause(err)}

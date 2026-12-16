@@ -118,7 +118,7 @@ func (g *Git) CheckVersion(ctx context.Context) (Version, error) {
 // checkVersion runs git --version and reports whether its outcome is final:
 // it is not when ctx ended the run or git could not be started.
 func (g *Git) checkVersion(ctx context.Context) (Version, bool, error) {
-	out, err := g.exec(ctx, invocation{args: []string{"--version"}, env: g.isolatedEnv(nil, nil), config: g.config})
+	out, err := g.exec(ctx, invocation{args: []string{"--version"}, env: g.isolatedEnv(g.config, nil, nil), config: g.config})
 	if err != nil {
 		if ctx.Err() != nil {
 			return Version{}, false, err

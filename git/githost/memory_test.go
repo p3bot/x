@@ -3,6 +3,7 @@ package githost_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -181,8 +182,14 @@ func TestMemoryRepository(t *testing.T) {
 	if info, err := h.RepoInfo(t.Context()); err != nil || info != (githost.RepoInfo{DefaultBranch: "main", Visibility: githost.VisibilityPrivate}) {
 		t.Errorf("repo info %+v, %v", info, err)
 	}
-	if _, err := h.Remote(); err == nil {
-		t.Error("the in-memory host returned a remote")
+	for name, err := range map[string]error{
+		"clone":         h.Clone(t.Context(), t.TempDir()),
+		"fetch commits": h.FetchCommits(t.Context(), t.TempDir(), []string{strings.Repeat("1", 40)}),
+		"fetch objects": h.FetchObjects(t.Context(), t.TempDir(), []string{strings.Repeat("1", 40)}),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "the in-memory host has no git repository") {
+			t.Errorf("%s = %v, want an error saying there is no git repository", name, err)
+		}
 	}
 	if cost, err := h.ProbeWrite(t.Context()); err != nil || cost != (githost.Cost{HostRequests: 1, HostWrites: 1}) {
 		t.Errorf("probe write: %+v, %v", cost, err)

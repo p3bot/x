@@ -22,6 +22,7 @@ var strippedNames = map[string]bool{
 	"HTTPS_PROXY":   true,
 	"NO_PROXY":      true,
 	"ALL_PROXY":     true,
+	"LC_ALL":        true,
 }
 
 // keptGitVariable reaches git from the process so a test guard applies to
@@ -62,16 +63,18 @@ func isolationConfig() []ConfigEntry {
 // isolatedEnv is the environment of a run: the stripped base, the isolation
 // variables, the config entries, the network values, and the identity. The
 // system attributes file has its own switch, apart from the system config's.
-func (g *Git) isolatedEnv(author, committer *Signature) []string {
+// LC_ALL=C keeps git's messages in English, over LANG and LANGUAGE.
+func (g *Git) isolatedEnv(config []ConfigEntry, author, committer *Signature) []string {
 	env := append([]string(nil), g.base...)
 	env = append(env,
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ATTR_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
+		"LC_ALL=C",
 	)
 	env = nullHome(env)
-	env = appendConfig(env, g.config)
+	env = appendConfig(env, config)
 	env = g.network.append(env)
 	env = author.append(env, "AUTHOR")
 	return committer.append(env, "COMMITTER")

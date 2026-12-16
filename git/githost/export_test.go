@@ -21,8 +21,8 @@ func (g *GitHub) SetRequestTimeout(d time.Duration) { g.requestTimeout = d }
 // RunHelper is runHelper.
 var RunHelper = runHelper
 
-// ClassifyGit is classifyGit.
-func ClassifyGit(err error) error { return classifyGit(err) }
+// ClassifyPush is classifyGit for a push.
+func ClassifyPush(err error) error { return classifyGit(err, gitPush) }
 
 // NoteDate is noteDate.
 func (g *GitHub) NoteDate(date, received time.Time) { g.noteDate(date, received) }

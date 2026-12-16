@@ -38,8 +38,9 @@ const RequestTimeout = 10 * time.Second
 // move a ref was sent), or any other error, which is ambiguous: the write may
 // or may not have landed. Every request a driver
 // makes is bounded by RequestTimeout, or for an object upload by that plus
-// one second for each 256 KiB of its body, except PushFirstContent, and is
-// reported to the driver's Trace.
+// one second for each 256 KiB of its body, and is reported to the driver's
+// Trace. PushFirstContent, Clone, FetchCommits, and FetchObjects may move a
+// whole history, so ctx alone bounds them.
 //
 // Inputs reach a driver through Host, which validates them first.
 type Driver interface {
@@ -77,9 +78,14 @@ type Driver interface {
 	PushFirstContent(ctx context.Context, push FirstPush) (Usage, error)
 	// ProbeWrite writes one unreferenced blob.
 	ProbeWrite(ctx context.Context) (Usage, error)
-	// Remote returns the coordinates and git environment a clone or fetch
-	// of the repository uses.
-	Remote() (Remote, error)
+	// Clone makes a blobless bare clone of the default branch in the empty
+	// directory dir, as Host.Clone says. It may leave files there on failure.
+	Clone(ctx context.Context, dir string) error
+	// FetchCommits fetches commits by id into the clone at dir in one git
+	// run, with no blobs. It moves no ref.
+	FetchCommits(ctx context.Context, dir string, ids []string) error
+	// FetchObjects is FetchCommits for objects of any kind, blobs included.
+	FetchObjects(ctx context.Context, dir string, ids []string) error
 }
 
 // Usage is the host requests and host writes one driver call made. A write

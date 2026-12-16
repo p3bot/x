@@ -645,6 +645,33 @@ func TestRunSucceedsWhileAChildHoldsOutput(t *testing.T) {
 	}
 }
 
+func TestRunConfigAppliesToOneRun(t *testing.T) {
+	gittest.Hermetic(t)
+	var traced [][]gitcli.ConfigEntry
+	g := newGit(t, gitcli.Options{
+		Config: []gitcli.ConfigEntry{{Key: "x.y", Value: "every run"}},
+		Trace:  func(e gitcli.Event) { traced = append(traced, e.Config) },
+	})
+	cmd := gitcli.Command{Dir: t.TempDir(), Args: []string{"config", "--get", "x.y"}}
+	withConfig := cmd
+	withConfig.Config = []gitcli.ConfigEntry{{Key: "x.y", Value: "this run"}}
+	for _, tt := range []struct {
+		cmd  gitcli.Command
+		want string
+	}{{withConfig, "this run\n"}, {cmd, "every run\n"}} {
+		if out, err := g.Run(t.Context(), tt.cmd); err != nil || string(out) != tt.want {
+			t.Errorf("x.y = %q, %v; want %q", out, err, tt.want)
+		}
+		if last := traced[len(traced)-1]; last[len(last)-1].Value+"\n" != tt.want {
+			t.Errorf("traced config %v, want it to end in %q", last, tt.want)
+		}
+	}
+	withConfig.Config = []gitcli.ConfigEntry{{Key: "nosection", Value: "v"}}
+	if _, err := g.Run(t.Context(), withConfig); err == nil {
+		t.Error("Run accepted a config key with no section")
+	}
+}
+
 func TestRunStdinAndFailure(t *testing.T) {
 	gittest.Hermetic(t)
 	g := newGit(t, gitcli.Options{})

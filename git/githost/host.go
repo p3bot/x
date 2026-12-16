@@ -146,10 +146,6 @@ func (h *Host) Clock(ctx context.Context) (time.Time, error) {
 	})
 }
 
-// Remote returns the coordinates and git environment a clone or fetch of the
-// repository uses.
-func (h *Host) Remote() (Remote, error) { return h.driver.Remote() }
-
 // CreateCommit writes a commit on the host, without referencing it, and
 // returns its id.
 func (h *Host) CreateCommit(ctx context.Context, spec CommitSpec) (string, Cost, error) {

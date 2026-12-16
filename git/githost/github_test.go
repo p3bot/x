@@ -161,7 +161,7 @@ func TestGitHubGitFailures(t *testing.T) {
 		"rate limited": "fatal: API rate limit exceeded",
 	} {
 		t.Run(name, func(t *testing.T) {
-			limited, ok := errors.AsType[*githost.RateLimitedError](githost.ClassifyGit(exit(stderr)))
+			limited, ok := errors.AsType[*githost.RateLimitedError](githost.ClassifyPush(exit(stderr)))
 			if !ok || limited.RetryAfter != time.Minute {
 				t.Errorf("classified as %v, want rate limited for 60s", limited)
 			}
@@ -173,7 +173,7 @@ func TestGitHubGitFailures(t *testing.T) {
 		"fatal: unable to access 'x': The requested URL returned error: 401": "AUTH_EXPIRED",
 		"remote: Repository not found.":                                      "NOT_FOUND",
 	} {
-		refused, ok := errors.AsType[*githost.RefusedError](githost.ClassifyGit(exit(stderr)))
+		refused, ok := errors.AsType[*githost.RefusedError](githost.ClassifyPush(exit(stderr)))
 		if !ok {
 			t.Errorf("%q is not a refusal", stderr)
 			continue
@@ -185,7 +185,7 @@ func TestGitHubGitFailures(t *testing.T) {
 		// A ref lock race, which a retry can win.
 		"! [remote rejected] main -> main (cannot lock ref 'refs/heads/main': is at 1 but expected 2)",
 	} {
-		err := githost.ClassifyGit(exit(stderr))
+		err := githost.ClassifyPush(exit(stderr))
 		if _, ok := errors.AsType[*githost.RefusedError](err); ok || codeOf(err) != "" {
 			t.Errorf("%q = %v, want an ambiguous failure", stderr, err)
 		}
@@ -216,7 +216,7 @@ func TestGitHubDeclinedPushKeepsTheReason(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := githost.ClassifyGit(&gitcli.ExitError{Args: []string{"push"}, ExitCode: 1, Stderr: tc.stderr})
+			err := githost.ClassifyPush(&gitcli.ExitError{Args: []string{"push"}, ExitCode: 1, Stderr: tc.stderr})
 			refused, ok := errors.AsType[*githost.RefusedError](err)
 			if !ok {
 				t.Fatalf("error = %v, want a refusal", err)
@@ -610,10 +610,6 @@ func TestGitHubTraceRedactsTheToken(t *testing.T) {
 	if _, err := host.ProbeWrite(ctx); err != nil {
 		t.Fatal(err)
 	}
-	remote, err := drv.Remote()
-	if err != nil {
-		t.Fatal(err)
-	}
 	src, head := gittest.BareWithTree(t, map[string]string{"a.md": "a\n"})
 	fresh := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{})
 	var gitEvents []githost.Event
@@ -625,6 +621,13 @@ func TestGitHubTraceRedactsTheToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := pushDrv.PushFirstContent(ctx, githost.FirstPush{From: src, Ref: "refs/heads/main", Commit: head, Expected: githost.Absent()}); err != nil {
+		t.Fatal(err)
+	}
+	clone := t.TempDir()
+	if err := githost.New(pushDrv).Clone(ctx, clone); err != nil {
+		t.Fatal(err)
+	}
+	if err := githost.New(pushDrv).FetchObjects(ctx, clone, []string{gittest.Run(t, src, "rev-parse", head+":a.md")}); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -640,10 +643,10 @@ func TestGitHubTraceRedactsTheToken(t *testing.T) {
 			t.Errorf("event holds the token: %s", text)
 		}
 	}
-	var sawGit bool
+	saw := map[string]bool{}
 	for _, e := range gitEvents {
 		if e.Git != nil {
-			sawGit = true
+			saw[e.Name] = true
 			for _, c := range e.Git.Config {
 				if strings.Contains(c.Key, "extraHeader") && !strings.Contains(c.Value, gitcli.Redacted) {
 					t.Errorf("git config %s = %q is not redacted", c.Key, c.Value)
@@ -651,31 +654,34 @@ func TestGitHubTraceRedactsTheToken(t *testing.T) {
 			}
 		}
 	}
-	if !sawGit {
-		t.Error("the push left no git event")
-	}
-	if len(remote.Config) != 1 || !strings.Contains(remote.Config[0].Key, fake.GitURL()) {
-		t.Errorf("remote config = %+v, want one extra header for the git host", remote.Config)
-	}
-	if remote.URL != fake.GitURL()+"/owner/repo.git" {
-		t.Errorf("remote URL = %s", remote.URL)
+	if !saw["git push"] || !saw["git clone"] || !saw["git fetch"] {
+		t.Errorf("git events %v, want the push, the clone, and the fetch", saw)
 	}
 }
 
-func TestGitHubRemoteCarriesTheNetwork(t *testing.T) {
-	fake := gittest.SeededFakeGitHub(t)
-	env := fake.Env()
-	env.Environ = append(env.Environ, "HTTPS_PROXY=http://proxy.example:3128", "NO_PROXY=internal.example")
-	drv, err := githost.NewGitHub(t.Context(), fake.Owner(), fake.Repo(), githost.GitHubOptions{Env: env, APIURL: fake.APIURL(), GitURL: fake.GitURL()})
+// git takes the proxy of the driver's environment, and no other.
+func TestGitHubCloneUsesTheProxy(t *testing.T) {
+	gittest.Hermetic(t)
+	var mu sync.Mutex
+	var asked []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, r.Method+" "+r.Host)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	env := gittest.FakeGitHubEnv("token")
+	env.Environ = append(env.Environ, "HTTPS_PROXY="+proxy.URL)
+	drv, err := githost.NewGitHub(t.Context(), "o", "r", githost.GitHubOptions{Env: env, GitURL: "https://git.invalid"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote, err := drv.Remote()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if remote.Network.HTTPSProxy != "http://proxy.example:3128" || remote.Network.NoProxy != "internal.example" {
-		t.Errorf("network = %+v", remote.Network)
+	wantCode(t, githost.New(drv).Clone(t.Context(), t.TempDir()), "UPSTREAM_ERROR")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) == 0 || asked[0] != "CONNECT git.invalid:443" {
+		t.Errorf("the proxy was asked %v, want a CONNECT to the git host", asked)
 	}
 }
 

@@ -95,12 +95,3 @@ func (v Visibility) String() string {
 	}
 	return fmt.Sprintf("Visibility(%d)", int(v))
 }
-
-// Remote is how plain git reaches the repository: its URL, and the config
-// entries and network values a gitcli.Git for clone and fetch needs, which
-// carry any credential.
-type Remote struct {
-	URL     string
-	Config  []gitcli.ConfigEntry
-	Network gitcli.Network
-}

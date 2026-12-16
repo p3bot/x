@@ -124,8 +124,25 @@ func (g *GitHub) localRun(ctx context.Context, dir, stdin string, args ...string
 	return out, notSent(err, true)
 }
 
-// objectKinds returns the type of each id in the repository, "" for one it
-// lacks.
+// heldCommits returns which of ids are commits the repository holds. An id it
+// lacks, such as a lock commit that is only on the host, must reach git this
+// way alone: in a partial clone any other lookup of it makes git fetch it,
+// with no credential and inside a lock's time limit.
+func (g *GitHub) heldCommits(ctx context.Context, dir string, ids []string) (map[string]bool, error) {
+	// git reads the ids as it meets --stdin, so --ignore-missing is before it.
+	out, err := g.localRun(ctx, dir, strings.Join(ids, "\n")+"\n",
+		"rev-list", "--missing=print", "--ignore-missing", "--no-walk", "--stdin")
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[string]bool, len(ids))
+	for id := range strings.Lines(string(out)) {
+		held[strings.TrimSuffix(id, "\n")] = true
+	}
+	return held, nil
+}
+
+// objectKinds returns the type of each id, all of which the repository holds.
 func (g *GitHub) objectKinds(ctx context.Context, dir string, ids []string) (map[string]string, error) {
 	kinds := make(map[string]string, len(ids))
 	if len(ids) == 0 {
@@ -137,9 +154,7 @@ func (g *GitHub) objectKinds(ctx context.Context, dir string, ids []string) (map
 	}
 	for line := range strings.Lines(string(out)) {
 		id, kind, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
-		if kind != "missing" {
-			kinds[id] = kind
-		}
+		kinds[id] = kind
 	}
 	return kinds, nil
 }
@@ -184,6 +199,9 @@ func (g *GitHub) forgetIfRejected(err error) {
 // what is reachable from it and not from a commit the updates expect to be
 // there, nor already confirmed by the host. It returns the id the host holds the commit under.
 //
+// An object the repository lacks is one the host holds, as the repository is
+// then a partial clone of it. It is left out, and never fetched to find out.
+//
 // A commit the API cannot carry unchanged, or a tree entry name that is not
 // UTF-8, is refused before any request. A blob or tree the host stores under
 // another id than git computed is a refusal, since the content is then not
@@ -197,18 +215,22 @@ func (g *GitHub) upload(ctx context.Context, send Send, updates []RefUpdate) (st
 			olds = append(olds, id)
 		}
 	}
-	kinds, err := g.objectKinds(ctx, send.From, olds)
+	local, err := g.heldCommits(ctx, send.From, append([]string{send.Commit}, olds...))
 	if err != nil {
 		return "", usage, err
 	}
+	if !local[send.Commit] {
+		return "", usage, notSent(fmt.Errorf("githost: %s does not hold commit %s", send.From, send.Commit), true)
+	}
 	exclude := []string{"--not"}
 	for _, id := range olds {
-		if kinds[id] == "commit" {
+		if local[id] {
 			exclude = append(exclude, id)
 		}
 	}
+	// list returns the objects rev-list reaches that the repository holds.
 	list := func(extra ...string) ([]string, error) {
-		args := append([]string{"rev-list"}, extra...)
+		args := append([]string{"rev-list", "--missing=print"}, extra...)
 		args = append(append(args, send.Commit), exclude...)
 		out, err := g.localRun(ctx, send.From, "", args...)
 		if err != nil {
@@ -217,7 +239,9 @@ func (g *GitHub) upload(ctx context.Context, send Send, updates []RefUpdate) (st
 		var ids []string
 		for line := range strings.Lines(string(out)) {
 			id, _, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
-			ids = append(ids, id)
+			if !strings.HasPrefix(id, "?") { // a missing one
+				ids = append(ids, id)
+			}
 		}
 		return ids, nil
 	}
@@ -232,7 +256,7 @@ func (g *GitHub) upload(ctx context.Context, send Send, updates []RefUpdate) (st
 	if err != nil {
 		return "", usage, err
 	}
-	kinds, err = g.objectKinds(ctx, send.From, all)
+	kinds, err := g.objectKinds(ctx, send.From, all)
 	if err != nil {
 		return "", usage, err
 	}

@@ -64,6 +64,7 @@ func TestIsolatedEnv(t *testing.T) {
 			"Ssl_Cert_File=/inherited.pem",
 			"SSH_ASKPASS=/bin/askpass",
 			"GIT_NO_LAZY_FETCH=1",
+			"LC_ALL=de_DE.UTF-8",
 		}},
 		Network: Network{HTTPSProxy: "http://proxy:3128", NoProxy: "localhost", SSLCAInfo: "/ca.pem"},
 		Config:  []ConfigEntry{{Key: "http.extraHeader", Value: "Authorization: Bearer t"}},
@@ -72,7 +73,7 @@ func TestIsolatedEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	when := time.Date(2026, 12, 10, 17, 0, 0, 0, time.FixedZone("AEST", 10*3600))
-	got := g.isolatedEnv(
+	got := g.isolatedEnv(g.config,
 		&Signature{Name: "A", Email: "a@example.com", When: when},
 		&Signature{Name: "C", Email: "c@example.com"},
 	)
@@ -84,6 +85,7 @@ func TestIsolatedEnv(t *testing.T) {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ATTR_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
+		"LC_ALL=C",
 		"GIT_CONFIG_COUNT=4",
 		"GIT_CONFIG_KEY_0=core.attributesFile",
 		"GIT_CONFIG_VALUE_0=" + os.DevNull,
@@ -107,7 +109,7 @@ func TestIsolatedEnv(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		// The inherited HOME is replaced after the isolation variables.
 		want = slices.DeleteFunc(want, func(kv string) bool { return kv == "HOME=/home/u" })
-		want = slices.Insert(want, slices.Index(want, "GIT_TERMINAL_PROMPT=0")+1, "HOME="+os.DevNull)
+		want = slices.Insert(want, slices.Index(want, "LC_ALL=C")+1, "HOME="+os.DevNull)
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("isolatedEnv =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

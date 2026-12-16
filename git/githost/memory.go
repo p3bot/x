@@ -461,9 +461,17 @@ func (m *Memory) ProbeWrite(ctx context.Context) (Usage, error) {
 	return Usage{Requests: 1, Writes: 1}, nil
 }
 
-// Remote implements Driver: the in-memory host has no git remote.
-func (m *Memory) Remote() (Remote, error) {
-	return Remote{}, errors.New("githost: the in-memory host has no git remote")
+// Clone implements Driver: the in-memory host has no git repository.
+func (m *Memory) Clone(context.Context, string) error { return errNoRepository() }
+
+// FetchCommits implements Driver: the in-memory host has no git repository.
+func (m *Memory) FetchCommits(context.Context, string, []string) error { return errNoRepository() }
+
+// FetchObjects implements Driver: the in-memory host has no git repository.
+func (m *Memory) FetchObjects(context.Context, string, []string) error { return errNoRepository() }
+
+func errNoRepository() error {
+	return badRequest("the in-memory host has no git repository to clone or fetch from")
 }
 
 // probeContent is the blob a write probe writes. It is unique, as git

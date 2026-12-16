@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/git/gitcli"
 )
 
@@ -302,7 +303,8 @@ func (l *Local) Transact(ctx context.Context, tx Transaction) (string, Usage, er
 	var written string
 	if tx.Send != nil {
 		usage.Requests++
-		_, err := l.read(ctx, nil, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", tx.Send.From, tx.Send.Commit)
+		_, err := l.read(ctx, nil, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+			lendObjects(l.dir), tx.Send.From, tx.Send.Commit)
 		usage.Writes += writes(err)
 		if err != nil {
 			return "", usage, notSent(err, true)
@@ -331,6 +333,17 @@ func (l *Local) Transact(ctx context.Context, tx Transaction) (string, Usage, er
 	return written, usage, nil
 }
 
+// lendObjects is the fetch option that lets the sending repository read the
+// objects of the bare repository dir. A blobless clone lacks blobs that dir
+// holds, and git fails to send a commit that names one its parents do not.
+//
+// The path is quoted for git, which splits the variable at colons, and then
+// for the shell that runs the command.
+func lendObjects(dir string) string {
+	path := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(filepath.ToSlash(filepath.Join(dir, "objects")))
+	return `--upload-pack=GIT_ALTERNATE_OBJECT_DIRECTORIES='"` + strings.ReplaceAll(path, `'`, `'\''`) + `"' git upload-pack`
+}
+
 // PushFirstContent implements Driver. It is not bounded by RequestTimeout,
 // as it may send a whole history.
 func (l *Local) PushFirstContent(ctx context.Context, push FirstPush) (Usage, error) {
@@ -346,5 +359,42 @@ func (l *Local) ProbeWrite(ctx context.Context) (Usage, error) {
 	return Usage{Requests: 1, Writes: writes(err)}, err
 }
 
-// Remote implements Driver.
-func (l *Local) Remote() (Remote, error) { return Remote{URL: gitcli.FileURL(l.dir)}, nil }
+// allowFilter has the repository serve a blobless clone or fetch whatever its
+// own config allows.
+const allowFilter = "--upload-pack=git -c uploadpack.allowFilter=true upload-pack"
+
+// Clone implements Driver.
+func (l *Local) Clone(ctx context.Context, dir string) error {
+	return classifyLocal(cloneBlobless(ctx, l.git, dir, gitcli.FileURL(l.dir), allowFilter))
+}
+
+// FetchCommits implements Driver.
+func (l *Local) FetchCommits(ctx context.Context, dir string, ids []string) error {
+	return classifyLocal(fetchCommits(ctx, l.git, dir, ids, allowFilter))
+}
+
+// FetchObjects implements Driver.
+func (l *Local) FetchObjects(ctx context.Context, dir string, ids []string) error {
+	return classifyLocal(fetchObjects(ctx, l.git, dir, ids, allowFilter))
+}
+
+// classifyLocal returns the driver error for a failed clone or fetch.
+func classifyLocal(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := errors.AsType[coded](err); ok {
+		return &RefusedError{Err: err}
+	}
+	exit, ok := errors.AsType[*gitcli.ExitError](err)
+	if !ok {
+		return err
+	}
+	if missing := missingObjectRefusal(exit); missing != nil {
+		return missing
+	}
+	if strings.Contains(exit.Stderr, "does not appear to be a git repository") {
+		return &RefusedError{Err: fault.CodeNotFound.New("the repository was not found: "+exit.Error(), "").WithCause(err)}
+	}
+	return err
+}

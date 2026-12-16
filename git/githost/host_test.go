@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -404,6 +406,56 @@ func TestReadRetriesRateLimit(t *testing.T) {
 	wantCode(t, err, "RATE_LIMITED")
 }
 
+// limitedClones is an in-memory driver whose clones leave a file behind and
+// are rate limited while limited is above zero.
+type limitedClones struct {
+	*Memory
+	limited int
+	found   []int // the entries each attempt found in the directory
+}
+
+func (l *limitedClones) Clone(_ context.Context, dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	l.found = append(l.found, len(entries))
+	if err := os.MkdirAll(filepath.Join(dir, "objects", "pack"), 0o700); err != nil {
+		return err
+	}
+	if l.limited > 0 {
+		l.limited--
+		return &RateLimitedError{RetryAfter: time.Millisecond, Err: errors.New("slow down")}
+	}
+	return nil
+}
+
+func TestCloneRetriesFromAnEmptyDirectory(t *testing.T) {
+	entries := func(dir string) int {
+		t.Helper()
+		got, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got)
+	}
+	d := &limitedClones{Memory: NewMemory(nil), limited: 2}
+	dir := t.TempDir()
+	if err := New(d).Clone(t.Context(), dir); err != nil || !slices.Equal(d.found, []int{0, 0, 0}) {
+		t.Errorf("clone = %v, attempts found %v entries; want the third to succeed, each in an empty directory", err, d.found)
+	}
+	if entries(dir) != 1 {
+		t.Error("the clone was removed after it succeeded")
+	}
+
+	d = &limitedClones{Memory: NewMemory(nil), limited: maxAttempts}
+	dir = t.TempDir()
+	wantCode(t, New(d).Clone(t.Context(), dir), "RATE_LIMITED")
+	if entries(dir) != 0 {
+		t.Error("a failed clone left files in its directory")
+	}
+}
+
 func TestJitteredBackoff(t *testing.T) {
 	for retry, base := range map[int]time.Duration{1: 250 * time.Millisecond, 2: 500 * time.Millisecond, 3: time.Second} {
 		for range 50 {
@@ -427,6 +479,11 @@ func TestHostValidatesInput(t *testing.T) {
 			_, _, err := f.host.CreateCommit(ctx, CommitSpec{Author: Signature{Name: "a"}})
 			return err
 		}(),
+		"clone relative": f.host.Clone(ctx, "clone"),
+		"clone missing":  f.host.Clone(ctx, filepath.Join(t.TempDir(), "none")),
+		"fetch relative": f.host.FetchCommits(ctx, "clone", []string{f.head}),
+		"fetch commit":   f.host.FetchCommits(ctx, t.TempDir(), []string{f.head, "main"}),
+		"fetch object":   f.host.FetchObjects(ctx, t.TempDir(), []string{"--all"}),
 		"first push": func() error {
 			_, err := f.host.PushFirstContent(ctx, FirstPush{From: "/r", Ref: "refs/tags/v1", Commit: f.next, Expected: Absent()})
 			return err

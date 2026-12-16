@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/p3bot/x/clikit/fault"
-	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/git/githost"
 	"github.com/p3bot/x/internal/gittest"
 )
@@ -95,9 +94,6 @@ func TestLocalRepository(t *testing.T) {
 	h := githost.New(newLocal(t, dir, githost.LocalOptions{}))
 	if info, err := h.RepoInfo(t.Context()); err != nil || info != (githost.RepoInfo{DefaultBranch: gittest.Branch, Visibility: githost.VisibilityPrivate}) {
 		t.Errorf("repo info %+v, %v", info, err)
-	}
-	if remote, err := h.Remote(); err != nil || remote.URL != gitcli.FileURL(dir) {
-		t.Errorf("remote %+v, %v; want %s", remote, err, gitcli.FileURL(dir))
 	}
 	mustApply(t, h, githost.Transaction{Updates: []githost.RefUpdate{
 		create("refs/locks/b", head), create("refs/locks/a", head), create("refs/locks/a2/x", head),

@@ -38,6 +38,18 @@ func (e *RateLimitedError) Error() string {
 }
 func (e *RateLimitedError) Unwrap() error { return e.Err }
 
+// MissingObjectError is the cause of the NOT_FOUND a fetch returns when the host
+// does not hold an id it asked for. It tells that from a repository that is not
+// found, which has the same code.
+type MissingObjectError struct {
+	// ID is the first such id the host named; others may be missing too.
+	ID  string
+	Err error
+}
+
+func (e *MissingObjectError) Error() string { return "the git host does not hold object " + e.ID }
+func (e *MissingObjectError) Unwrap() error { return e.Err }
+
 // NotSentError is a driver failure before the attempt sent any request that
 // can move a ref, such as an object upload that timed out: the attempt moved
 // no ref. A refusal or a rate limit at that point is still a *RefusedError or

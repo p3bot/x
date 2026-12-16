@@ -53,19 +53,18 @@ var gitHubName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // GitHub is a repository on GitHub, reached through its REST and GraphQL
 // APIs: REST for objects and ref reads, GraphQL updateRefs for atomic
-// compare-and-swap ref updates, and git for the first push to an empty
-// repository. It never uses REST ref PATCH or DELETE, which do not check
-// the current value, or GraphQL for reads, which cannot see refs outside
-// refs/heads and refs/tags.
+// compare-and-swap ref updates, and git for clones, fetches, and the first
+// push to an empty repository. It never uses REST ref PATCH or DELETE, which
+// do not check the current value, or GraphQL for reads, which cannot see refs
+// outside refs/heads and refs/tags.
 type GitHub struct {
 	owner, repo string
 	api, gitURL string
 	token       string
 	client      *http.Client
-	network     gitcli.Network
 	trace       Trace
 	// local reads the repository a Send comes from, with no credential;
-	// remote pushes.
+	// remote pushes, clones, and fetches.
 	local, remote  *gitcli.Git
 	requestTimeout time.Duration
 
@@ -121,7 +120,6 @@ func NewGitHub(ctx context.Context, owner, repo string, opts GitHubOptions) (*Gi
 		return nil, err
 	}
 	client.CheckRedirect = checkRedirect
-	network := opts.Env.GitNetwork()
 	local, err := gitcli.New(gitcli.Options{Env: opts.Env.GitEnv(), Trace: opts.Trace.Git()})
 	if err != nil {
 		return nil, err
@@ -129,7 +127,7 @@ func NewGitHub(ctx context.Context, owner, repo string, opts GitHubOptions) (*Gi
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	remote, err := gitcli.New(gitcli.Options{
 		Env:     opts.Env.GitEnv(),
-		Network: network,
+		Network: opts.Env.GitNetwork(),
 		Config: []gitcli.ConfigEntry{
 			{Key: "http." + gitURL + "/.extraHeader", Value: "Authorization: Basic " + basic},
 		},
@@ -140,7 +138,7 @@ func NewGitHub(ctx context.Context, owner, repo string, opts GitHubOptions) (*Gi
 	}
 	return &GitHub{
 		owner: owner, repo: repo, api: api, gitURL: gitURL,
-		token: token, client: client, network: network, trace: opts.Trace,
+		token: token, client: client, trace: opts.Trace,
 		local: local, remote: remote, requestTimeout: RequestTimeout,
 	}, nil
 }
@@ -798,19 +796,23 @@ func (g *GitHub) PushFirstContent(ctx context.Context, push FirstPush) (Usage, e
 			g.remoteURL(), push.Commit + ":" + push.Ref,
 		},
 	})
-	err = classifyGit(err)
+	err = classifyGit(err, gitPush)
 	return usageOf(err), err
 }
 
 func (g *GitHub) remoteURL() string { return g.gitURL + "/" + g.owner + "/" + g.repo + ".git" }
 
-// Remote implements Driver: the repository's HTTPS URL, with the token as an
-// extra header for that host alone, and the network the driver itself uses.
-func (g *GitHub) Remote() (Remote, error) {
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
-	return Remote{
-		URL:     g.remoteURL(),
-		Config:  []gitcli.ConfigEntry{{Key: "http." + g.gitURL + "/.extraHeader", Value: "Authorization: Basic " + basic}},
-		Network: g.network,
-	}, nil
+// Clone implements Driver.
+func (g *GitHub) Clone(ctx context.Context, dir string) error {
+	return classifyGit(cloneBlobless(ctx, g.remote, dir, g.remoteURL()), gitClone)
+}
+
+// FetchCommits implements Driver.
+func (g *GitHub) FetchCommits(ctx context.Context, dir string, ids []string) error {
+	return classifyGit(fetchCommits(ctx, g.remote, dir, ids), gitFetch)
+}
+
+// FetchObjects implements Driver.
+func (g *GitHub) FetchObjects(ctx context.Context, dir string, ids []string) error {
+	return classifyGit(fetchObjects(ctx, g.remote, dir, ids), gitFetch)
 }

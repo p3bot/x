@@ -13,6 +13,16 @@
 // still uses the account's ~/.ssh and the inherited agent socket. On Windows
 // HOME is kept, so the user's netrc file is still read there.
 //
+// git's messages are always English, whatever the user's locale, so a caller
+// can classify a failure by its stderr.
+//
+// On unix each git leads a process group and session of its own. A run that
+// is cancelled, that fails, or that leaves a child holding its output ends
+// with the whole group killed, so a remote helper never outlives it. git and
+// ssh therefore cannot prompt on the terminal, as they are not in its
+// foreground group. On Windows the standard library has no equivalent: only
+// git itself is killed, and a helper it started may run on.
+//
 // git 2.31 or later is required. A missing or older git fails every run with
 // GIT_UNAVAILABLE.
 package gitcli
@@ -26,6 +36,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -176,6 +187,9 @@ type Command struct {
 	// IndexFile, when set, is the absolute path of the index this run uses in
 	// place of the repository's own.
 	IndexFile string
+	// Config entries apply to this run, after the Git's own, so an entry here
+	// overrides them.
+	Config []ConfigEntry
 }
 
 // stderrLimit bounds the stderr an ExitError keeps.
@@ -207,8 +221,8 @@ func (e *ExitError) Error() string {
 
 // Run runs cmd and returns its standard output. A git that exits non-zero
 // returns an *ExitError, a git that is missing or older than 2.31 returns
-// GIT_UNAVAILABLE, and a cancelled ctx kills git and returns an error
-// matching ctx.Err().
+// GIT_UNAVAILABLE, and a cancelled ctx kills git, on unix with every process
+// in its group, and returns an error matching ctx.Err().
 func (g *Git) Run(ctx context.Context, cmd Command) ([]byte, error) {
 	if cmd.Dir == "" {
 		return nil, errors.New("gitcli: a command needs a working directory")
@@ -225,14 +239,20 @@ func (g *Git) Run(ctx context.Context, cmd Command) ([]byte, error) {
 	if cmd.IndexFile != "" && !filepath.IsAbs(cmd.IndexFile) {
 		return nil, fmt.Errorf("gitcli: index file %q is not an absolute path", cmd.IndexFile)
 	}
+	for _, e := range cmd.Config {
+		if err := e.validate(); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := g.CheckVersion(ctx); err != nil {
 		return nil, err
 	}
-	env := g.isolatedEnv(cmd.Author, cmd.Committer)
+	config := slices.Concat(g.config, cmd.Config)
+	env := g.isolatedEnv(config, cmd.Author, cmd.Committer)
 	if cmd.IndexFile != "" {
 		env = append(env, "GIT_INDEX_FILE="+cmd.IndexFile)
 	}
-	return g.exec(ctx, invocation{dir: cmd.Dir, args: cmd.Args, stdin: cmd.Stdin, env: env, config: g.config})
+	return g.exec(ctx, invocation{dir: cmd.Dir, args: cmd.Args, stdin: cmd.Stdin, env: env, config: config})
 }
 
 type invocation struct {
@@ -253,23 +273,32 @@ func (g *Git) exec(ctx context.Context, inv invocation) ([]byte, error) {
 	c.Stdout = &stdout
 	c.Stderr = &stderr
 	c.WaitDelay = waitDelay
-	// Only a kill that landed means ctx ended the run: exec reports a killed
-	// git and one that failed on its own alike, and a process already gone
-	// refuses the kill.
+	ownGroup(c)
 	var killed atomic.Bool
 	c.Cancel = func() error {
+		// git goes before its group, or it could report a helper's death as a
+		// failure of its own.
 		err := c.Process.Kill()
 		if err == nil {
 			killed.Store(true)
 		}
+		killGroup(c.Process.Pid)
 		return err
 	}
 
 	start := time.Now()
 	err := c.Run()
 	exitCode := -1
+	// Only a kill that landed means ctx ended the run: exec reports a killed
+	// git and one that ended by itself alike.
+	var cancelled, succeeded bool
 	if c.ProcessState != nil {
 		exitCode = c.ProcessState.ExitCode()
+		cancelled = killed.Load() && endedByKill(c.ProcessState)
+		succeeded = c.ProcessState.Success()
+		if err != nil {
+			killGroup(c.ProcessState.Pid())
+		}
 	}
 	g.emit(Event{
 		Args:     redactArgs(inv.args),
@@ -284,9 +313,10 @@ func (g *Git) exec(ctx context.Context, inv invocation) ([]byte, error) {
 	// ErrWaitDelay with a successful exit is a child of git still holding its
 	// output: git's own exit status decides. stdout holds what was read until
 	// the pipes closed, all of git's output; the child's later writes are lost.
-	case err == nil, errors.Is(err, exec.ErrWaitDelay) && c.ProcessState.Success():
+	// A kill that found git already finished leaves its result standing too.
+	case err == nil, succeeded && (errors.Is(err, exec.ErrWaitDelay) || killed.Load()):
 		return stdout.Bytes(), nil
-	case killed.Load(), c.Process == nil && ctx.Err() != nil:
+	case cancelled, c.Process == nil && ctx.Err() != nil:
 		return nil, fmt.Errorf("git %s: %w", inv.args[0], ctx.Err())
 	}
 	if _, ok := errors.AsType[*exec.ExitError](err); ok && exitCode >= 0 {

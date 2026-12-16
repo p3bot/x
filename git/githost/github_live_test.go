@@ -18,9 +18,9 @@ import (
 // Without it they are skipped, so go test ./... never reaches GitHub.
 //
 // A live run needs a token that can write the repository, from GITHUB_TOKEN
-// or gh. It writes only refs named for the run, under refs/heads/ and
-// refs/locks/, and removes them at the end; the default branch is read, never
-// moved.
+// or gh, except TestGitHubLiveCloneAndFetch, which only reads. It writes only
+// refs named for the run, under refs/heads/ and refs/locks/, and removes them
+// at the end; the default branch is read, never moved.
 const liveEnv = "GITHOST_LIVE_REPO"
 
 func liveRepo(t *testing.T) (owner, repo string) {
@@ -76,6 +76,51 @@ func TestGitHubLiveRefReads(t *testing.T) {
 		{Name: name, Old: githost.At("1111111111111111111111111111111111111111"), New: githost.Absent()},
 	}}); codeOf(err) != "NOT_FOUND" {
 		t.Errorf("release in a repository that does not exist = %v; want NOT_FOUND", err)
+	}
+}
+
+// A blobless clone of the live repository, whose default branch must hold a
+// file, then a fetch of one of its blobs by id. It writes nothing to GitHub.
+func TestGitHubLiveCloneAndFetch(t *testing.T) {
+	owner, repo := liveRepo(t)
+	drv := liveDriver(t, owner, repo)
+	gittest.Hermetic(t)
+	host := githost.New(drv)
+	info, err := host.RepoInfo(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := mustClone(t, host)
+	if at := gittest.Run(t, dir, "symbolic-ref", "HEAD"); at != "refs/heads/"+info.DefaultBranch {
+		t.Errorf("HEAD names %s, want the default branch %s", at, info.DefaultBranch)
+	}
+	held := objects(t, dir)
+	if len(held["commit"]) == 0 || len(held["tree"]) == 0 || len(held["blob"]) != 0 {
+		t.Errorf("the clone holds %d commits, %d trees, and %d blobs; want no blob", len(held["commit"]), len(held["tree"]), len(held["blob"]))
+	}
+	var blob string
+	for line := range strings.Lines(gittest.Run(t, dir, "ls-tree", "-r", "HEAD")) {
+		if fields := strings.Fields(line); fields[1] == "blob" {
+			blob = fields[2]
+			break
+		}
+	}
+	if blob == "" {
+		t.Fatal("the default branch holds no file")
+	}
+	if err := host.FetchObjects(t.Context(), dir, []string{blob}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gittest.RunErr(t, dir, "cat-file", "blob", blob); err != nil {
+		t.Errorf("after the fetch: %v", err)
+	}
+	missing := strings.Repeat("1", 40)
+	if err := host.FetchObjects(t.Context(), dir, []string{missing}); codeOf(err) != "NOT_FOUND" || !strings.Contains(err.Error(), missing) {
+		t.Errorf("fetch of an id GitHub does not hold = %v, want NOT_FOUND naming it", err)
+	}
+	unseen := githost.New(liveDriver(t, owner, "no-such-repo-"+strings.ToLower(rand.Text()[:8])))
+	if err := unseen.Clone(t.Context(), t.TempDir()); codeOf(err) != "NOT_FOUND" {
+		t.Errorf("clone of a repository that does not exist = %v, want NOT_FOUND", err)
 	}
 }
 

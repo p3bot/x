@@ -9,7 +9,7 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | `go.mod` | The single module, `go 1.27`. Never add a `go.mod` below the root |
 | `clikit/` | Packages `fault`, `mode`, `output`, `interrupt`, `duration`, `version`, `xdg`, `atomicfile`, `filelock`, `namematch` |
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
-| `git/` | The document store's git layer: `gitcli` (isolated git runs, version check, identity read), `githost` (driver contract, read-back, retry, cost record; in-memory, local, and GitHub API drivers; `Env` for token, proxy, and CA bundle); `gitlock` (the lock record protocol: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED`) |
+| `git/` | The document store's git layer: `gitcli` (isolated git runs, version check, identity read), `githost` (driver contract, read-back, retry, cost record, blobless clone and fetch by id; in-memory, local, and GitHub API drivers; `Env` for token, proxy, and CA bundle); `gitlock` (the lock record protocol: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED`) |
 | `doc/` | The document store: `orderkey` (fractional order keys lifted from tk), `docaddress` (name, id, and address grammars), `docformat` (ids, filenames, rows, and `config.cue`, in CUE); `docindex` (the SQLite FTS5 read model); `docstore` (the stores on one machine: `Layout` and its state version, registry, local stores, index upkeep, resolution, reads, and checkouts: create, checkin, discard, diff, attach, rebase, and the config checkout; metadata, order, alias, move, and delete, staged or one-shot; locks; and `Doctor`, the health checks; hosted stores not built yet); `internal/access`, whether this user can write a path, asked without writing |
 | `internal/` | `gittest`, the hermetic git environment, bare-repo fixtures, a local githost driver fixture, the fake GitHub host, and the githost driver contract suite for `git/` and `doc/` tests |
 | `.golangci.yml` | golangci-lint v2 config |
@@ -29,7 +29,7 @@ GOWORK=off GOOS=darwin go vet ./...
 GOWORK=off go mod tidy
 ```
 
-The live GitHub contract run is opt-in and never part of `go test ./...`: `GITHOST_LIVE_REPO=owner/repo go test ./git/githost -run TestGitHubLive`. It needs a token that can write the repository, from `GITHUB_TOKEN` or `gh`, and a default branch whose tree lacks the paths the suite reads as missing. It writes only refs named for the run under `refs/heads/` and `refs/locks/`, and removes them.
+The live GitHub contract run is opt-in and never part of `go test ./...`: `GITHOST_LIVE_REPO=owner/repo go test ./git/githost -run TestGitHubLive`. It needs a token that can write the repository, from `GITHUB_TOKEN` or `gh`, and a default branch whose tree lacks the paths the suite reads as missing. It writes only refs named for the run under `refs/heads/` and `refs/locks/`, and removes them. `TestGitHubLiveCloneAndFetch` writes nothing, so a read-only token is enough for it.
 
 ## Coded-error contract
 
@@ -96,6 +96,10 @@ Any other directory, including every other `internal/` directory, is held to the
 - A `Doctor` fix names a command only when it would work: what the store refuses the write for comes first in the fix. A code that no command fails with is a `Check...` string constant, not a `fault` code
 - On Linux and macOS, never open an index file outside SQLite, not even to probe it: closing any handle drops the locks SQLite holds for the whole process
 - An error of `doc/docstore` or a package below it gains a detail through `amend`, which copies the coded error. Wrapping it would lose the detail
+- On unix `git/gitcli` starts each git in its own session, so git and ssh cannot prompt, and kills the whole process group when a run is cancelled or fails. On Windows only git itself is killed
+- `git/githost` reads git's stderr to code a failure; callers never do. `gitcli` sets `LC_ALL=C` so that text is English
+- In a partial clone, a git lookup of an object it lacks runs a hidden fetch. `git/githost` checks for such an id only with `rev-list --missing=print --ignore-missing --no-walk --stdin`, and never relies on `GIT_NO_LAZY_FETCH`, which git before 2.45 ignores
+- A fetch of objects by id in `git/githost` sets `fetch.negotiationAlgorithm=noop`: told what the clone holds, a host with bitmaps leaves out the blobs asked for
 - `atomicfile` and `filelock` never create directories; the caller (or `xdg.Ensure`) does. `filelock` never deletes its lock file
 - `skill` has no code-mapping function: its errors carry codes through fault's interfaces, and its tests assert the payloads through `fault.Payload`
 - Text output, error rendering, and field selection get the design and test effort; keep the JSON envelope minimal

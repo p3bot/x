@@ -42,6 +42,7 @@ import (
 //     and 422 for an empty tree create; a commit on the empty tree is
 //     accepted, with a committer GitHub dates
 //   - 404 for a repository its token cannot see
+//   - a clone or fetch may filter, and may ask for any object by its id
 //   - the contents API serves the file a symlink names, not the link's text
 //     (measured on a public repository)
 //
@@ -131,6 +132,7 @@ func NewFakeGitHub(t testing.TB, opts FakeGitHubOptions) *FakeGitHub {
 	} else {
 		f.dir = EmptyBare(t)
 	}
+	Run(t, f.dir, "config", "uploadpack.allowFilter", "true")
 	f.env = helperEnv(t)
 	if out, err := exec.Command("git", "--exec-path").Output(); err == nil {
 		backend := filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
@@ -145,6 +147,9 @@ func NewFakeGitHub(t testing.TB, opts FakeGitHubOptions) *FakeGitHub {
 
 // APIURL is the base of the REST and GraphQL APIs.
 func (f *FakeGitHub) APIURL() string { return f.srv.URL }
+
+// Close stops the host early, so every later request finds it down.
+func (f *FakeGitHub) Close() { f.srv.Close() }
 
 // GitURL is the base of git's HTTPS URLs.
 func (f *FakeGitHub) GitURL() string { return f.srv.URL }
