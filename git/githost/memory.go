@@ -35,6 +35,7 @@ type Memory struct {
 	now       func() time.Time
 	latency   time.Duration
 	faults    []Fault
+	pushRules map[string]PushRule
 }
 
 type memoryObject struct {
@@ -52,6 +53,7 @@ func NewMemory(trace Trace) *Memory {
 		refs:           map[string]string{},
 		objects:        map[string]memoryObject{},
 		now:            time.Now,
+		pushRules:      map[string]PushRule{},
 	}
 	m.emptyTree = m.PutTree(nil)
 	return m
@@ -69,6 +71,14 @@ func (m *Memory) SetLatency(d time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.latency = d
+}
+
+// SetPushRule sets the answer PushRule gives for the branch ref, whether or
+// not it exists. It stops no write: a Refuse fault does that.
+func (m *Memory) SetPushRule(ref string, rule PushRule) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pushRules[ref] = rule
 }
 
 // PutTree stores a tree of files, keyed by slash-separated path, and returns
@@ -264,6 +274,18 @@ func (m *Memory) ReadBlob(ctx context.Context, commit, path string) ([]byte, boo
 func (m *Memory) RepoInfo(ctx context.Context) (RepoInfo, error) {
 	err := m.request(ctx, "read repository", func() {})
 	return RepoInfo{DefaultBranch: "main", Visibility: VisibilityPrivate}, err
+}
+
+// PushRule implements Driver: allowed, until SetPushRule says otherwise.
+func (m *Memory) PushRule(ctx context.Context, ref string) (PushRule, error) {
+	var rule PushRule
+	err := m.request(ctx, "read push rule", func() {
+		var set bool
+		if rule, set = m.pushRules[ref]; !set {
+			rule = PushAllowed()
+		}
+	})
+	return rule, err
 }
 
 // Clock implements Driver.

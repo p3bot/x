@@ -222,3 +222,53 @@ func TestFakeGitHubFailsATestThatUsesWhatTheDriverNeverShould(t *testing.T) {
 		t.Errorf("a forbidden call moved main to %s", got)
 	}
 }
+
+// A test that pushes where GitHub's answer is not known fails, rather than
+// passing on a guess.
+func TestFakeGitHubFailsAPushThatIsNotMeasured(t *testing.T) {
+	zero := strings.Repeat("0", 40)
+	classic := func(r ClassicRule) func(*FakeGitHub) {
+		return func(f *FakeGitHub) { f.SetClassicRule(Branch, r) }
+	}
+	blocked := classic(ClassicRule{Locked: true, EnforceAdmins: true})
+	for name, tc := range map[string]struct {
+		rules          func(*FakeGitHub)
+		create, remove bool
+	}{
+		"create": {rules: blocked, create: true},
+		"delete": {rules: blocked, remove: true},
+		"a user who is not an admin": {rules: func(f *FakeGitHub) {
+			f.SetPermissions(nil)
+			classic(ClassicRule{Locked: true})(f)
+		}},
+		"a bypass allowance": {rules: classic(ClassicRule{PullRequest: &ClassicPullRequest{Bypass: []string{"u"}}, EnforceAdmins: true})},
+		"push restrictions":  {rules: classic(ClassicRule{Restricted: true, EnforceAdmins: true})},
+		"another ruleset rule": {rules: func(f *FakeGitHub) {
+			f.AddRuleset(Branch, Ruleset{ID: 1, Rules: []string{"merge_queue"}, Bypass: "never"})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{TB: t}
+			fake := NewFakeGitHub(rec, FakeGitHubOptions{Files: ContractFiles})
+			c := client{t: t, fake: fake, token: fake.Token()}
+			head := Run(t, fake.Dir(), "rev-parse", "refs/heads/"+Branch)
+			tc.rules(fake)
+			before, after := head, head
+			if tc.create {
+				before = zero
+			}
+			if tc.remove {
+				after = zero
+			}
+			status, _, body := c.do("POST", "/graphql", map[string]any{
+				"query": `mutation($rid:ID!,$u:[RefUpdate!]!){updateRefs(input:{repositoryId:$rid,refUpdates:$u}){clientMutationId}}`,
+				"variables": map[string]any{"rid": "R_fake", "u": []map[string]any{
+					{"name": "refs/heads/" + Branch, "beforeOid": before, "afterOid": after, "force": true},
+				}},
+			})
+			if status != http.StatusInternalServerError || len(rec.errors) != 1 || !strings.Contains(string(body), "not measured") {
+				t.Errorf("push = %d %s with %d reports; want a 500 and one failure", status, body, len(rec.errors))
+			}
+		})
+	}
+}

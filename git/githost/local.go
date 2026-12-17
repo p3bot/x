@@ -344,6 +344,9 @@ func lendObjects(dir string) string {
 	return `--upload-pack=GIT_ALTERNATE_OBJECT_DIRECTORIES='"` + strings.ReplaceAll(path, `'`, `'\''`) + `"' git upload-pack`
 }
 
+// PushRule implements Driver: a local repository has no branch rules.
+func (l *Local) PushRule(context.Context, string) (PushRule, error) { return PushAllowed(), nil }
+
 // PushFirstContent implements Driver. It is not bounded by RequestTimeout,
 // as it may send a whole history.
 func (l *Local) PushFirstContent(ctx context.Context, push FirstPush) (Usage, error) {

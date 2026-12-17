@@ -470,11 +470,13 @@ func TestHostValidatesInput(t *testing.T) {
 	f := newFixture(t, time.Millisecond)
 	ctx := t.Context()
 	checks := map[string]error{
-		"read refs":   func() error { _, err := f.host.ReadRefs(ctx, "main"); return err }(),
-		"list refs":   func() error { _, err := f.host.ListRefs(ctx, "refs/heads"); return err }(),
-		"ref commit":  func() error { _, _, err := f.host.ReadRefCommit(ctx, "refs/heads/"); return err }(),
-		"blob commit": func() error { _, _, err := f.host.ReadBlob(ctx, "main", "a"); return err }(),
-		"blob path":   func() error { _, _, err := f.host.ReadBlob(ctx, f.head, "../a"); return err }(),
+		"read refs":            func() error { _, err := f.host.ReadRefs(ctx, "main"); return err }(),
+		"list refs":            func() error { _, err := f.host.ListRefs(ctx, "refs/heads"); return err }(),
+		"ref commit":           func() error { _, _, err := f.host.ReadRefCommit(ctx, "refs/heads/"); return err }(),
+		"rule of a short name": func() error { _, err := f.host.PushRule(ctx, "main"); return err }(),
+		"rule of a lock":       func() error { _, err := f.host.PushRule(ctx, "refs/locks/a"); return err }(),
+		"blob commit":          func() error { _, _, err := f.host.ReadBlob(ctx, "main", "a"); return err }(),
+		"blob path":            func() error { _, _, err := f.host.ReadBlob(ctx, f.head, "../a"); return err }(),
 		"commit": func() error {
 			_, _, err := f.host.CreateCommit(ctx, CommitSpec{Author: Signature{Name: "a"}})
 			return err
@@ -492,6 +494,20 @@ func TestHostValidatesInput(t *testing.T) {
 	for name, err := range checks {
 		if err == nil {
 			t.Errorf("%s: invalid input accepted", name)
+		}
+	}
+}
+
+// A driver that answers no verdict, or gives no reason for one that needs it,
+// has not answered.
+func TestPushRuleNeedsAnAnswer(t *testing.T) {
+	f := newFixture(t, time.Millisecond)
+	for _, rule := range []PushRule{{}, PushUnknown(""), PushBlocked("")} {
+		f.mem.SetPushRule("refs/heads/main", rule)
+		got, err := f.host.PushRule(t.Context(), "refs/heads/main")
+		wantCode(t, err, "UPSTREAM_ERROR")
+		if got != (PushRule{}) {
+			t.Errorf("an invalid answer returned %s", got)
 		}
 	}
 }

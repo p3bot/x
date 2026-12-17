@@ -60,6 +60,9 @@ type Driver interface {
 	ReadBlob(ctx context.Context, commit, path string) ([]byte, bool, error)
 	// RepoInfo reads the default branch and the visibility.
 	RepoInfo(ctx context.Context) (RepoInfo, error)
+	// PushRule reads whether the host's rules let this token push directly to
+	// the branch ref, a full name under refs/heads/. It writes nothing.
+	PushRule(ctx context.Context, ref string) (PushRule, error)
 	// Clock returns the host's clock.
 	Clock(ctx context.Context) (time.Time, error)
 	// CreateCommit writes a commit on the host, without referencing it,

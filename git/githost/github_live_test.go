@@ -18,9 +18,10 @@ import (
 // Without it they are skipped, so go test ./... never reaches GitHub.
 //
 // A live run needs a token that can write the repository, from GITHUB_TOKEN
-// or gh, except TestGitHubLiveCloneAndFetch, which only reads. It writes only
-// refs named for the run, under refs/heads/ and refs/locks/, and removes them
-// at the end; the default branch is read, never moved.
+// or gh, except TestGitHubLiveCloneAndFetch and TestGitHubLiveBranchRule, which
+// only read. It writes only refs named for the run, under refs/heads/ and
+// refs/locks/, and removes them at the end; the default branch is read, never
+// moved.
 const liveEnv = "GITHOST_LIVE_REPO"
 
 func liveRepo(t *testing.T) (owner, repo string) {
@@ -51,7 +52,7 @@ func liveDriver(t *testing.T, owner, repo string) *githost.GitHub {
 func TestGitHubLiveContract(t *testing.T) {
 	owner, repo := liveRepo(t)
 	gittest.DriverContract(t, func(t *testing.T) gittest.ContractDriver {
-		return gittest.ContractDriver{Driver: liveDriver(t, owner, repo)}
+		return gittest.ContractDriver{Driver: liveDriver(t, owner, repo), AbsentBranchPush: githost.VerdictUnknown}
 	})
 }
 
@@ -122,6 +123,23 @@ func TestGitHubLiveCloneAndFetch(t *testing.T) {
 	if err := unseen.Clone(t.Context(), t.TempDir()); codeOf(err) != "NOT_FOUND" {
 		t.Errorf("clone of a repository that does not exist = %v, want NOT_FOUND", err)
 	}
+}
+
+// The push rule of the default branch is one of the three answers, whatever
+// the rules are and however little the token may read. It writes nothing.
+func TestGitHubLiveBranchRule(t *testing.T) {
+	owner, repo := liveRepo(t)
+	host := githost.New(liveDriver(t, owner, repo))
+	info, err := host.RepoInfo(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Host fails an answer that is none of the three.
+	rule, err := host.PushRule(t.Context(), "refs/heads/"+info.DefaultBranch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("push rule of %s: %s", info.DefaultBranch, rule)
 }
 
 // liveBranch is a branch of this run, deleted when the test ends.

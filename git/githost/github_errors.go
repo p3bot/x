@@ -132,13 +132,12 @@ type graphQLReply struct {
 	Errors []graphQLError             `json:"errors"`
 }
 
-// classifyGraphQL returns nil when a GraphQL mutation named field applied,
+// classifyGraphQL returns nil when GraphQL answered the field named field,
 // and otherwise the driver error for it. GraphQL answers 200 for most
 // failures, so the errors decide, not the status; an untyped error, which is
 // how a lost compare-and-swap and a server fault both look, is ambiguous and
-// left to read-back.
-func classifyGraphQL(r apiReply, field string, now time.Time) error {
-	what := "GraphQL " + field
+// left to read-back. what names the request, for the message.
+func classifyGraphQL(r apiReply, field, what string, now time.Time) error {
 	var body graphQLReply
 	parsed := json.Unmarshal(r.body, &body) == nil
 	if limitedStatus(r) || parsed && limitedGraphQL(body.Errors) {

@@ -255,3 +255,13 @@ func TestReadNoRefsMakesNoRequest(t *testing.T) {
 		t.Errorf("refs %v, %v, events %v; want an empty map and no request", got, err, rec.names())
 	}
 }
+
+// A read that failed has no answer: an allowed one would pass for the host's.
+func TestMemoryFailedPushRuleReadHasNoAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	rule, err := githost.NewMemory(nil).PushRule(ctx, "refs/heads/main")
+	if !errors.Is(err, context.Canceled) || rule != (githost.PushRule{}) {
+		t.Errorf("push rule = %s, %v; want no answer and the context's error", rule, err)
+	}
+}

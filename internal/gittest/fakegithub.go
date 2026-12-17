@@ -35,6 +35,9 @@ import (
 //   - a ref update the client saw fail may have applied (F6), and an
 //     untyped GraphQL failure is how a lost compare-and-swap looks (F7)
 //   - a permission refusal is a typed GraphQL FORBIDDEN (F14)
+//   - a branch rule a test sets refuses a push as GitHub does, and is read
+//     through refUpdateRule, the branch protection, and the rulesets, each
+//     showing only what GitHub's does (measured on a live repository)
 //   - GraphQL cannot read refs outside refs/heads and refs/tags (F3), and
 //     REST ref PATCH and DELETE are unconditional (F4): the fake fails the
 //     test that uses either, since the driver never should
@@ -68,6 +71,7 @@ type FakeGitHub struct {
 	corrupt   map[string]int
 	pageSize  int
 	hidden    bool
+	rules     branchRules
 	log       []string
 }
 
@@ -111,7 +115,9 @@ type FakeGitHubOptions struct {
 func NewFakeGitHub(t testing.TB, opts FakeGitHubOptions) *FakeGitHub {
 	t.Helper()
 	Hermetic(t)
-	f := &FakeGitHub{t: t, owner: opts.Owner, repo: opts.Repo, token: opts.Token, now: opts.Now}
+	f := &FakeGitHub{t: t, owner: opts.Owner, repo: opts.Repo, token: opts.Token, now: opts.Now, rules: branchRules{
+		classic: map[string]ClassicRule{}, rulesets: map[string][]Ruleset{}, permissions: map[string]bool{"admin": true},
+	}}
 	if f.owner == "" {
 		f.owner = "owner"
 	}
@@ -254,7 +260,7 @@ func (f *FakeGitHub) answerID(kind, id string) string {
 	return id[:len(id)-1] + "0"
 }
 
-// PageSize splits ref listings into pages of n, with a Link header; zero
+// PageSize splits ref and rule listings into pages of n, with a Link header; zero
 // answers in one page.
 func (f *FakeGitHub) PageSize(n int) {
 	f.mu.Lock()
@@ -423,10 +429,22 @@ func (f *FakeGitHub) serveREST(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, f.RepoPath())
 	switch {
 	case rest == "" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{
+		repo := map[string]any{
 			"node_id": "R_fake", "default_branch": Branch, "visibility": "private", "private": true,
 			"full_name": f.owner + "/" + f.repo,
-		})
+		}
+		f.mu.Lock()
+		if p := f.rules.permissions; p != nil {
+			repo["permissions"] = p
+		}
+		f.mu.Unlock()
+		writeJSON(w, http.StatusOK, repo)
+	case strings.HasPrefix(rest, "/branches/") && strings.HasSuffix(rest, "/protection") && r.Method == http.MethodGet:
+		f.getProtection(w, strings.TrimSuffix(strings.TrimPrefix(rest, "/branches/"), "/protection"))
+	case strings.HasPrefix(rest, "/rules/branches/") && r.Method == http.MethodGet:
+		f.getBranchRules(w, r, strings.TrimPrefix(rest, "/rules/branches/"))
+	case strings.HasPrefix(rest, "/rulesets/") && r.Method == http.MethodGet:
+		f.getRuleset(w, strings.TrimPrefix(rest, "/rulesets/"))
 	case strings.HasPrefix(rest, "/git/matching-refs/") && r.Method == http.MethodGet:
 		f.matchingRefs(w, r, "refs/"+strings.TrimPrefix(rest, "/git/matching-refs/"))
 	case strings.HasPrefix(rest, "/git/refs/") && (r.Method == http.MethodPatch || r.Method == http.MethodDelete):
@@ -466,24 +484,28 @@ func (f *FakeGitHub) matchingRefs(w http.ResponseWriter, r *http.Request, prefix
 			all = append(all, item{ref.name, map[string]string{"sha": ref.id, "type": "commit"}})
 		}
 	}
+	writeJSON(w, http.StatusOK, paged(f, w, r, all))
+}
+
+// paged is the page of all that r asks for, with a Link header to the next.
+func paged[T any](f *FakeGitHub, w http.ResponseWriter, r *http.Request, all []T) []T {
 	f.mu.Lock()
 	size := f.pageSize
 	f.mu.Unlock()
-	page := all
-	if size > 0 {
-		n, _ := strconv.Atoi(r.URL.Query().Get("page"))
-		n = max(n, 1)
-		lo := min((n-1)*size, len(all))
-		hi := min(lo+size, len(all))
-		page = all[lo:hi]
-		if hi < len(all) {
-			q := r.URL.Query()
-			q.Set("page", strconv.Itoa(n+1))
-			next := "http://" + r.Host + r.URL.Path + "?" + q.Encode()
-			w.Header().Set("Link", `<`+next+`>; rel="next"`)
-		}
+	if size <= 0 {
+		return all
 	}
-	writeJSON(w, http.StatusOK, page)
+	n, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	n = max(n, 1)
+	lo := min((n-1)*size, len(all))
+	hi := min(lo+size, len(all))
+	if hi < len(all) {
+		q := r.URL.Query()
+		q.Set("page", strconv.Itoa(n+1))
+		next := "http://" + r.Host + r.URL.EscapedPath() + "?" + q.Encode()
+		w.Header().Set("Link", `<`+next+`>; rel="next"`)
+	}
+	return all[lo:hi]
 }
 
 type sigJSON struct {
@@ -758,18 +780,21 @@ func (f *FakeGitHub) getContents(w http.ResponseWriter, r *http.Request, path st
 	_, _ = w.Write(data)
 }
 
-// updateRefsRequest is the GraphQL request of the updateRefs mutation.
-type updateRefsRequest struct {
-	Query     string `json:"query"`
-	Variables struct {
-		RepositoryID string `json:"rid"`
-		Updates      []struct {
-			Name      string `json:"name"`
-			BeforeOid string `json:"beforeOid"`
-			AfterOid  string `json:"afterOid"`
-			Force     bool   `json:"force"`
-		} `json:"u"`
-	} `json:"variables"`
+// graphQLRequest is a GraphQL request, its variables yet to be read.
+type graphQLRequest struct {
+	Query     string          `json:"query"`
+	Variables json.RawMessage `json:"variables"`
+}
+
+// updateRefsVariables are the variables of the updateRefs mutation.
+type updateRefsVariables struct {
+	RepositoryID string `json:"rid"`
+	Updates      []struct {
+		Name      string `json:"name"`
+		BeforeOid string `json:"beforeOid"`
+		AfterOid  string `json:"afterOid"`
+		Force     bool   `json:"force"`
+	} `json:"u"`
 }
 
 // gqlErrors answers a GraphQL failure: HTTP 200 and a list of errors.
@@ -787,13 +812,25 @@ func (f *FakeGitHub) serveGraphQL(w http.ResponseWriter, r *http.Request) {
 	if !f.authorised(w, r) {
 		return
 	}
-	var req updateRefsRequest
+	var req graphQLRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Problems parsing JSON"})
 		return
 	}
+	if strings.HasPrefix(req.Query, "query") && strings.Contains(req.Query, "refUpdateRule{") {
+		f.mu.Lock()
+		hidden := f.hidden
+		f.mu.Unlock()
+		f.refUpdateRule(w, req.Variables, hidden)
+		return
+	}
 	if !strings.Contains(req.Query, "mutation") || !strings.Contains(req.Query, "updateRefs(") {
 		f.failf(w, "GraphQL reads of refs are unsupported (F3): %q", req.Query)
+		return
+	}
+	var vars updateRefsVariables
+	if err := json.Unmarshal(req.Variables, &vars); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Problems parsing JSON"})
 		return
 	}
 	f.mu.Lock()
@@ -803,7 +840,7 @@ func (f *FakeGitHub) serveGraphQL(w http.ResponseWriter, r *http.Request) {
 		fault, f.faults = f.faults[0], f.faults[1:]
 	}
 	f.mu.Unlock()
-	if hidden || req.Variables.RepositoryID != "R_fake" {
+	if hidden || vars.RepositoryID != "R_fake" {
 		gqlErrors(w, map[string]any{"type": "NOT_FOUND", "message": "Could not resolve to a Repository."})
 		return
 	}
@@ -819,8 +856,8 @@ func (f *FakeGitHub) serveGraphQL(w http.ResponseWriter, r *http.Request) {
 		// Acted on once the update is checked.
 	}
 	type update struct{ name, before, after string }
-	updates := make([]update, len(req.Variables.Updates))
-	for i, u := range req.Variables.Updates {
+	updates := make([]update, len(vars.Updates))
+	for i, u := range vars.Updates {
 		updates[i] = update{u.Name, u.BeforeOid, u.AfterOid}
 	}
 	for _, u := range updates {
@@ -833,6 +870,21 @@ func (f *FakeGitHub) serveGraphQL(w http.ResponseWriter, r *http.Request) {
 				gqlErrors(w, map[string]any{"type": "UNPROCESSABLE", "path": []string{"updateRefs"}, "message": "twirp error not_found: missing"})
 				return
 			}
+		}
+	}
+	for _, u := range updates {
+		branch, ok := strings.CutPrefix(u.name, "refs/heads/")
+		if !ok {
+			continue
+		}
+		reason, err := f.pushRefusal(branch, !isZero(u.before) && !isZero(u.after))
+		if err != nil {
+			f.failf(w, "%v", err)
+			return
+		}
+		if reason != "" {
+			refusePush(w, u.name, reason)
+			return
 		}
 	}
 	current, err := f.refs()

@@ -41,6 +41,14 @@ type ContractDriver struct {
 	// Inject queues a fault for the driver's next transaction. Nil means the
 	// driver has no fault injector, and the host-ambiguity group is skipped.
 	Inject func(githost.Fault)
+	// SetPushRule sets the driver's answer on a branch. Nil means that a test
+	// cannot set one, and the check of set answers is skipped.
+	SetPushRule func(ref string, rule githost.PushRule)
+	// DefaultBranchPush is the verdict on the default branch, when the harness
+	// knows its rules; zero checks only that there is one.
+	DefaultBranchPush githost.PushVerdict
+	// AbsentBranchPush is the verdict on a branch that does not exist.
+	AbsentBranchPush githost.PushVerdict
 }
 
 // DriverContract runs the driver contract suite through githost.Host.
@@ -180,6 +188,40 @@ var readContract = map[string]func(t *testing.T, c *contract){
 		}
 		// head fails the test when the reported branch does not exist.
 		c.head(t)
+	},
+	"push rule of the default branch": func(t *testing.T, c *contract) {
+		info, err := c.host.RepoInfo(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Host fails an answer that is none of the three.
+		rule, err := c.host.PushRule(t.Context(), "refs/heads/"+info.DefaultBranch)
+		if err != nil || c.defaultBranchPush != 0 && rule.Verdict() != c.defaultBranchPush {
+			t.Errorf("push rule = %s, %v; want %s", rule, err, c.defaultBranchPush)
+		}
+	},
+	"push rule of an absent branch": func(t *testing.T, c *contract) {
+		rule, err := c.host.PushRule(t.Context(), c.branch)
+		if err != nil || rule.Verdict() != c.absentBranchPush {
+			t.Errorf("push rule = %s, %v; want %s", rule, err, c.absentBranchPush)
+		}
+	},
+	"push rule set by a test": func(t *testing.T, c *contract) {
+		if c.setPushRule == nil {
+			t.Skip("the driver takes no push rule from a test")
+		}
+		c.seed(t, c.branch, "head")
+		for _, want := range []githost.PushRule{
+			githost.PushBlocked("requires a pull request"), githost.PushUnknown("not readable"), githost.PushAllowed(),
+		} {
+			// c.other does not exist.
+			for _, ref := range []string{c.branch, c.other} {
+				c.setPushRule(ref, want)
+				if got, err := c.host.PushRule(t.Context(), ref); err != nil || got != want {
+					t.Errorf("push rule of %s = %s, %v; want %s", ref, got, err, want)
+				}
+			}
+		}
 	},
 	"ref commit carries its message and dates": func(t *testing.T, c *contract) {
 		sig := githost.Signature{Name: CommitName, Email: CommitEmail, When: time.Unix(1700000000, 0).UTC()}
@@ -369,6 +411,9 @@ type contract struct {
 	files map[string]string
 	// defaultBranch is the driver's DefaultBranch.
 	defaultBranch string
+	// The driver's SetPushRule, DefaultBranchPush, and AbsentBranchPush.
+	setPushRule                         func(ref string, rule githost.PushRule)
+	defaultBranchPush, absentBranchPush githost.PushVerdict
 }
 
 func newContract(t *testing.T, d ContractDriver, run string) *contract {
@@ -380,9 +425,14 @@ func newContract(t *testing.T, d ContractDriver, run string) *contract {
 		host:          githost.New(d.Driver),
 		files:         d.Files,
 		defaultBranch: d.DefaultBranch,
-		branch:        "refs/heads/contract-" + id,
-		other:         "refs/heads/contract-" + id + "-other",
-		lock:          "refs/locks/contract-" + id,
+		setPushRule:   d.SetPushRule,
+
+		defaultBranchPush: d.DefaultBranchPush,
+		absentBranchPush:  d.AbsentBranchPush,
+
+		branch: "refs/heads/contract-" + id,
+		other:  "refs/heads/contract-" + id + "-other",
+		lock:   "refs/locks/contract-" + id,
 	}
 	t.Cleanup(func() { c.cleanup(t) })
 	return c

@@ -138,6 +138,28 @@ func (h *Host) RepoInfo(ctx context.Context) (RepoInfo, error) {
 	})
 }
 
+// PushRule reads whether the host's rules let this token push directly to the
+// branch ref, a full name under refs/heads/. It writes nothing, and says
+// nothing of whether the token can write at all, which ProbeWrite shows.
+func (h *Host) PushRule(ctx context.Context, ref string) (PushRule, error) {
+	if err := validateRefName(ref); err != nil {
+		return PushRule{}, err
+	}
+	if !strings.HasPrefix(ref, "refs/heads/") {
+		return PushRule{}, fmt.Errorf("githost: push rule ref %q is not a branch", ref)
+	}
+	return retryRead(ctx, h, "read push rule", func() (PushRule, Usage, error) {
+		rule, err := h.driver.PushRule(ctx, ref)
+		if err != nil {
+			return PushRule{}, Usage{}, err
+		}
+		if err := rule.validate(); err != nil {
+			return PushRule{}, Usage{}, fmt.Errorf("driver answered for %s: %w", ref, err)
+		}
+		return rule, Usage{}, nil
+	})
+}
+
 // Clock returns the host's clock.
 func (h *Host) Clock(ctx context.Context) (time.Time, error) {
 	return retryRead(ctx, h, "read clock", func() (time.Time, Usage, error) {

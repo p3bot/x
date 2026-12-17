@@ -40,10 +40,10 @@ const (
 	// without the tree being created.
 	emptyTreeID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 	apiVersion  = "2022-11-28"
-	// refPageSize is the page size asked of a ref listing.
-	refPageSize = 100
-	// maxRefPages bounds a ref listing that never ends.
-	maxRefPages = 1000
+	// listPageSize is the page size asked of a listing.
+	listPageSize = 100
+	// maxListPages bounds a listing that never ends.
+	maxListPages = 1000
 	// maxConcurrentRefReads bounds the requests of one ReadRefs: GitHub
 	// limits a burst of concurrent requests.
 	maxConcurrentRefReads = 8
@@ -55,8 +55,8 @@ var gitHubName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 // APIs: REST for objects and ref reads, GraphQL updateRefs for atomic
 // compare-and-swap ref updates, and git for clones, fetches, and the first
 // push to an empty repository. It never uses REST ref PATCH or DELETE, which
-// do not check the current value, or GraphQL for reads, which cannot see refs
-// outside refs/heads and refs/tags.
+// do not check the current value, or GraphQL to read a ref's value, as it cannot
+// see refs outside refs/heads and refs/tags.
 type GitHub struct {
 	owner, repo string
 	api, gitURL string
@@ -315,6 +315,10 @@ type repoReply struct {
 	DefaultBranch string `json:"default_branch"`
 	Visibility    string `json:"visibility"`
 	Private       bool   `json:"private"`
+	// Permissions is what the token's user can do, when GitHub says.
+	Permissions struct {
+		Admin bool `json:"admin"`
+	} `json:"permissions"`
 }
 
 func (g *GitHub) fetchRepo(ctx context.Context) (repoReply, error) {
@@ -419,23 +423,20 @@ func (g *GitHub) repoID(ctx context.Context) (string, Usage, error) {
 // measured: were it to lack the word, reading an empty repository would fail
 // with an error naming the 409, not pass as a repository with no refs.
 func (g *GitHub) matching(ctx context.Context, prefix string) ([]Ref, int, error) {
-	path := g.repoPath("git", "matching-refs", refPath(prefix)) + fmt.Sprintf("?per_page=%d", refPageSize)
+	path := g.repoPath("git", "matching-refs", refPath(prefix)) + fmt.Sprintf("?per_page=%d", listPageSize)
+	list := "the ref list under " + prefix
 	var refs []Ref
-	for pages := 1; ; pages++ {
-		reply, err := g.do(ctx, http.MethodGet, path, nil, g.requestTimeout, "")
-		if err != nil {
-			return nil, pages, err
-		}
+	pages, err := g.eachPage(ctx, path, list, func(n int, reply apiReply) error {
 		if reply.status == http.StatusConflict {
-			if pages > 1 {
-				return nil, pages, fmt.Errorf("github: the ref list under %s is incomplete: page %d: HTTP %d: %s", prefix, pages, reply.status, reply.message())
+			if n > 1 {
+				return fmt.Errorf("github: %s is incomplete: page %d: HTTP %d: %s", list, n, reply.status, reply.message())
 			}
 			if containsFold(reply.message(), "empty") {
-				return nil, pages, nil
+				return nil
 			}
 		}
 		if err := classify(reply, "ref read", time.Now()); err != nil {
-			return nil, pages, err
+			return err
 		}
 		var page []struct {
 			Ref    string `json:"ref"`
@@ -444,22 +445,42 @@ func (g *GitHub) matching(ctx context.Context, prefix string) ([]Ref, int, error
 			} `json:"object"`
 		}
 		if err := json.Unmarshal(reply.body, &page); err != nil {
-			return nil, pages, fmt.Errorf("github: the ref list is not a list of refs: %w", err)
+			return fmt.Errorf("github: the ref list is not a list of refs: %w", err)
 		}
 		for _, r := range page {
 			if strings.HasPrefix(r.Ref, prefix) {
 				refs = append(refs, Ref{Name: r.Ref, ID: r.Object.SHA})
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, pages, err
+	}
+	return refs, pages, nil
+}
+
+// eachPage reads the listing at path page by page, giving read each reply,
+// whatever its status, with its number from 1. It returns the requests it
+// made. list names the listing in an error.
+func (g *GitHub) eachPage(ctx context.Context, path, list string, read func(n int, reply apiReply) error) (int, error) {
+	for n := 1; ; n++ {
+		reply, err := g.do(ctx, http.MethodGet, path, nil, g.requestTimeout, "")
+		if err != nil {
+			return n, err
+		}
+		if err := read(n, reply); err != nil {
+			return n, err
+		}
 		next, err := g.nextPage(reply.header.Get("Link"))
 		if err != nil {
-			return nil, pages, fmt.Errorf("github: the ref list under %s is incomplete: %w", prefix, err)
+			return n, fmt.Errorf("github: %s is incomplete: %w", list, err)
 		}
 		if next == "" {
-			return refs, pages, nil
+			return n, nil
 		}
-		if pages >= maxRefPages {
-			return nil, pages, fmt.Errorf("github: the ref list under %s has more than %d pages", prefix, maxRefPages)
+		if n >= maxListPages {
+			return n, fmt.Errorf("github: %s has more than %d pages", list, maxListPages)
 		}
 		path = next
 	}
@@ -750,7 +771,7 @@ func (g *GitHub) updateRefs(ctx context.Context, updates []RefUpdate) (Usage, er
 	reply, err := g.do(ctx, http.MethodPost, "/graphql", body, g.requestTimeout, "")
 	usage.Requests++
 	if err == nil {
-		err = classifyGraphQL(reply, "updateRefs", time.Now())
+		err = classifyGraphQL(reply, "updateRefs", "GraphQL updateRefs", time.Now())
 	}
 	usage.Writes += writes(err)
 	return usage, err
