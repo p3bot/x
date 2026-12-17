@@ -457,7 +457,8 @@ func (b *starter) copy(ctx context.Context, plan startPlan, body []byte) error {
 // ended.
 const cleanupTimeout = 30 * time.Second
 
-// detached returns a context for cleanup, which ctx's end does not stop.
+// detached returns a context for what must still be done, which ctx's end does
+// not stop.
 func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 }

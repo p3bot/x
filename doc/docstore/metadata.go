@@ -261,8 +261,8 @@ func (r repo) attachments(ctx context.Context, t tree, doc Document) ([]Attachme
 // relation field, by field. Where a store's config.cue is missing or invalid, a
 // list that holds the id counts as a relation.
 //
-// A store that cannot be read hides nothing of the others: the links are then
-// theirs, and the error names it. The caller holds no lock.
+// A store that cannot be read, as no frozen one can, hides nothing of the others:
+// the links are then theirs, and the error names it. The caller holds no lock.
 func (s *Stores) backLinks(ctx context.Context, id string) (links []BackLinks, err error) {
 	ses, err := s.openSession(ctx, s.pick())
 	if err != nil {
@@ -284,6 +284,11 @@ func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks
 	// a reset mends, or the end of ctx.
 	stops := func(err error) bool {
 		return (errors.Is(err, docindex.ErrCorrupt) && !ses.recovered) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))
+	}
+	for _, st := range ses.reg.stores {
+		if st.frozen() {
+			unread = join(unread, errFrozen(st))
+		}
 	}
 	var read []string
 	for _, st := range ses.covered {

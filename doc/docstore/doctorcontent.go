@@ -98,7 +98,8 @@ func (d *doctor) readView(ctx context.Context, st Store, head string) (v *view, 
 		case docformat.ClassAttachment, docformat.ClassInvalid, docformat.ClassOwnerless:
 		}
 		v.files = append(v.files, f)
-		if f.Class == docformat.ClassDocument {
+		// A blobless clone lacks the rows of a frozen store.
+		if f.Class == docformat.ClassDocument && !st.frozen() {
 			file, err := docformat.RowPath(f.ID)
 			if err != nil {
 				return nil, nil, fmt.Errorf("docstore: %w", err)
@@ -899,7 +900,7 @@ func (d *doctor) checkRelations(e *exam) (out []CheckResult, unjudged int) {
 			seen := map[string]bool{}
 			for _, item := range e.view.rows[f.ID].row[spec.Name].Items() {
 				id, _ := item.Text()
-				if !docaddress.IsID(id) || seen[id] || len(d.docs[id]) > 0 {
+				if !docaddress.IsID(id) || seen[id] || len(d.docs[id]) > 0 || d.frozenIDs[id] {
 					continue
 				}
 				seen[id] = true

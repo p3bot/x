@@ -13,6 +13,7 @@ import (
 	"github.com/p3bot/x/clikit/filelock"
 	"github.com/p3bot/x/clikit/xdg"
 	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/git/githost"
 )
 
@@ -26,44 +27,37 @@ type NewLocalStore struct {
 	Schema docformat.Schema
 }
 
-// CreatedStore is a store that InitLocal created.
+// CreatedStore is a store that InitLocal or InitHosted created.
 type CreatedStore struct {
 	Store Store
 	// Path is its repository.
 	Path string
-	// Commit is its first commit, which holds only config.cue.
+	// Commit is the commit that added its config.cue, and nothing else.
 	Commit string
 	Cost   githost.Cost
+	// Visibility is who can read the repository, so that a caller can warn of a
+	// public store. A local store is private.
+	Visibility githost.Visibility
 }
 
 // InitLocal creates a store in a new repository on this machine and registers
 // it. A failure leaves neither, unless it came after the store was registered,
 // which leaves both and carries the CreatedStore with fault.WithResult.
 func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore, err error) {
-	if err := checkStoreName("store name", n.Name); err != nil {
+	config, err := newConfig(n.Name, n.Alias, n.Schema)
+	if err != nil {
 		return CreatedStore{}, err
 	}
-	if n.Alias != "" {
-		if err := checkStoreName("alias", n.Alias); err != nil {
-			return CreatedStore{}, err
-		}
-	}
-	config, err := docformat.EncodeConfig(docformat.Config{Name: n.Name, Schema: n.Schema})
-	if err != nil {
-		return CreatedStore{}, invalidArgument("the field schema is not valid: "+err.Error(), "correct the schema").WithCause(err)
-	}
+	aliasFix := s.settings.Vocabulary.aliasNewFix(s.settings.Vocabulary.StoreInit, n.Name)
 
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
 		return CreatedStore{}, err
 	}
-	if err := s.checkNew(reg, n.Name, n.Alias); err != nil {
+	if err := s.checkNew(reg, n.Name, n.Alias, aliasFix); err != nil {
 		return CreatedStore{}, err
 	}
-	st := Store{Name: n.Name, Alias: n.Alias, Backend: BackendLocal}
-	// The key is not minted yet, and "" is no other store's.
-	with := reg.with(st)
-	author, err := s.identity(ctx, with, with.byKey(""))
+	st, author, err := s.prepareNew(ctx, reg, Store{Name: n.Name, Alias: n.Alias, Backend: BackendLocal})
 	if err != nil {
 		return CreatedStore{}, err
 	}
@@ -84,7 +78,7 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 	// The repository is built outside the Layout lock, so another process may
 	// have taken the name since.
 	reg, err = s.updateRegistry(ctx, func(reg registry) (registry, error) {
-		if err := s.checkNew(reg, n.Name, n.Alias); err != nil {
+		if err := s.checkNew(reg, n.Name, n.Alias, aliasFix); err != nil {
 			return registry{}, err
 		}
 		return reg.with(st), nil
@@ -92,12 +86,50 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 	if err != nil && !reg.has(st.Key) {
 		return CreatedStore{}, err
 	}
-	created := CreatedStore{Store: reg.byKey(st.Key), Path: r.dir, Commit: commit, Cost: cost}
+	created := CreatedStore{Store: reg.byKey(st.Key), Path: r.dir, Commit: commit, Cost: cost, Visibility: githost.VisibilityPrivate}
 	if err != nil {
 		err = fmt.Errorf("store %s is created, but not cleanly: %w", created.Store.AddressName, err)
 		return created, fault.WithResult(err, created)
 	}
 	return created, nil
+}
+
+// newConfig is the config.cue of a new store, once its name, alias, and schema
+// are checked.
+func newConfig(name, alias string, schema docformat.Schema) ([]byte, error) {
+	if err := checkStoreName("store name", name); err != nil {
+		return nil, err
+	}
+	if err := checkNewAlias(alias); err != nil {
+		return nil, err
+	}
+	config, err := docformat.EncodeConfig(docformat.Config{Name: name, Schema: schema})
+	if err != nil {
+		return nil, invalidArgument("the field schema is not valid: "+err.Error(), "correct the schema").WithCause(err)
+	}
+	return config, nil
+}
+
+// checkNewAlias checks the form of a new store's alias, which may be empty.
+func checkNewAlias(alias string) error {
+	if alias == "" {
+		return nil
+	}
+	return checkStoreName("alias", alias)
+}
+
+// prepareNew returns a store that has no key yet as it would be addressed, and
+// the author of its first commit. It is READONLY where this machine refuses
+// writes to a store of that name.
+func (s *Stores) prepareNew(ctx context.Context, reg registry, st Store) (Store, gitcli.Signature, error) {
+	with := reg.with(st)
+	// No registered store has the empty key.
+	st = with.byKey("")
+	if s.settings.store(with, st).ReadOnly {
+		return Store{}, gitcli.Signature{}, s.errReadOnlyMachine(st)
+	}
+	author, err := s.identity(ctx, with, st)
+	return st, author, err
 }
 
 // discardRepo removes the repository of a store whose init failed. The registry
@@ -111,21 +143,29 @@ func (s *Stores) discardRepo(key string) error {
 }
 
 // makeRepoDir mints the key of a new store and creates its empty repository
-// directory, which reserves the key. A key that is taken is an error, not a
-// retry: random ids are too many for chance to repeat one.
+// directory, which reserves the key.
 func (s *Stores) makeRepoDir(reg registry, name string) (string, error) {
 	if err := xdg.Ensure(s.layout.reposDir()); err != nil {
 		return "", fmt.Errorf("docstore: %w", err)
 	}
+	return s.reserveKey(reg, name, func(dir string) error { return os.Mkdir(dir, 0o700) })
+}
+
+// reserveKey mints the key of a new store, and has reserve put its repository
+// directory in place, which must fail when there is one. A key that is taken is
+// an error, not a retry: random ids are too many for chance to repeat one.
+func (s *Stores) reserveKey(reg registry, name string, reserve func(dir string) error) (string, error) {
 	id, err := docformat.MintID(s.rand)
 	if err != nil {
 		return "", fmt.Errorf("docstore: %w", err)
 	}
 	key := name + "-" + id
-	if !reg.has(key) {
-		err = os.Mkdir(s.layout.repoDir(key), 0o700)
+	taken := reg.has(key)
+	if !taken {
+		err = reserve(s.layout.repoDir(key))
+		taken = errors.Is(err, fs.ErrExist)
 	}
-	if reg.has(key) || errors.Is(err, fs.ErrExist) {
+	if taken {
 		return "", fmt.Errorf("docstore: the new store key %s is already taken, so the random source may be repeating itself", key)
 	}
 	if err != nil {

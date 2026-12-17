@@ -44,6 +44,14 @@ func (e *Error) Details() [][2]string { return slices.Clone(e.details) }
 // ExitCode returns the exit code of the Code that built e.
 func (e *Error) ExitCode() int { return e.code.exit }
 
+// WithFix returns a copy of e with another fix, for a caller that knows the
+// next action better than the package that raised e.
+func (e *Error) WithFix(fix string) *Error {
+	c := *e
+	c.fix = fix
+	return &c
+}
+
 // WithValidValues returns a copy of e that lists the accepted values.
 func (e *Error) WithValidValues(values ...string) *Error {
 	c := *e

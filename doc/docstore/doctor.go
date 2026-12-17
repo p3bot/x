@@ -129,6 +129,9 @@ func FoldChecks(results []CheckResult) error {
 // Doctor checks this machine's state and every registered store, and reports what
 // it finds as data. Its only error is the end of ctx.
 //
+// The documents and locks of a hosted store are not judged yet, as this version
+// neither writes nor syncs one.
+//
 // It only reads: it takes no lock and migrates nothing, so what other commands do
 // meanwhile can show in a result. A store forgotten while it runs is left out.
 func (s *Stores) Doctor(ctx context.Context) (Health, error) {
@@ -151,8 +154,12 @@ type doctor struct {
 	noGit bool
 	// exams is the registered stores as they were read, by name.
 	exams []*exam
-	// docs is the registered documents of every store that could be read, by id.
+	// docs is the documents of every store that could be read and is not frozen,
+	// by id. Only these are judged.
 	docs map[string][]located
+	// frozenIDs is the ids of the documents of frozen stores, which a relation
+	// can name.
+	frozenIDs map[string]bool
 	// unwritable is the paths that already have a result for it.
 	unwritable map[string]bool
 }
@@ -342,13 +349,17 @@ func (d *doctor) examine(ctx context.Context, reg registry) {
 			d.exams = kept
 		}
 	}
-	d.docs = map[string][]located{}
+	d.docs, d.frozenIDs = map[string][]located{}, map[string]bool{}
 	for _, e := range d.exams {
 		if e.view == nil {
 			continue
 		}
 		for _, f := range e.view.docs {
-			if f.ID != "" {
+			switch {
+			case f.ID == "":
+			case e.st.frozen():
+				d.frozenIDs[f.ID] = true
+			default:
 				d.docs[f.ID] = append(d.docs[f.ID], located{e, f})
 			}
 		}
@@ -416,7 +427,7 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 	if e.configErr != nil {
 		out = append(out, d.badConfig(e))
 	}
-	if e.view != nil {
+	if e.view != nil && !e.st.frozen() {
 		out = append(out, d.checkFiles(e)...)
 		out = append(out, d.checkNames(e)...)
 		out = append(out, d.checkRows(e)...)
@@ -452,7 +463,7 @@ func (d *doctor) badConfig(e *exam) CheckResult {
 		r.Level = LevelWarning
 		// The fix of an invalid config is a checkout, which this machine refuses. A
 		// missing one is restored with git.
-		if hasCode(e.configErr, CodeStoreConfigInvalid) {
+		if hasCode(e.configErr, CodeStoreConfigInvalid) && !e.st.frozen() {
 			r.Fix = steps(append(d.obstacles(e, ""), r.Fix)...)
 		}
 	}

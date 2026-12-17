@@ -122,10 +122,16 @@ func (w *branchWriter) submit(ctx context.Context, head, commit, what, check str
 	case err != nil:
 		return false, err
 	case cause != nil:
-		return false, fault.CodeUpstreamError.New(
-			fmt.Sprintf("whether %s landed cannot be told, so it may have: %v", what, cause), check).WithCause(cause)
+		return false, errUnresolved(what, check, cause)
 	}
 	return !lost, nil
+}
+
+// errUnresolved is the error of a write of what that may have landed, with the
+// fix check.
+func errUnresolved(what, check string, cause error) error {
+	return fault.CodeUpstreamError.New(
+		fmt.Sprintf("whether %s landed cannot be told, so it may have: %v", what, cause), check).WithCause(cause)
 }
 
 // transact reports a lost branch, or why the write is unresolved.

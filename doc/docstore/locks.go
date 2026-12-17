@@ -73,7 +73,7 @@ type LockState struct {
 }
 
 // GetLock reads the lock of the document that in names. A full id that names no
-// document, but a lock in a registered store, is that lock.
+// document, but a lock in a registered local store, is that lock.
 func (s *Stores) GetLock(ctx context.Context, in Input) (LockState, error) {
 	found, err := s.findLock(ctx, in, AcceptFind)
 	return found.LockState, err
@@ -160,7 +160,8 @@ func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (foundLo
 }
 
 // lockByID finds a lock whose id names no document. missing is the error when no
-// store has one.
+// store has one. A frozen store is not asked: this version takes no lock there,
+// and cannot read one.
 func (s *Stores) lockByID(ctx context.Context, id string, missing error) (foundLock, error) {
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
@@ -168,6 +169,9 @@ func (s *Stores) lockByID(ctx context.Context, id string, missing error) (foundL
 	}
 	var unread error
 	for _, st := range reg.stores {
+		if st.frozen() {
+			continue
+		}
 		out := foundLock{LockState: LockState{Store: st}, settings: s.settings.store(reg, st)}
 		if err := s.readLock(ctx, &out, id); err != nil {
 			unread = join(unread, fmt.Errorf("store %s: %w", st.AddressName, err))

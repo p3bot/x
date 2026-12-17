@@ -51,6 +51,15 @@ const (
 
 var gitHubName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
+// ValidateGitHubName reports whether name can be a GitHub owner or repository
+// name. GitHub compares both without case.
+func ValidateGitHubName(name string) error {
+	if !gitHubName.MatchString(name) || name == "." || name == ".." {
+		return fmt.Errorf("githost: %q is not a GitHub owner or repository name", name)
+	}
+	return nil
+}
+
 // GitHub is a repository on GitHub, reached through its REST and GraphQL
 // APIs: REST for objects and ref reads, GraphQL updateRefs for atomic
 // compare-and-swap ref updates, and git for clones, fetches, and the first
@@ -99,8 +108,8 @@ type GitHubOptions struct {
 // It reaches no host.
 func NewGitHub(ctx context.Context, owner, repo string, opts GitHubOptions) (*GitHub, error) {
 	for _, n := range []string{owner, repo} {
-		if !gitHubName.MatchString(n) || n == "." || n == ".." {
-			return nil, fmt.Errorf("githost: %q is not a GitHub owner or repository name", n)
+		if err := ValidateGitHubName(n); err != nil {
+			return nil, err
 		}
 	}
 	api, err := baseURL(opts.APIURL, DefaultGitHubAPIURL)

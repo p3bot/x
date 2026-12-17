@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/filelock"
@@ -197,11 +198,12 @@ func (ses *session) keys() []string {
 }
 
 // pick returns a cover of the stores the inputs name, each once, or of every
-// registered store when there are none.
+// registered store when there are none. A frozen store, whose documents cannot be
+// read, is left out of every store, and refused when it is named.
 func (s *Stores) pick(inputs ...string) func(registry) ([]Store, error) {
 	return func(reg registry) ([]Store, error) {
 		if len(inputs) == 0 {
-			return reg.stores, nil
+			return slices.DeleteFunc(slices.Clone(reg.stores), Store.frozen), nil
 		}
 		var picked []Store
 		seen := map[string]bool{}
@@ -209,6 +211,9 @@ func (s *Stores) pick(inputs ...string) func(registry) ([]Store, error) {
 			st, err := s.findStore(reg, input)
 			if err != nil {
 				return nil, err
+			}
+			if st.frozen() {
+				return nil, errFrozen(st)
 			}
 			if !seen[st.Key] {
 				seen[st.Key] = true
@@ -228,11 +233,12 @@ type ReindexOutcome struct {
 }
 
 // Reindex rebuilds the index of the stores named, by name or alias, or of every
-// registered store when none is. A damaged index file is first replaced, and the
-// next read of each other store then rebuilds that store too. Every store is
-// tried, and each one's failure is in its outcome: the error is only for what
-// stopped them all, such as the end of ctx. It then carries the outcomes of the
-// stores already tried, if any, with fault.WithResult.
+// registered store when none is. That leaves out hosted stores, which this
+// version cannot index, and naming one is refused. A damaged index file is first
+// replaced, and the next read of each other store then rebuilds that store too.
+// Every store is tried, and each one's failure is in its outcome: the error is
+// only for what stopped them all, such as the end of ctx. It then carries the
+// outcomes of the stores already tried, if any, with fault.WithResult.
 func (s *Stores) Reindex(ctx context.Context, stores ...string) (outcomes []ReindexOutcome, err error) {
 	ses, err := s.openSession(ctx, s.pick(stores...))
 	if err != nil {

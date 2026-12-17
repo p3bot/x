@@ -113,6 +113,10 @@ func (d *doctor) staged(e *exam, f viewFile, commands ...string) string {
 // readLocks lists the store's locks when a check needs them, and reports whether
 // it did.
 func (d *doctor) readLocks(ctx context.Context, e *exam, recs []record) bool {
+	// A frozen store takes no checkout, and this version cannot list its locks.
+	if e.st.frozen() {
+		return false
+	}
 	s := d.stores
 	locked := slices.ContainsFunc(recs, func(r record) bool { return r.Token != "" })
 	if s.settings.LockAgeWarning <= 0 && !locked {

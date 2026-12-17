@@ -160,7 +160,8 @@ type Paging = docindex.Paging
 // ListRequest is a listing of one directory.
 type ListRequest struct {
 	// Dir is an address, store:dir, or store: for the top of the store. Empty
-	// is the top of every registered store.
+	// is the top of every registered store but the hosted ones, whose documents
+	// this version cannot read. Naming one of those is refused.
 	Dir string
 	// Recursive lists every document below Dir, and no directories.
 	Recursive bool
@@ -217,7 +218,8 @@ type SearchRequest struct {
 	// Terms is plain words, never a query language. A match holds every one.
 	Terms string
 	// Stores limits the search to the stores named, by name or alias. Empty is
-	// every registered store.
+	// every registered store but the hosted ones, whose documents this version
+	// cannot read. Naming one of those is refused.
 	Stores []string
 	Paging
 }

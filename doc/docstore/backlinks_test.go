@@ -114,6 +114,27 @@ func TestDeleteThatItsOwnIndexCannotFollow(t *testing.T) {
 	}
 }
 
+func TestBackLinksBesideAHostedStore(t *testing.T) {
+	s, _, _ := linkedStores(t)
+	hosted(t, s, "team", "acme", map[string]string{".docstore/config.cue": configWith("team", docformat.PolicyExclusive, testFields)})
+	m, err := s.MetaGet(t.Context(), Input{Text: idA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.BackLinks) != 1 || addresses(m.BackLinks[0].Documents) != "far:links near:links" {
+		t.Errorf("back-links = %+v, want those of the local stores", m.BackLinks)
+	}
+	wantUnread(t, m.BackLinksErr, "team")
+	out, err := s.Delete(t.Context(), Input{Text: idA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := addresses(out.ReferencedBy); got != "far:links near:links" {
+		t.Errorf("referenced by %q", got)
+	}
+	wantUnread(t, out.BackLinksErr, "team")
+}
+
 func TestBackLinksEndWithTheirContext(t *testing.T) {
 	s, _, _ := linkedStores(t)
 	ctx, cancel := context.WithCancel(t.Context())

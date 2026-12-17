@@ -22,10 +22,13 @@ type repo struct {
 	store string
 	dir   string
 	git   *gitcli.Git
+	// repair is the fix of a repository that git cannot read.
+	repair string
 }
 
 func (s *Stores) repo(st Store) repo {
-	return repo{store: st.AddressName, dir: s.layout.repoDir(st.Key), git: s.git}
+	dir := s.layout.repoDir(st.Key)
+	return repo{store: st.AddressName, dir: dir, git: s.git, repair: s.settings.Vocabulary.repairFix(st, dir)}
 }
 
 func (r repo) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
@@ -43,8 +46,7 @@ func (r repo) read(ctx context.Context, stdin io.Reader, args ...string) ([]byte
 }
 
 // unreadable is err as STORE_UNREADABLE, unless it has a code of its own or the
-// context ended. The fix never offers to forget the store: a local store's
-// repository is its only copy.
+// context ended.
 func (r repo) unreadable(err error) error {
 	var coded fault.Coder
 	if errors.As(err, &coded) ||
@@ -52,9 +54,7 @@ func (r repo) unreadable(err error) error {
 		return err
 	}
 	return CodeStoreUnreadable.New(
-		fmt.Sprintf("the repository of store %s at %s cannot be read: %v", r.store, r.dir, err),
-		"ask the user to check the repository at "+r.dir+", and to restore it from a backup if it is damaged; "+
-			"until then, name another store in the command to avoid this one").WithCause(err)
+		fmt.Sprintf("the repository of store %s at %s cannot be read: %v", r.store, r.dir, err), r.repair).WithCause(err)
 }
 
 // head returns the commit at the head of the content branch. Every other read
@@ -74,6 +74,42 @@ func (r repo) head(ctx context.Context) (string, error) {
 	}
 	return head, nil
 }
+
+// branch returns the content branch, which HEAD names, and where it is. Unlike
+// head it accepts a repository with no commits, where the branch is absent.
+func (r repo) branch(ctx context.Context) (string, githost.RefValue, error) {
+	out, err := r.run(ctx, nil, "symbolic-ref", "HEAD")
+	if err != nil {
+		return "", githost.RefValue{}, err
+	}
+	ref := strings.TrimSpace(string(out))
+	if out, err = r.run(ctx, nil, "for-each-ref", "--format=%(objectname)", ref); err != nil {
+		return "", githost.RefValue{}, err
+	}
+	if id := strings.TrimSpace(string(out)); id != "" {
+		return ref, githost.At(id), nil
+	}
+	return ref, githost.Absent(), nil
+}
+
+// entry returns the mode and the object id that commit holds at p, a path from
+// the top of the repository, or "" for both when it holds nothing there. It
+// reads trees alone, which a blobless clone has.
+func (r repo) entry(ctx context.Context, commit, p string) (mode, id string, err error) {
+	out, err := r.run(ctx, nil, "ls-tree", commit, "--", p)
+	if err != nil || len(out) == 0 {
+		return "", "", err
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) < 3 {
+		return "", "", fmt.Errorf("ls-tree printed %q", out)
+	}
+	return fields[0], fields[2], nil
+}
+
+// isRegular reports whether a tree entry's mode is a regular file's. As for a
+// document, a symlink is not one.
+func isRegular(mode string) bool { return strings.HasPrefix(mode, "100") }
 
 // blob reads the file at p, relative to .docstore/, at commit.
 func (r repo) blob(ctx context.Context, commit, p string) ([]byte, error) {
@@ -148,20 +184,25 @@ func (s *Stores) config(ctx context.Context, st Store, commit string) ([]byte, e
 		return nil, fmt.Errorf("find the last config.cue of store %s: %w", st.AddressName, err)
 	}
 	fix := "ask the user to restore " + configPath + " on the host or with git"
-	if st.Backend == BackendLocal {
+	if !st.frozen() {
 		fix = "ask the user to restore " + configPath + " with git in " + r.dir
 	}
 	if last != "" {
 		fix += ", from commit " + last + ", the last that held it"
 	}
+	if st.frozen() {
+		fix += "; then " + s.settings.Vocabulary.reregisterFix(st)
+	}
 	return nil, CodeStoreConfigMissing.New(fmt.Sprintf("store %s has no config.cue", st.AddressName), fix)
 }
 
-// holdsConfig reports whether commit holds config.cue as a regular file. As for
-// a document, a symlink in its place is not one.
+// holdsConfig reports whether commit holds config.cue as a regular file.
 func (r repo) holdsConfig(ctx context.Context, commit string) (bool, error) {
-	entry, err := r.read(ctx, nil, "ls-tree", commit, "--", configPath)
-	return strings.HasPrefix(string(entry), "100"), err
+	mode, _, err := r.entry(ctx, commit, configPath)
+	if err != nil {
+		return false, r.unreadable(err)
+	}
+	return isRegular(mode), nil
 }
 
 // lastConfigCommit returns the last commit before head that held config.cue,
@@ -192,9 +233,14 @@ func (r repo) lastConfigCommit(ctx context.Context, head string) (string, error)
 func (s *Stores) decodeConfig(st Store, src []byte) (docformat.Config, error) {
 	cfg, err := docformat.DecodeConfig(src)
 	if err != nil {
+		v := s.settings.Vocabulary
+		fix := v.configInvalidFix(st.AddressName)
+		if st.frozen() {
+			fix = "ask the user to correct " + configPath + " in " + st.Repo.String() + " with git or on the host; then " +
+				v.reregisterFix(st)
+		}
 		return docformat.Config{}, CodeStoreConfigInvalid.New(
-			fmt.Sprintf("the config of store %s is not valid: %v", st.AddressName, err),
-			s.settings.Vocabulary.configInvalidFix(st.AddressName)).WithCause(err)
+			fmt.Sprintf("the config of store %s is not valid: %v", st.AddressName, err), fix).WithCause(err)
 	}
 	return cfg, nil
 }

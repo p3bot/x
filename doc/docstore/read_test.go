@@ -158,20 +158,31 @@ func TestAmbiguousOrder(t *testing.T) {
 	for _, name := range []string{"beta", "alpha"} {
 		commitDocs(t, s, initStore(t, s, name, ""), map[string]string{"notes/" + idA + "-plan.md": name})
 	}
-	ask := func(input, remote string) []string {
-		_, err := s.Get(t.Context(), Input{Text: input, Remote: remote})
-		return wantCode(t, err, "AMBIGUOUS", 2).ValidValues
-	}
 	local := []string{"alpha:notes/plan", "beta:notes/plan"}
 	for _, remote := range []string{"", "git@github.com:p3bot/x.git"} {
-		if got := ask("plan", remote); !slices.Equal(got, local) {
-			t.Errorf("candidates with remote %q = %v, want %v", remote, got, local)
+		// An id in several stores is ordered as a fragment is.
+		for _, input := range []string{"plan", idA} {
+			_, err := s.Get(t.Context(), Input{Text: input, Remote: remote})
+			if got := wantCode(t, err, "AMBIGUOUS", 2).ValidValues; !slices.Equal(got, local) {
+				t.Errorf("%s with remote %q = %v, want %v", input, remote, got, local)
+			}
 		}
 	}
+}
 
-	hosted(t, s, "zeta", "P3bot", map[string]string{".docstore/notes/" + idA + "-plan.md": "zeta"})
-	first := append([]string{"zeta:notes/plan"}, local...)
-	last := append(slices.Clone(local), "zeta:notes/plan")
+// No lookup finds a document of a hosted store yet, so the order is asked for
+// directly.
+func TestAmbiguousOrderPutsTheRemotesOwnerFirst(t *testing.T) {
+	var found []Document
+	for _, st := range []Store{
+		{Name: "beta", AddressName: "beta", Backend: BackendLocal},
+		{Name: "zeta", AddressName: "zeta", Backend: BackendGitHub, Repo: Repo{Host: "github.com", Owner: "P3bot", Name: "kb"}},
+		{Name: "alpha", AddressName: "alpha", Backend: BackendLocal},
+	} {
+		found = append(found, Document{Store: st, Address: address(st, "notes/plan"), ID: idA})
+	}
+	first := []string{"zeta:notes/plan", "alpha:notes/plan", "beta:notes/plan"}
+	last := []string{"alpha:notes/plan", "beta:notes/plan", "zeta:notes/plan"}
 	for remote, want := range map[string][]string{
 		"https://github.com/p3bot/x.git": first,
 		"git@GitHub.com:p3BOT/x.git":     first,
@@ -179,11 +190,8 @@ func TestAmbiguousOrder(t *testing.T) {
 		"https://gitlab.com/p3bot/x.git": last,
 		"":                               last,
 	} {
-		// An id in several stores is ordered as a fragment is.
-		for _, input := range []string{"plan", idA} {
-			if got := ask(input, remote); !slices.Equal(got, want) {
-				t.Errorf("%s with remote %q = %v, want %v", input, remote, got, want)
-			}
+		if got := wantCode(t, ambiguous("plan", remote, found), "AMBIGUOUS", 2).ValidValues; !slices.Equal(got, want) {
+			t.Errorf("candidates with remote %q = %v, want %v", remote, got, want)
 		}
 	}
 }

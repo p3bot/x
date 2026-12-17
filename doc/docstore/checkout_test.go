@@ -126,6 +126,8 @@ type hooks struct {
 	// transact replaces a transaction; call runs the real one.
 	transact func(tx githost.Transaction, call func() (string, githost.Usage, error)) (string, githost.Usage, error)
 	readRefs func() error
+	// push replaces a first push; call runs the real one.
+	push func(call func() (githost.Usage, error)) (githost.Usage, error)
 	// readLock fails the read of a lock.
 	readLock func() error
 }
@@ -145,6 +147,14 @@ func (h hooks) ReadRefs(ctx context.Context, names []string) (map[string]githost
 		}
 	}
 	return h.Driver.ReadRefs(ctx, names)
+}
+
+func (h hooks) PushFirstContent(ctx context.Context, p githost.FirstPush) (githost.Usage, error) {
+	call := func() (githost.Usage, error) { return h.Driver.PushFirstContent(ctx, p) }
+	if h.push == nil {
+		return call()
+	}
+	return h.push(call)
 }
 
 func (h hooks) ReadRefCommit(ctx context.Context, name string) (githost.Commit, bool, error) {
@@ -836,7 +846,7 @@ func TestListCheckoutsBesideAStoreThatCannotBeRead(t *testing.T) {
 func TestHostedStoresTakeNoCheckout(t *testing.T) {
 	s := newStores(t)
 	st := hosted(t, s, "acme", "acme", map[string]string{".docstore/config.cue": configWith("acme", "optimistic", ""), ".docstore/" + idA + "-plan.md": "plan"})
-	_, err := s.Checkout(t.Context(), Input{Text: "plan"})
+	_, err := s.Checkout(t.Context(), Input{Text: "acme:plan"})
 	wantCode(t, err, "INVALID_ARGUMENT", 2)
 	wantNothingLeft(t, s, st)
 }

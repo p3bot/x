@@ -28,8 +28,8 @@ func words(command string) gitlock.Template { return gitlock.Template{Words: str
 var kbVocabulary = Vocabulary{
 	Get: words("kb get"), Search: words("kb search"), List: words("kb list"), Checkouts: words("kb checkout"),
 	Checkin: words("kb checkin"), Discard: words("kb discard"), ConfigCheckout: words("kb store config checkout"),
-	StoreInit: words("kb store init --local"), StoreRegister: words("kb store register"),
-	StoreAlias: words("kb store alias"), StoreList: words("kb store list"), ConfigSet: words("kb config set"),
+	StoreInit: words("kb store init --local"), StoreInitHosted: words("kb store init"), StoreRegister: words("kb store register"),
+	StoreForget: words("kb store forget"), StoreAlias: words("kb store alias"), StoreList: words("kb store list"), ConfigSet: words("kb config set"),
 	Diff: words("kb diff"), LockRelease: gitlock.Template{Words: []string{"kb", "lock", "release"}, Flags: []string{"--force"}},
 	Checkout: words("kb checkout"), MetaGet: words("kb meta get"), MetaSet: words("kb meta set"), MetaRemove: words("kb meta remove"), Reindex: words("kb reindex"), Order: words("kb order"), Move: words("kb move"), Delete: gitlock.Template{Words: []string{"kb", "delete"}, Flags: []string{"--force"}},
 	AliasFlag: "--alias", AttachNameFlag: "--name",
@@ -134,6 +134,21 @@ func TestInitLocalRefusals(t *testing.T) {
 	}
 	if after := snapshot(t, s.layout); !reflect.DeepEqual(before, after) {
 		t.Error("a refused init changed the Layout")
+	}
+}
+
+func TestInitLocalOfAReadOnlyName(t *testing.T) {
+	s := newStores(t)
+	s.settings.Vocabulary = kbVocabulary
+	s.settings.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}, "short": {ReadOnly: true}}
+	for _, n := range []NewLocalStore{{Name: "scratch"}, {Name: "other", Alias: "short"}} {
+		_, err := s.InitLocal(t.Context(), n)
+		if p := wantCode(t, err, "READONLY", 4); !strings.Contains(p.Fix, "ask the user") {
+			t.Errorf("fix = %q", p.Fix)
+		}
+	}
+	if dirs := repoDirs(t, s); len(dirs) != 0 || len(registered(t, s)) != 0 {
+		t.Errorf("a refused init left %v", dirs)
 	}
 }
 

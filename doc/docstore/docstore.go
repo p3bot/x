@@ -40,7 +40,12 @@ type Options struct {
 	Settings Settings
 	// Git is the process state git runs with. Its zero value finds no git.
 	Git gitcli.Env
-	// Trace receives an event after each git invocation; nil is silent.
+	// GitHost is the process state hosted stores are reached with: the token,
+	// the proxy, and the CA bundle. Its zero value has no token, so an operation
+	// that needs the host is UNAUTHENTICATED.
+	GitHost githost.Env
+	// Trace receives an event after each git invocation and each request to a
+	// host; nil is silent.
 	Trace githost.Trace
 	// Host and PID say where a checkout lock was taken. An operation that takes
 	// a lock fails when Host is empty.
@@ -59,11 +64,13 @@ type Options struct {
 // Layout's state format, and fails with UPGRADE_REQUIRED, touching nothing,
 // when a newer version of this module wrote it.
 type Stores struct {
-	layout     Layout
-	settings   Settings
-	env        gitcli.Env
-	git        *gitcli.Git
-	trace      githost.Trace
+	layout   Layout
+	settings Settings
+	env      gitcli.Env
+	git      *gitcli.Git
+	trace    githost.Trace
+	// gitHub is how a GitHub repository is reached. Only tests set its URLs.
+	gitHub     githost.GitHubOptions
 	host       string
 	pid        int
 	now        func() time.Time
@@ -102,6 +109,7 @@ func New(opts Options) (*Stores, error) {
 		env:        opts.Git,
 		git:        git,
 		trace:      opts.Trace,
+		gitHub:     githost.GitHubOptions{Env: opts.GitHost, Trace: opts.Trace},
 		host:       opts.Host,
 		pid:        opts.PID,
 		now:        opts.Now,

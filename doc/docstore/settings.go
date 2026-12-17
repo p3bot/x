@@ -37,7 +37,8 @@ type Settings struct {
 type StoreSettings struct {
 	SyncTTL  *time.Duration
 	Identity gitcli.Identity
-	// ReadOnly refuses every write to the store on this machine.
+	// ReadOnly refuses every write to the store on this machine, its creation
+	// included.
 	ReadOnly bool
 }
 
@@ -137,8 +138,14 @@ type Vocabulary struct {
 	// ConfigCheckout checks out a store's config.cue.
 	ConfigCheckout gitlock.Template
 	// StoreInit creates a local store, and takes its name.
-	StoreInit     gitlock.Template
+	StoreInit gitlock.Template
+	// StoreInitHosted creates a store in a hosted repository, and takes the
+	// repository as host/owner/repo.
+	StoreInitHosted gitlock.Template
+	// StoreRegister takes a repository as host/owner/repo.
 	StoreRegister gitlock.Template
+	// StoreForget takes a store.
+	StoreForget gitlock.Template
 	// StoreAlias takes a store and its new alias.
 	StoreAlias gitlock.Template
 	// StoreList takes no label.
@@ -150,8 +157,8 @@ type Vocabulary struct {
 	// identity are author.name and author.email, and the same under
 	// stores.<name>. for one store.
 	ConfigSet gitlock.Template
-	// AliasFlag is the flag by which StoreInit and StoreRegister take an
-	// alias, such as "--alias".
+	// AliasFlag is the flag by which StoreInit, StoreInitHosted, and
+	// StoreRegister take an alias, such as "--alias".
 	AliasFlag string
 	// AttachNameFlag is the flag by which the tool's attach command takes the
 	// attachment's name, such as "--name".
@@ -204,12 +211,65 @@ func (v Vocabulary) checkedOutFix() string {
 		command(v.Checkouts, "", "list the checkouts") + ")"
 }
 
-func (v Vocabulary) aliasNewFix(name string) string {
+// aliasNewFix is the fix of a new store whose name is taken. t is the command
+// that adds the store, and label what it takes.
+func (v Vocabulary) aliasNewFix(t gitlock.Template, label string) string {
 	if v.AliasFlag == "" {
 		return "give the new store an alias for this machine"
 	}
 	return "give the new store an alias for this machine: " +
-		command(v.StoreInit, name+" "+v.AliasFlag+" <alias>", "repeat the command with "+v.AliasFlag+" <alias>")
+		command(t, label+" "+v.AliasFlag+" <alias>", "repeat the command with "+v.AliasFlag+" <alias>")
+}
+
+func (v Vocabulary) registerFix(repo Repo) string {
+	return command(v.StoreRegister, repo.String(), "register "+repo.String())
+}
+
+// repairFix is the fix of a store whose repository in dir git cannot read. A
+// hosted store's is a clone, which a new one replaces. A local store's is its
+// only copy, so its fix never offers to forget the store.
+func (v Vocabulary) repairFix(st Store, dir string) string {
+	if st.Backend == BackendLocal {
+		return "ask the user to check the repository at " + dir + ", and to restore it from a backup if it is damaged; " +
+			"until then, name another store in the command to avoid this one"
+	}
+	// A broken clone cannot take a checkin, and a store with a checkout cannot be
+	// forgotten.
+	return "replace the clone: if the store has an open checkout, first copy its files elsewhere and " +
+		command(v.Discard, "<path>", "discard it") + "; then " + v.reregisterFix(st)
+}
+
+// reregisterFix replaces a hosted store's clone with a new one, keeping its
+// alias.
+func (v Vocabulary) reregisterFix(st Store) string {
+	register := v.registerFix(st.Repo)
+	switch {
+	case st.Alias == "":
+	case v.AliasFlag == "":
+		register += " with the alias " + st.Alias
+	default:
+		register += " " + v.AliasFlag + " " + st.Alias
+	}
+	return command(v.StoreForget, st.AddressName, "forget store "+st.AddressName+" on this machine") + ", and " + register
+}
+
+// clashAfterPushFix is the fix of a clash found once the store exists in its
+// repository, so that only a register is left to do.
+func (v Vocabulary) clashAfterPushFix(reg registry, st Store) string {
+	if other, ok := reg.aliasOwner(st.Name); ok {
+		return v.aliasOtherFix(other.Alias) + ", then " + v.registerFix(st.Repo)
+	}
+	if v.AliasFlag == "" {
+		return v.registerFix(st.Repo) + " with an alias for this machine that no store uses"
+	}
+	return "give the store an alias for this machine that no store uses: " +
+		command(v.StoreRegister, st.Repo.String()+" "+v.AliasFlag+" <alias>",
+			"register "+st.Repo.String()+" with "+v.AliasFlag+" <alias>")
+}
+
+func (v Vocabulary) noStoreFix(repo Repo) string {
+	return "ask the user whether to initialise a store there, since that pushes a commit to the default branch; only then " +
+		command(v.StoreInitHosted, repo.String(), "initialise a store in "+repo.String())
 }
 
 func (v Vocabulary) aliasOtherFix(store string) string {

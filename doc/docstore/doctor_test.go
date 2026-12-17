@@ -1199,10 +1199,8 @@ func TestDoctorQuotesCommittedText(t *testing.T) {
 func TestDoctorOfAHostedStore(t *testing.T) {
 	s, _ := aged(t, docformat.PolicyExclusive)
 	hosted(t, s, "web", "p3bot", map[string]string{".docstore/config.cue": "name: \"web\"\nfields: {}\n", ".docstore/pic.png": "x"})
-	h := doctorOf(t, s)
-	wantCodes(t, h, CheckOwnerlessFile, CheckIncomplete)
-	wantHolds(t, "fix", resultOf(t, h, CheckOwnerlessFile).Fix, "on the host")
-	wantHolds(t, "problem", resultOf(t, h, CheckIncomplete).Problem, "the store's locks")
+	// Neither the stray file nor the locks of a hosted store are judged.
+	wantCodes(t, doctorOf(t, s))
 }
 
 func TestDoctorLockThatNoCommandCanName(t *testing.T) {

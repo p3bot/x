@@ -41,6 +41,11 @@ func (r Repo) String() string {
 	return r.Host + "/" + r.Owner + "/" + r.Name
 }
 
+// same reports whether r and o are one repository.
+func (r Repo) same(o Repo) bool {
+	return strings.EqualFold(r.Host, o.Host) && strings.EqualFold(r.Owner, o.Owner) && strings.EqualFold(r.Name, o.Name)
+}
+
 // Store is a registered store.
 type Store struct {
 	// Key names everything kept for the store on this machine. It never
@@ -61,6 +66,11 @@ type Store struct {
 // NonPortable reports whether addresses of the store are written with its
 // alias, and so mean nothing on another machine.
 func (s Store) NonPortable() bool { return s.AddressName != s.Name }
+
+// frozen reports that nothing moves the head of the store's clone: this version
+// neither writes nor syncs a hosted store. No command, and no change on the host,
+// can fix what the clone holds, short of registering the repository again.
+func (s Store) frozen() bool { return s.Backend != BackendLocal }
 
 // registry is the registered stores by name, then key.
 type registry struct{ stores []Store }
@@ -173,9 +183,19 @@ func (r registry) aliasOwner(alias string) (Store, bool) {
 	return r.stores[i], true
 }
 
+// byRepo returns the store of a hosted repository, of which there is at most one.
+func (r registry) byRepo(repo Repo) (Store, bool) {
+	i := slices.IndexFunc(r.stores, func(s Store) bool { return s.Backend != BackendLocal && s.Repo.same(repo) })
+	if i < 0 {
+		return Store{}, false
+	}
+	return r.stores[i], true
+}
+
 // checkNew reports why a store of this name and alias cannot be added: names
-// and aliases are one input namespace, so each must mean one store.
-func (s *Stores) checkNew(r registry, name, alias string) error {
+// and aliases are one input namespace, so each must mean one store. aliasFix is
+// the fix of a name that is taken, which an alias settles.
+func (s *Stores) checkNew(r registry, name, alias, aliasFix string) error {
 	v := s.settings.Vocabulary
 	if other, ok := r.aliasOwner(name); ok {
 		return fault.CodeConflict.New(
@@ -183,7 +203,7 @@ func (s *Stores) checkNew(r registry, name, alias string) error {
 	}
 	if other, ok := r.nameOwner(name); ok && alias == "" {
 		return fault.CodeConflict.New(
-			fmt.Sprintf("a store named %q is already registered: %s", name, describe(other)), v.aliasNewFix(name))
+			fmt.Sprintf("a store named %q is already registered: %s", name, describe(other)), aliasFix)
 	}
 	if alias == "" {
 		return nil
@@ -330,6 +350,9 @@ func (s *Stores) loadRegistry(ctx context.Context) (_ registry, err error) {
 	return s.readRegistry()
 }
 
+// errKeepRegistry from a change leaves the registry file as it is.
+var errKeepRegistry = errors.New("the registry needs no change")
+
 // updateRegistry replaces the registry with what change makes of it, as one
 // step under the Layout lock. A registry returned with an error is in place.
 func (s *Stores) updateRegistry(ctx context.Context, change func(registry) (registry, error)) (_ registry, err error) {
@@ -342,9 +365,14 @@ func (s *Stores) updateRegistry(ctx context.Context, change func(registry) (regi
 	if err != nil {
 		return registry{}, err
 	}
-	if reg, err = change(reg); err != nil {
+	changed, err := change(reg)
+	if errors.Is(err, errKeepRegistry) {
+		return reg, nil
+	}
+	if err != nil {
 		return registry{}, err
 	}
+	reg = changed
 	err = s.writeRegistry(reg)
 	if err != nil && !errors.Is(err, atomicfile.ErrNotDurable) {
 		return registry{}, err

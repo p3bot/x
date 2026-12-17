@@ -286,8 +286,11 @@ func TestMarkPrinted(t *testing.T) {
 func TestErrorWithReturnsCopies(t *testing.T) {
 	base := fault.CodeConflict.New("busy", "wait")
 	cause := errors.New("cause")
-	_ = base.WithCause(cause).WithValidValues("a").WithRetryAfter("5s").WithDetails([2]string{"k", "v"})
-	if base.Unwrap() != nil || base.ValidValues() != nil || base.RetryAfter() != "" || base.Details() != nil {
+	if got := base.WithFix("retry").Fix(); got != "retry" {
+		t.Errorf("WithFix gave the fix %q", got)
+	}
+	_ = base.WithCause(cause).WithFix("retry").WithValidValues("a").WithRetryAfter("5s").WithDetails([2]string{"k", "v"})
+	if base.Fix() != "wait" || base.Unwrap() != nil || base.ValidValues() != nil || base.RetryAfter() != "" || base.Details() != nil {
 		t.Errorf("With methods mutated the receiver: %+v", base)
 	}
 	derived := base.WithCause(cause)

@@ -134,6 +134,8 @@ func NewFakeGitHub(t testing.TB, opts FakeGitHubOptions) *FakeGitHub {
 		f.dir, _ = BareWithTree(t, opts.Files)
 		if opts.SeedBranch != "" {
 			Run(t, f.dir, "branch", "--move", Branch, opts.SeedBranch)
+			// The move takes HEAD with it, where the host still names its default.
+			Run(t, f.dir, "symbolic-ref", "HEAD", "refs/heads/"+Branch)
 		}
 	} else {
 		f.dir = EmptyBare(t)

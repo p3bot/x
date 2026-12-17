@@ -40,7 +40,7 @@ func (r repo) tree(ctx context.Context, commit string) (tree, error) {
 		if len(f) != 3 {
 			return nil, r.unreadable(fmt.Errorf("ls-tree printed %q", entry))
 		}
-		if strings.HasPrefix(f[0], "100") {
+		if isRegular(f[0]) {
 			p = strings.TrimPrefix(p, docformat.StoreDir+"/")
 			t[p] = treeFile{path: p, mode: f[0], blob: f[2]}
 		}
@@ -170,7 +170,8 @@ type change struct {
 const fileMode = "100644"
 
 // withScratch runs f with a new empty directory, removed afterwards. The caller
-// holds the store's lock, so whatever is there was left by a process that died.
+// holds the store's lock, or is creating the store and alone knows its key, so
+// whatever is there was left by a process that died.
 func (s *Stores) withScratch(key string, f func(dir string) error) (err error) {
 	root := s.layout.scratchDir(key)
 	if err := os.RemoveAll(root); err != nil {
@@ -188,7 +189,8 @@ func (s *Stores) withScratch(key string, f func(dir string) error) (err error) {
 }
 
 // withChanges runs f with the path of a temporary index that holds commit's
-// tree with the changes made to it. The caller holds the store's lock.
+// tree with the changes made to it. An empty commit is the empty tree. The
+// caller may use withScratch.
 func (s *Stores) withChanges(ctx context.Context, st Store, commit string, changes []change, f func(index string) error) error {
 	r := s.repo(st)
 	var entries bytes.Buffer
@@ -207,10 +209,14 @@ func (s *Stores) withChanges(ctx context.Context, st Store, commit string, chang
 		}
 		fmt.Fprintf(&entries, "%s %s\t%s/%s\x00", mode, blob, docformat.StoreDir, c.path)
 	}
+	start := commit
+	if start == "" {
+		start = "--empty"
+	}
 	return s.withScratch(st.Key, func(dir string) error {
 		index := filepath.Join(dir, "index")
 		for _, cmd := range []gitcli.Command{
-			{Args: []string{"read-tree", commit}},
+			{Args: []string{"read-tree", start}},
 			{Args: []string{"update-index", "-z", "--index-info"}, Stdin: &entries},
 		} {
 			cmd.Dir, cmd.IndexFile = r.dir, index
@@ -222,8 +228,9 @@ func (s *Stores) withChanges(ctx context.Context, st Store, commit string, chang
 	})
 }
 
-// commit writes a commit that makes the changes on top of parent, and returns
-// its id. No ref names it yet. The caller holds the store's lock.
+// commit writes a commit that makes the changes on top of parent, or the first
+// commit of a history when parent is empty, and returns its id. No ref names it
+// yet. The caller may use withScratch.
 func (s *Stores) commit(ctx context.Context, st Store, parent string, changes []change, message string, author gitcli.Signature) (string, error) {
 	r := s.repo(st)
 	var id string
@@ -233,8 +240,12 @@ func (s *Stores) commit(ctx context.Context, st Store, parent string, changes []
 			return fmt.Errorf("write the tree of store %s: %w", st.AddressName, err)
 		}
 		author.When = s.now()
+		args := []string{"commit-tree", strings.TrimSpace(string(tree))}
+		if parent != "" {
+			args = append(args, "-p", parent)
+		}
 		out, err := r.git.Run(ctx, gitcli.Command{
-			Dir: r.dir, Args: []string{"commit-tree", strings.TrimSpace(string(tree)), "-p", parent},
+			Dir: r.dir, Args: args,
 			Stdin: strings.NewReader(message), Author: &author, Committer: &author,
 		})
 		if err != nil {

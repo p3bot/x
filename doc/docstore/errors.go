@@ -82,6 +82,13 @@ func invalidArgument(message, fix string) *fault.Error {
 	return fault.CodeInvalidArgument.New(message, fix)
 }
 
+// errFrozen refuses a read of a frozen store's documents, which its blobless
+// clone does not hold.
+func errFrozen(st Store) error {
+	return invalidArgument(fmt.Sprintf("store %s is hosted on %s, whose documents this version cannot read", st.AddressName, st.Backend),
+		"upgrade this tool, or name a local store")
+}
+
 // errForgotten is the error of a store that was forgotten after the
 // operation read the registry.
 func errForgotten(key string) *fault.Error {
@@ -103,6 +110,18 @@ type codedError interface {
 // error is copied with the pairs on it, never wrapped. An error with no code is
 // returned unchanged.
 func amend(err error, pairs ...[2]string) error {
+	return recode(err, func(coded *fault.Error) *fault.Error {
+		return coded.WithDetails(append(coded.Details(), pairs...)...)
+	})
+}
+
+// withFix returns err with another fix on its coded error, as amend does.
+func withFix(err error, fix string) error {
+	return recode(err, func(coded *fault.Error) *fault.Error { return coded.WithFix(fix) })
+}
+
+// recode returns err with its coded error replaced by what change makes of it.
+func recode(err error, change func(*fault.Error) *fault.Error) error {
 	first, ok := errors.AsType[codedError](err)
 	if !ok {
 		return err
@@ -111,7 +130,7 @@ func amend(err error, pairs ...[2]string) error {
 	if !ok {
 		return err
 	}
-	amended := coded.WithDetails(append(coded.Details(), pairs...)...)
+	amended := change(coded)
 	if err.Error() == coded.Error() {
 		return amended
 	}
