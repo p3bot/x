@@ -297,8 +297,12 @@ const planLacksRulesets = "Upgrade to GitHub"
 
 // branchRule is one ruleset rule that applies to a branch.
 type branchRule struct {
-	Type      string `json:"type"`
-	RulesetID int64  `json:"ruleset_id"`
+	Type       string `json:"type"`
+	RulesetID  int64  `json:"ruleset_id"`
+	Parameters struct {
+		// Environments is nil when GitHub does not list them.
+		Environments []string `json:"required_deployment_environments"`
+	} `json:"parameters"`
 }
 
 // rulesetRule judges the ruleset rules on branch, of the repository and of
@@ -330,7 +334,7 @@ func (g *GitHub) rulesetRule(ctx context.Context, branch string) (PushRule, erro
 	}
 	read := map[int64]rulesetBypass{}
 	for _, r := range rules {
-		asks, effect := rulesetEffect(r.Type)
+		asks, effect := r.effect()
 		if effect == VerdictAllowed {
 			continue
 		}
@@ -346,11 +350,11 @@ func (g *GitHub) rulesetRule(ctx context.Context, branch string) (PushRule, erro
 	return out, nil
 }
 
-// rulesetEffect says what a rule of type kind asks, and what it does to a push
-// by a user who cannot bypass it. A kind that is not measured is unknown.
-func rulesetEffect(kind string) (asks string, effect PushVerdict) {
-	switch kind {
-	case "non_fast_forward", "deletion", "required_linear_history", "creation":
+// effect says what the rule asks, and what it does to a push by a user who
+// cannot bypass it. A rule that is not measured is unknown.
+func (r branchRule) effect() (asks string, effect PushVerdict) {
+	switch r.Type {
+	case "non_fast_forward", "deletion", "required_linear_history", "creation", "copilot_code_review":
 		return "", VerdictAllowed
 	case "pull_request":
 		return "requires a pull request", VerdictBlocked
@@ -360,8 +364,18 @@ func rulesetEffect(kind string) (asks string, effect PushVerdict) {
 		return requiresSignatures, VerdictBlocked
 	case "update":
 		return "restricts updates", VerdictBlocked
+	case "code_scanning":
+		return "requires code scanning results", VerdictBlocked
+	case "code_coverage":
+		return "requires code coverage checks, which a direct push cannot pass", VerdictBlocked
+	case "required_deployments":
+		if names := r.Parameters.Environments; len(names) > 0 {
+			return "requires a successful deployment (" + strings.Join(names, ", ") + ")", VerdictBlocked
+		} else if names != nil {
+			return "", VerdictAllowed
+		}
 	}
-	return fmt.Sprintf("has a rule of type %q, whose effect on a push is not known", kind), VerdictUnknown
+	return fmt.Sprintf("has a rule of type %q, whose effect on a push is not known", r.Type), VerdictUnknown
 }
 
 // rulesetBypass is whether the token's user can bypass a ruleset.

@@ -3,6 +3,7 @@ package githost_test
 import (
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,6 +48,11 @@ func TestGitHubPushRuleMatchesThePush(t *testing.T) {
 	rule := func(bypass string, kinds ...string) *gittest.Ruleset {
 		return &gittest.Ruleset{ID: 7, Rules: kinds, Bypass: bypass}
 	}
+	deployments := func(environments ...string) *gittest.Ruleset {
+		r := rule("never", "required_deployments")
+		r.Environments = append([]string{}, environments...)
+		return r
+	}
 	cases := []struct {
 		name    string
 		classic *gittest.ClassicRule
@@ -75,6 +81,11 @@ func TestGitHubPushRuleMatchesThePush(t *testing.T) {
 		{name: "ruleset deletion", ruleset: rule("never", "deletion")},
 		{name: "ruleset linear history", ruleset: rule("never", "required_linear_history")},
 		{name: "ruleset creation", ruleset: rule("never", "creation")},
+		{name: "ruleset copilot review", ruleset: rule("never", "copilot_code_review")},
+		{name: "ruleset code scanning", ruleset: rule("never", "code_scanning"), says: "code scanning results"},
+		{name: "ruleset code coverage", ruleset: rule("never", "code_coverage"), says: "code coverage checks"},
+		{name: "ruleset deployments", ruleset: deployments("staging", "production"), says: "successful deployment (staging, production)"},
+		{name: "ruleset deployments, to no environment", ruleset: deployments()},
 		{name: "ruleset pull request, always bypassed", ruleset: rule("always", "pull_request")},
 		{name: "ruleset pull request, exempt", ruleset: rule("exempt", "pull_request")},
 		{name: "ruleset status check, always bypassed", ruleset: rule("always", "required_status_checks")},
@@ -231,10 +242,23 @@ func TestGitHubPushRuleOfRulesets(t *testing.T) {
 		})
 	}
 
+	for _, kind := range []string{
+		"merge_queue", "workflows", "code_quality", "license_compliance_scanning",
+		"repository_create", "repository_delete", "repository_transfer", "repository_visibility",
+		"required_deployments", // with no list of environments
+		"a_type_to_come",
+	} {
+		t.Run("not measured: "+kind, func(t *testing.T) {
+			fake, drv := newFake(t)
+			fake.AddRuleset(gittest.Branch, org("never", kind))
+			wantRule(t, drv, mainRef, githost.VerdictUnknown, strconv.Quote(kind))
+		})
+	}
+
 	t.Run("each ruleset is read once, and a harmless one never", func(t *testing.T) {
 		fake, drv := newFake(t)
 		fake.AddRuleset(gittest.Branch, org("never", "pull_request", "deletion", "update"))
-		fake.AddRuleset(gittest.Branch, gittest.Ruleset{ID: 8, Rules: []string{"deletion", "creation"}, Bypass: "never"})
+		fake.AddRuleset(gittest.Branch, gittest.Ruleset{ID: 8, Rules: []string{"deletion", "creation", "copilot_code_review"}, Bypass: "never"})
 		wantRule(t, drv, mainRef, githost.VerdictBlocked, "requires a pull request", "restricts updates")
 		if n := fake.Count("GET " + fake.RepoPath("rulesets")); n != 1 {
 			t.Errorf("read rulesets %d times, want once", n)

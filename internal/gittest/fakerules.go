@@ -41,6 +41,9 @@ type ClassicStatusChecks struct{ Names []string }
 type Ruleset struct {
 	ID    int64
 	Rules []string
+	// Environments is what a required_deployments rule names; nil leaves its
+	// parameters out.
+	Environments []string
 	// Bypass is current_user_can_bypass; "" leaves the field out. GitHub
 	// gives it only on the ruleset route.
 	Bypass string
@@ -191,9 +194,13 @@ func (f *FakeGitHub) getBranchRules(w http.ResponseWriter, r *http.Request, bran
 	for _, rs := range rulesets {
 		kind, name := f.source(rs)
 		for _, rule := range rs.Rules {
-			all = append(all, map[string]any{
+			item := map[string]any{
 				"type": rule, "ruleset_id": rs.ID, "ruleset_source_type": kind, "ruleset_source": name,
-			})
+			}
+			if rule == "required_deployments" && rs.Environments != nil {
+				item["parameters"] = map[string]any{"required_deployment_environments": rs.Environments}
+			}
+			all = append(all, item)
 		}
 	}
 	writeJSON(w, http.StatusOK, paged(f, w, r, all))
@@ -260,7 +267,7 @@ func (f *FakeGitHub) pushRefusal(branch string, plainUpdate bool) (string, error
 		}
 		for _, kind := range r.Rules {
 			switch kind {
-			case "non_fast_forward", "deletion", "required_linear_history", "creation":
+			case "non_fast_forward", "deletion", "required_linear_history", "creation", "copilot_code_review":
 			case "pull_request":
 				return "Changes must be made through a pull request.", nil
 			case "required_status_checks":
@@ -269,6 +276,17 @@ func (f *FakeGitHub) pushRefusal(branch string, plainUpdate bool) (string, error
 				return "Commits must have verified signatures.", nil
 			case "update":
 				return "Cannot update this protected ref.", nil
+			case "code_scanning":
+				return "Waiting for Code Scanning results. Code Scanning may not be configured for the target branch.", nil
+			case "code_coverage":
+				return "Code coverage checks require merging via API or UI.", nil
+			case "required_deployments":
+				if r.Environments == nil {
+					return "", fmt.Errorf("%w: ruleset rule %s that lists no environments", errNotMeasured, kind)
+				}
+				if len(r.Environments) > 0 {
+					return "Missing successful active " + r.Environments[0] + " deployment.", nil
+				}
 			default:
 				return "", fmt.Errorf("%w: ruleset rule %s", errNotMeasured, kind)
 			}
