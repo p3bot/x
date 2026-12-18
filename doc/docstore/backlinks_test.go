@@ -116,23 +116,38 @@ func TestDeleteThatItsOwnIndexCannotFollow(t *testing.T) {
 
 func TestBackLinksBesideAHostedStore(t *testing.T) {
 	s, _, _ := linkedStores(t)
-	hosted(t, s, "team", "acme", map[string]string{".docstore/config.cue": configWith("team", docformat.PolicyExclusive, testFields)})
+	b := newHostedBackend(t)
+	s = b.open(t, s.layout, s.settings, nil)
+	team := b.init(t, s, "team", "")
+	const id = "eeeeeeeee2"
+	b.commit(t, s, team, map[string]string{
+		"config.cue":     configWith("team", docformat.PolicyExclusive, testFields),
+		id + "-links.md": "links\n", rowPath(t, id): "related: [\"" + idA + "\"]\n",
+	})
+	all := "far:links near:links team:links"
 	m, err := s.MetaGet(t.Context(), Input{Text: idA})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.BackLinks) != 1 || addresses(m.BackLinks[0].Documents) != "far:links near:links" {
-		t.Errorf("back-links = %+v, want those of the local stores", m.BackLinks)
+	if len(m.BackLinks) != 1 || addresses(m.BackLinks[0].Documents) != all || m.BackLinksErr != nil {
+		t.Errorf("back-links = %+v, %v; want those of every store", m.BackLinks, m.BackLinksErr)
 	}
-	wantUnread(t, m.BackLinksErr, "team")
 	out, err := s.Delete(t.Context(), Input{Text: idA})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := addresses(out.ReferencedBy); got != "far:links near:links" {
-		t.Errorf("referenced by %q", got)
+	if got := addresses(out.ReferencedBy); got != all || out.BackLinksErr != nil {
+		t.Errorf("referenced by %q, %v", got, out.BackLinksErr)
 	}
-	wantUnread(t, out.BackLinksErr, "team")
+
+	// A host that cannot be reached costs only the links of its store.
+	b.commit(t, s, team, map[string]string{id + "-links.md": "changed\n"})
+	s.hook(hooks{fetch: func([]string, func() error) error { return errors.New("unreachable") }})
+	links, err := s.backLinks(t.Context(), idA)
+	if len(links) != 1 || addresses(links[0].Documents) != "far:links near:links" {
+		t.Errorf("back-links = %+v, want those of the local stores", links)
+	}
+	wantUnread(t, err, "team")
 }
 
 func TestBackLinksEndWithTheirContext(t *testing.T) {

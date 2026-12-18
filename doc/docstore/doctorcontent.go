@@ -98,7 +98,7 @@ func (d *doctor) readView(ctx context.Context, st Store, head string) (v *view, 
 		case docformat.ClassAttachment, docformat.ClassInvalid, docformat.ClassOwnerless:
 		}
 		v.files = append(v.files, f)
-		// A blobless clone lacks the rows of a frozen store.
+		// A frozen store's clone can lack its rows.
 		if f.Class == docformat.ClassDocument && !st.frozen() {
 			file, err := docformat.RowPath(f.ID)
 			if err != nil {

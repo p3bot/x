@@ -67,10 +67,15 @@ type Store struct {
 // alias, and so mean nothing on another machine.
 func (s Store) NonPortable() bool { return s.AddressName != s.Name }
 
+// hosted reports that the store's repository here is a blobless clone of one on
+// a host.
+func (s Store) hosted() bool { return s.Backend != BackendLocal }
+
 // frozen reports that nothing moves the head of the store's clone: this version
-// neither writes nor syncs a hosted store. No command, and no change on the host,
-// can fix what the clone holds, short of registering the repository again.
-func (s Store) frozen() bool { return s.Backend != BackendLocal }
+// neither writes nor syncs a hosted store, and reads it as it is at that head. No
+// command, and no change on the host, can fix what that commit holds, short of
+// registering the repository again.
+func (s Store) frozen() bool { return s.hosted() }
 
 // registry is the registered stores by name, then key.
 type registry struct{ stores []Store }

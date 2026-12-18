@@ -158,9 +158,8 @@ func (s *Stores) createDocument(ctx context.Context, res Resolution, body []byte
 
 // hostOf returns a store's repository as the host of its branch and locks.
 func (s *Stores) hostOf(st Store) (*githost.Host, *gitlock.Locks, error) {
-	if st.Backend != BackendLocal {
-		return nil, nil, invalidArgument(fmt.Sprintf("store %s is hosted on %s, which this version cannot write to", st.AddressName, st.Backend),
-			"upgrade this tool, or name a local store")
+	if st.hosted() {
+		return nil, nil, errHostedWrite(st)
 	}
 	driver, err := githost.NewLocal(s.layout.repoDir(st.Key), githost.LocalOptions{Env: s.env, Trace: s.trace, Now: s.now})
 	if err != nil {

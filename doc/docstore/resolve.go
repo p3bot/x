@@ -170,6 +170,17 @@ func (s *Stores) parseInput(in Input, accept Accept) (query, error) {
 // store's lock, so the store's index stays at that commit and the store cannot
 // be forgotten.
 func (s *Stores) withDocument(ctx context.Context, in Input, accept Accept, use func(*session, Resolution) error) error {
+	return s.withDocumentFiles(ctx, in, accept, nil, use)
+}
+
+// readSet returns the files whose content a read of one document needs, from the
+// tree that the session reads the document's store at.
+type readSet func(*session, Resolution) ([]treeFile, error)
+
+// withDocumentFiles is withDocument for a use that also reads the files of needs,
+// which may be nil for none. A clone that lacks some fetches them with the lock
+// released, and the document is then resolved again at the head as it is by then.
+func (s *Stores) withDocumentFiles(ctx context.Context, in Input, accept Accept, needs readSet, use func(*session, Resolution) error) error {
 	q, err := s.parseInput(in, accept)
 	if err != nil {
 		return err
@@ -178,13 +189,28 @@ func (s *Stores) withDocument(ctx context.Context, in Input, accept Accept, use 
 	if q.kind == docaddress.KindAddress {
 		cover = s.pick(q.addr.Store())
 	}
-	return s.withIndex(ctx, cover, func(ses *session) (err error) {
-		res, lock, err := ses.settle(ctx, func() (Resolution, error) { return ses.resolve(ctx, q) })
-		if err != nil {
-			return err
-		}
-		defer func() { err = join(err, lock.Release()) }()
-		return use(ses, res)
+	return s.withIndex(ctx, cover, func(ses *session) error {
+		var lacked lack
+		return s.fetching(ctx, func() (_ lack, err error) {
+			// settle follows the index, which only an update moves to the clone's head.
+			if !lacked.none() {
+				if err := ses.update(ctx, lacked.st); err != nil {
+					return lack{}, err
+				}
+			}
+			res, lock, err := ses.settle(ctx, func() (Resolution, error) { return ses.resolve(ctx, q) })
+			if err != nil {
+				return lack{}, err
+			}
+			defer func() { err = join(err, lock.Release()) }()
+			if needs != nil {
+				lacked, err = s.lacking(ctx, res.Store, func() ([]treeFile, error) { return needs(ses, res) })
+				if err != nil || !lacked.none() {
+					return lacked, err
+				}
+			}
+			return lack{}, use(ses, res)
+		})
 	})
 }
 

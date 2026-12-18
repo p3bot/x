@@ -231,7 +231,7 @@ func storeDir(file string) string {
 //
 // An alias that already names another document is CONFLICT: its id, or an alias
 // that it has committed or that its live checkout on this machine has staged.
-// Every registered local store must be readable to tell; a hosted one is not asked.
+// Every registered store must be readable to tell.
 // Two machines, or two commands that run at once, can still add the same alias,
 // which is then AMBIGUOUS.
 func (s *Stores) AddAliases(ctx context.Context, in Input, aliases ...string) (Written, error) {

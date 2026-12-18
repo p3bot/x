@@ -61,8 +61,9 @@ func (t target) written() Written {
 func (t target) found() bool { return t.doc.Store.Key != "" }
 
 // target finds the document that in names exactly, and its live checkout. It
-// refuses a store that is read-only on this machine. Beside an error it returns
-// the document when that was found, for the caller to attach to the error.
+// refuses a hosted store, and one that is read-only on this machine. Beside an
+// error it returns the document when that was found, for the caller to attach to
+// the error.
 func (s *Stores) target(ctx context.Context, in Input) (target, error) {
 	var t target
 	err := s.withDocument(ctx, in, AcceptExact, func(ses *session, res Resolution) error {
@@ -71,6 +72,10 @@ func (s *Stores) target(ctx context.Context, in Input) (target, error) {
 	})
 	if err != nil {
 		return t, err
+	}
+	// Apart from hostOf, which a write with nothing to change never reaches.
+	if t.doc.Store.hosted() {
+		return t, errHostedWrite(t.doc.Store)
 	}
 	if s.settings.store(t.reg, t.doc.Store).ReadOnly {
 		return t, s.errReadOnlyMachine(t.doc.Store)
@@ -109,6 +114,12 @@ func (s *Stores) errUnregistered(ctx context.Context, doc Document, isNew bool) 
 			command(v.Checkin, file, "check it in")+" first, then run the command again; if that checkout lost its lock, "+
 				command(v.Discard, file, "discard it")+" and create the document again")
 	}
+	message := fmt.Sprintf("%s was added outside the store's tools and has no id yet", label)
+	// Only a checkout gives an id, whatever the policy.
+	if st := doc.Store; st.hosted() {
+		return CodeUnregistered.New(message, fmt.Sprintf("name a document that has an id, or upgrade this tool: "+
+			"this version cannot give an id to a document of store %s, which is hosted on %s", st.AddressName, st.Backend))
+	}
 	var policy docformat.Policy
 	err := s.withStore(ctx, doc.Store.Key, func() error {
 		at, err := s.siteAtHead(ctx, doc.Store)
@@ -125,7 +136,7 @@ func (s *Stores) errUnregistered(ctx context.Context, doc Document, isNew bool) 
 	if policy == docformat.PolicyReadonly {
 		fix = "the store's policy makes the document read-only, so it cannot get an id yet; ask the user to change the policy"
 	}
-	return CodeUnregistered.New(fmt.Sprintf("%s was added outside the store's tools and has no id yet", label), fix)
+	return CodeUnregistered.New(message, fix)
 }
 
 // site is a store at one head, as a write reads it.

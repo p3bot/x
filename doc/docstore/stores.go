@@ -345,7 +345,7 @@ func (s *Stores) ReadConfig(ctx context.Context, store string) ([]byte, error) {
 
 // headConfig reads a store's config.cue at the head, under the store's lock so
 // that the store cannot be forgotten meanwhile.
-func (s *Stores) headConfig(ctx context.Context, store string) (_ registry, _ Store, _ []byte, err error) {
+func (s *Stores) headConfig(ctx context.Context, store string) (registry, Store, []byte, error) {
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
 		return registry{}, Store{}, nil, err
@@ -354,16 +354,25 @@ func (s *Stores) headConfig(ctx context.Context, store string) (_ registry, _ St
 	if err != nil {
 		return registry{}, Store{}, nil, err
 	}
-	lock, err := s.lockStore(ctx, st.Key)
-	if err != nil {
-		return registry{}, Store{}, nil, err
-	}
-	defer func() { err = join(err, s.release(lock)) }()
-	head, err := s.repo(st).head(ctx)
-	if err != nil {
-		return reg, st, nil, fmt.Errorf("store %s: %w", st.AddressName, err)
-	}
-	src, err := s.config(ctx, st, head)
+	var src []byte
+	err = s.fetching(ctx, func() (lacked lack, err error) {
+		lock, err := s.lockStore(ctx, st.Key)
+		if err != nil {
+			return lack{}, err
+		}
+		defer func() { err = join(err, s.release(lock)) }()
+		r := s.repo(st)
+		head, err := r.head(ctx)
+		if err != nil {
+			return lack{}, fmt.Errorf("store %s: %w", st.AddressName, err)
+		}
+		lacked, err = s.lacking(ctx, st, func() ([]treeFile, error) { return r.file(ctx, head, docformat.ConfigFile) })
+		if err != nil || !lacked.none() {
+			return lacked, err
+		}
+		src, err = s.config(ctx, st, head)
+		return lack{}, err
+	})
 	return reg, st, src, err
 }
 

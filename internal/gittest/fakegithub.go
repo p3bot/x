@@ -1027,6 +1027,15 @@ func (f *FakeGitHub) serveGit(w http.ResponseWriter, r *http.Request, hidden boo
 		f.failf(w, "git http-backend is not installed")
 		return
 	}
+	// git sends a request over http.postBuffer in chunks, which net/http/cgi refuses.
+	if r.ContentLength < 0 {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body, r.ContentLength, r.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
+	}
 	h := &cgi.Handler{
 		Path: f.backend,
 		Root: f.GitPath(),

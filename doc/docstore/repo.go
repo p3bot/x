@@ -107,6 +107,19 @@ func (r repo) entry(ctx context.Context, commit, p string) (mode, id string, err
 	return fields[0], fields[2], nil
 }
 
+// file returns the regular file that commit holds at p, relative to .docstore/, or
+// none.
+func (r repo) file(ctx context.Context, commit, p string) ([]treeFile, error) {
+	mode, id, err := r.entry(ctx, commit, path.Join(docformat.StoreDir, p))
+	if err != nil {
+		return nil, r.unreadable(err)
+	}
+	if !isRegular(mode) {
+		return nil, nil
+	}
+	return []treeFile{{path: p, mode: mode, blob: id}}, nil
+}
+
 // isRegular reports whether a tree entry's mode is a regular file's. As for a
 // document, a symlink is not one.
 func isRegular(mode string) bool { return strings.HasPrefix(mode, "100") }

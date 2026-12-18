@@ -29,7 +29,10 @@ type Content struct {
 // Get returns the body of the document that in names, at the head.
 func (s *Stores) Get(ctx context.Context, in Input) (Content, error) {
 	var content Content
-	err := s.withCommitted(ctx, in, func(ses *session, res Resolution, live *LiveCheckout) error {
+	needs := func(ses *session, res Resolution) ([]treeFile, error) {
+		return s.repo(res.Store).file(ctx, ses.heads[res.Store.Key], res.Document.Path)
+	}
+	err := s.withCommitted(ctx, in, needs, func(ses *session, res Resolution, live *LiveCheckout) error {
 		commit := ses.heads[res.Store.Key]
 		body, err := s.repo(res.Store).blob(ctx, commit, res.Document.Path)
 		if err != nil {
@@ -41,10 +44,17 @@ func (s *Stores) Get(ctx context.Context, in Input) (Content, error) {
 	return content, err
 }
 
-// withCommitted is withDocument for a read of committed content, with the
-// document's live checkout.
-func (s *Stores) withCommitted(ctx context.Context, in Input, use func(*session, Resolution, *LiveCheckout) error) error {
-	return s.withDocument(ctx, in, AcceptFind, func(ses *session, res Resolution) error {
+// withCommitted is withDocumentFiles for a read of committed content, with the
+// document's live checkout. Neither needs nor use runs for a document never
+// committed.
+func (s *Stores) withCommitted(ctx context.Context, in Input, needs readSet, use func(*session, Resolution, *LiveCheckout) error) error {
+	committed := func(ses *session, res Resolution) ([]treeFile, error) {
+		if res.New {
+			return nil, nil
+		}
+		return needs(ses, res)
+	}
+	return s.withDocumentFiles(ctx, in, AcceptFind, committed, func(ses *session, res Resolution) error {
 		live, err := s.liveCheckout(*res.Document)
 		if err != nil {
 			return err
@@ -78,7 +88,14 @@ type AttachmentCopy struct {
 // extension, without the owner's id.
 func (s *Stores) GetAttachment(ctx context.Context, in Input, name string) (AttachmentCopy, error) {
 	var out AttachmentCopy
-	err := s.withCommitted(ctx, in, func(ses *session, res Resolution, live *LiveCheckout) error {
+	needs := func(ses *session, res Resolution) ([]treeFile, error) {
+		att, err := ses.attachment(ctx, res, name)
+		if err != nil {
+			return nil, err
+		}
+		return s.repo(res.Store).file(ctx, ses.heads[res.Store.Key], att.Path)
+	}
+	err := s.withCommitted(ctx, in, needs, func(ses *session, res Resolution, live *LiveCheckout) error {
 		att, err := ses.attachment(ctx, res, name)
 		if err != nil {
 			return err
@@ -160,8 +177,7 @@ type Paging = docindex.Paging
 // ListRequest is a listing of one directory.
 type ListRequest struct {
 	// Dir is an address, store:dir, or store: for the top of the store. Empty
-	// is the top of every registered store but the hosted ones, whose documents
-	// this version cannot read. Naming one of those is refused.
+	// is the top of every registered store.
 	Dir string
 	// Recursive lists every document below Dir, and no directories.
 	Recursive bool
@@ -218,8 +234,7 @@ type SearchRequest struct {
 	// Terms is plain words, never a query language. A match holds every one.
 	Terms string
 	// Stores limits the search to the stores named, by name or alias. Empty is
-	// every registered store but the hosted ones, whose documents this version
-	// cannot read. Naming one of those is refused.
+	// every registered store.
 	Stores []string
 	Paging
 }

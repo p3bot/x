@@ -33,10 +33,15 @@ const (
 // metaStore is a store with two documents, the first with a row.
 func metaStore(t *testing.T, policy docformat.Policy) (*Stores, Store) {
 	t.Helper()
-	s := newStores(t)
+	return (&backend{}).metaStore(t, policy)
+}
+
+func (b *backend) metaStore(t *testing.T, policy docformat.Policy) (*Stores, Store) {
+	t.Helper()
+	s := b.stores(t)
 	s.settings.Vocabulary = kbVocabulary
-	st := initStore(t, s, "scratch", "")
-	commitDocs(t, s, st, map[string]string{
+	st := b.init(t, s, "scratch", "")
+	b.commit(t, s, st, map[string]string{
 		"config.cue":                 configWith("scratch", policy, testFields),
 		planFile:                     "plan\n",
 		rowPath(t, idA):              planRow,
@@ -750,65 +755,69 @@ func TestStagedValueAlreadyAtTheHead(t *testing.T) {
 }
 
 func TestMetaGet(t *testing.T) {
-	s, st := metaStore(t, docformat.PolicyExclusive)
-	far := initStore(t, s, "far", "")
-	commitDocs(t, s, far, map[string]string{
-		"config.cue":      configWith("far", docformat.PolicyExclusive, "sees: {type: \"relation\"}, words: {type: \"list\"}"),
-		idC + "-away.md":  "away",
-		rowPath(t, idC):   "sees: [\"" + idA + "\"]\nwords: [\"" + idA + "\"]\n",
-		"not-a-member.md": "x",
-	})
-	commitDocs(t, s, st, map[string]string{
-		planFile:                         "# The Plan\n",
-		rowPath(t, idA):                  "summary: \"old\"\nzeta: 1\nstatus: \"draft\"\norder: \"a0\"\nalpha: true\n",
-		rowPath(t, idB):                  "related: [\"" + idA + "\"]\n",
-		"notes/" + idA + "-att-flow.png": "12345",
-		"notes/" + idA + "-att-data.qqq": "1",
-	})
-	m := metaGet(t, s, "scratch:notes/plan")
-	names := func(m Metadata) []string {
-		var out []string
-		for _, f := range m.Fields {
-			out = append(out, f.Name)
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.metaStore(t, docformat.PolicyExclusive)
+		far := b.init(t, s, "far", "")
+		b.commit(t, s, far, map[string]string{
+			"config.cue":      configWith("far", docformat.PolicyExclusive, "sees: {type: \"relation\"}, words: {type: \"list\"}"),
+			idC + "-away.md":  "away",
+			rowPath(t, idC):   "sees: [\"" + idA + "\"]\nwords: [\"" + idA + "\"]\n",
+			"not-a-member.md": "x",
+		})
+		b.commit(t, s, st, map[string]string{
+			planFile:                         "# The Plan\n",
+			rowPath(t, idA):                  "summary: \"old\"\nzeta: 1\nstatus: \"draft\"\norder: \"a0\"\nalpha: true\n",
+			rowPath(t, idB):                  "related: [\"" + idA + "\"]\n",
+			"notes/" + idA + "-att-flow.png": "12345",
+			"notes/" + idA + "-att-data.qqq": "1",
+		})
+		m := metaGet(t, s, "scratch:notes/plan")
+		names := func(m Metadata) []string {
+			var out []string
+			for _, f := range m.Fields {
+				out = append(out, f.Name)
+			}
+			return out
 		}
-		return out
-	}
-	if got := names(m); !slices.Equal(got, []string{"order", "status", "summary", "tags", "area", "related", "zeta", "alpha"}) {
-		t.Errorf("fields = %v", got)
-	}
-	if f := metaField(m, "tags"); f.Type != docformat.FieldList || f.Value.Kind() != 0 {
-		t.Errorf("tags = %+v", f)
-	}
-	if !slices.Equal(m.Attachments, []AttachmentInfo{{"data.qqq", 1, "application/octet-stream"}, {"flow.png", 5, "image/png"}}) {
-		t.Errorf("attachments = %v", m.Attachments)
-	}
-	var links []string
-	for _, l := range m.BackLinks {
-		for _, d := range l.Documents {
-			links = append(links, l.Field+" "+d.Address.String())
+		if got := names(m); !slices.Equal(got, []string{"order", "status", "summary", "tags", "area", "related", "zeta", "alpha"}) {
+			t.Errorf("fields = %v", got)
 		}
-	}
-	if !slices.Equal(links, []string{"related scratch:notes/other", "sees far:away"}) {
-		t.Errorf("back-links = %v", links)
-	}
-	if m.Document.ID != idA || m.Document.Title != "The Plan" || m.Document.Author != "Web Editor" || m.Document.Modified.IsZero() ||
-		m.Live != nil || m.ConfigErr != nil || m.Commit != headOf(t, s, st) || m.ByFragment {
-		t.Errorf("metadata = %+v", m)
-	}
+		if f := metaField(m, "tags"); f.Type != docformat.FieldList || f.Value.Kind() != 0 {
+			t.Errorf("tags = %+v", f)
+		}
+		if !slices.Equal(m.Attachments, []AttachmentInfo{{"data.qqq", 1, "application/octet-stream"}, {"flow.png", 5, "image/png"}}) {
+			t.Errorf("attachments = %v", m.Attachments)
+		}
+		var links []string
+		for _, l := range m.BackLinks {
+			for _, d := range l.Documents {
+				links = append(links, l.Field+" "+d.Address.String())
+			}
+		}
+		if !slices.Equal(links, []string{"related scratch:notes/other", "sees far:away"}) {
+			t.Errorf("back-links = %v", links)
+		}
+		if m.Document.ID != idA || m.Document.Title != "The Plan" || m.Document.Author != "Web Editor" || m.Document.Modified.IsZero() ||
+			m.Live != nil || m.ConfigErr != nil || m.Commit != headOf(t, s, st) || m.ByFragment {
+			t.Errorf("metadata = %+v", m)
+		}
 
-	for name, config := range map[string]string{"STORE_CONFIG_MISSING": gone, "STORE_CONFIG_INVALID": "nonsense: 1\n"} {
-		commitDocs(t, s, st, map[string]string{"config.cue": config})
-		m := metaGet(t, s, "plan")
-		wantCode(t, m.ConfigErr, name, 78)
-		if got := names(m); !slices.Equal(got, []string{"summary", "zeta", "status", "order", "alpha"}) {
-			t.Errorf("%s: fields = %v", name, got)
+		for name, config := range map[string]string{"STORE_CONFIG_MISSING": gone, "STORE_CONFIG_INVALID": "nonsense: 1\n"} {
+			b.commit(t, s, st, map[string]string{"config.cue": config})
+			m := metaGet(t, s, "plan")
+			wantCode(t, m.ConfigErr, name, 78)
+			if got := names(m); !slices.Equal(got, []string{"summary", "zeta", "status", "order", "alpha"}) {
+				t.Errorf("%s: fields = %v", name, got)
+			}
+			if len(m.BackLinks) != 2 || len(m.Attachments) != 2 {
+				t.Errorf("%s: metadata = %+v", name, m)
+			}
+			if b.host == nil {
+				_, err := s.set(t, idA, "status", "accepted")()
+				wantCode(t, err, name, 78)
+			}
 		}
-		if len(m.BackLinks) != 2 || len(m.Attachments) != 2 {
-			t.Errorf("%s: metadata = %+v", name, m)
-		}
-		_, err := s.set(t, idA, "status", "accepted")()
-		wantCode(t, err, name, 78)
-	}
+	})
 }
 
 func TestMetadataOfANewDocument(t *testing.T) {

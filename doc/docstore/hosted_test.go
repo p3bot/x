@@ -259,17 +259,48 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 }
 
 func TestHostedStoreRefusesWrites(t *testing.T) {
-	_, s := hostedStores(t, map[string]string{configPath: teamConfig, ".docstore/" + idA + "-plan.md": "plan\n"})
-	register(t, s, hostedAddress, "")
-	_, err := s.CheckoutConfig(t.Context(), "team")
-	if p := wantCode(t, err, "INVALID_ARGUMENT", 2); !strings.Contains(p.Message, "cannot write") {
-		t.Errorf("message = %q", p.Message)
+	_, s := hostedStores(t, map[string]string{
+		configPath:                      "name: \"team\"\nfields: {status: {type: \"text\"}}\n",
+		".docstore/" + idA + "-plan.md": "plan\n", ".docstore/" + rowPath(t, idA): "order: \"a0\"\naliases: [\"old-1\"]\nstatus: \"draft\"\n",
+		".docstore/loose.md": "loose\n",
+	})
+	st := register(t, s, hostedAddress, "").Store
+	head := headOf(t, s, st)
+	ctx, doc := t.Context(), Input{Text: "team:plan"}
+	check := func(t *testing.T) {
+		for name, op := range map[string]func() error{
+			"config checkout":  func() error { _, err := s.CheckoutConfig(ctx, "team"); return err },
+			"checkout":         func() error { _, err := s.Checkout(ctx, doc); return err },
+			"create":           func() error { _, err := s.Create(ctx, "team:new"); return err },
+			"set":              func() error { _, err := s.MetaSet(ctx, doc, "status", "done"); return err },
+			"set unchanged":    func() error { _, err := s.MetaSet(ctx, doc, "status", "draft"); return err },
+			"set no field":     func() error { _, err := s.MetaSet(ctx, doc, "none", "x"); return err },
+			"set unregistered": func() error { _, err := s.MetaSet(ctx, Input{Text: "team:loose"}, "status", "x"); return err },
+			"order":            func() error { _, err := s.Order(ctx, doc, Place{Rank: RankFirst}); return err },
+			"alias":            func() error { _, err := s.AddAliases(ctx, doc, "old-2"); return err },
+			"alias it has":     func() error { _, err := s.AddAliases(ctx, doc, "old-1"); return err },
+			"move":             func() error { _, err := s.Move(ctx, doc, "team:notes/plan", nil); return err },
+			"move nowhere":     func() error { _, err := s.Move(ctx, doc, "team:plan", nil); return err },
+			"delete":           func() error { _, err := s.Delete(ctx, doc); return err },
+			"lock":             func() error { _, err := s.GetLock(ctx, doc); return err },
+			"lock release":     func() error { _, err := s.ForceRelease(ctx, doc); return err },
+			"locks":            func() error { _, err := s.ListLocks(ctx, "team"); return err },
+		} {
+			p := wantCode(t, op(), "INVALID_ARGUMENT", 2)
+			if p.Message != "store team is hosted on github, which this version cannot write to" ||
+				p.Fix != "upgrade this tool, or name a local store" {
+				t.Errorf("%s: payload = %+v", name, p)
+			}
+		}
+		wantNothingLeft(t, s, st)
+		if headOf(t, s, st) != head {
+			t.Error("the clone's head moved")
+		}
 	}
-	_, err = s.Checkout(t.Context(), Input{Text: "team:plan"})
-	if p := wantCode(t, err, "INVALID_ARGUMENT", 2); !strings.Contains(p.Message, "cannot read") {
-		t.Errorf("message = %q", p.Message)
-	}
-	wantNothingLeft(t, s, registered(t, s)[1])
+	check(t)
+	// Allowing writes on this machine would not make one possible.
+	s.settings.Stores = map[string]StoreSettings{"team": {ReadOnly: true}}
+	check(t)
 }
 
 // documentedStores is hostedStores with a document and its row in the hosted
@@ -277,7 +308,7 @@ func TestHostedStoreRefusesWrites(t *testing.T) {
 func documentedStores(t *testing.T) *Stores {
 	t.Helper()
 	_, s := hostedStores(t, map[string]string{
-		configPath: teamConfig, ".docstore/" + idA + "-plan.md": "plan\n", ".docstore/" + rowPath(t, idA): "order: \"a0\"\n",
+		configPath: teamConfig, ".docstore/" + idA + "-plan.md": "plan\n", ".docstore/" + rowPath(t, idA): "order: \"a0\"\naliases: [\"team-1\"]\n",
 	})
 	register(t, s, hostedAddress, "")
 	return s
@@ -290,24 +321,32 @@ func TestReadsBesideAHostedStore(t *testing.T) {
 		idB + "-plan.md": "local plan\n", rowPath(t, idB): "order: \"a0\"\n",
 	})
 	found, err := s.Search(ctx, SearchRequest{Terms: "plan"})
-	if err != nil || found.Total != 1 || found.Items[0].ID != idB {
-		t.Errorf("Search = %+v, %v; want the local document", found, err)
+	if err != nil || found.Total != 2 {
+		t.Errorf("Search = %+v, %v; want the document of each store", found, err)
 	}
 	listed, err := s.List(ctx, ListRequest{})
-	if err != nil || listed.Total != 1 || listed.Items[0].Document.ID != idB {
-		t.Errorf("List = %+v, %v; want the local document", listed, err)
+	if err != nil || listed.Total != 2 {
+		t.Errorf("List = %+v, %v; want the document of each store", listed, err)
 	}
-	for _, text := range []string{idB, "plan"} {
-		if _, err := s.Get(ctx, Input{Text: text}); err != nil {
-			t.Errorf("Get(%s): %v", text, err)
+	for text, want := range map[string]string{idB: "local plan\n", idA: "plan\n"} {
+		if got := body(t, s, text); got != want {
+			t.Errorf("Get(%s) = %q, want %q", text, got, want)
 		}
+	}
+	_, err = s.Get(ctx, Input{Text: "plan"})
+	if p := wantCode(t, err, "AMBIGUOUS", 2); !slices.Equal(p.ValidValues, []string{"other:plan", "team:plan"}) {
+		t.Errorf("valid values = %v", p.ValidValues)
+	}
+	_, err = s.AddAliases(ctx, Input{Text: idB}, "team-1")
+	if p := wantCode(t, err, "CONFLICT", 5); !strings.Contains(p.Message, "team:plan") {
+		t.Errorf("message = %q", p.Message)
 	}
 	if _, err := s.AddAliases(ctx, Input{Text: idB}, "old-1"); err != nil {
 		t.Errorf("AddAliases: %v", err)
 	}
 	outcomes, err := s.Reindex(ctx)
-	if err != nil || len(outcomes) != 1 || outcomes[0].Err != nil || outcomes[0].Store.Name != "other" {
-		t.Errorf("Reindex = %+v, %v; want the local store", outcomes, err)
+	if err != nil || len(outcomes) != 2 || outcomes[0].Err != nil || outcomes[1].Err != nil || outcomes[1].Store.Name != "team" {
+		t.Errorf("Reindex = %+v, %v; want both stores", outcomes, err)
 	}
 	_, err = s.GetLock(ctx, Input{Text: idC})
 	wantCode(t, err, "NOT_FOUND", 3)
@@ -316,21 +355,20 @@ func TestReadsBesideAHostedStore(t *testing.T) {
 func TestReadsThatNameAHostedStore(t *testing.T) {
 	s := documentedStores(t)
 	ctx := t.Context()
-	for name, read := range map[string]func() error{
-		"get":  func() error { _, err := s.Get(ctx, Input{Text: "team:plan"}); return err },
-		"list": func() error { _, err := s.List(ctx, ListRequest{Dir: "team:"}); return err },
-		"search": func() error {
-			_, err := s.Search(ctx, SearchRequest{Terms: "plan", Stores: []string{"other", "team"}})
-			return err
-		},
-		"reindex": func() error { _, err := s.Reindex(ctx, "team"); return err },
-		"prefix":  func() error { _, err := s.ResolveIDPrefix(ctx, "team:", idA[:6]); return err },
-	} {
-		p := wantCode(t, read(), "INVALID_ARGUMENT", 2)
-		if p.Message != "store team is hosted on github, whose documents this version cannot read" ||
-			p.Fix != "upgrade this tool, or name a local store" {
-			t.Errorf("%s: payload = %+v", name, p)
-		}
+	if got := body(t, s, "team:plan"); got != "plan\n" {
+		t.Errorf("body = %q", got)
+	}
+	if page, err := s.List(ctx, ListRequest{Dir: "team:"}); err != nil || page.Total != 1 {
+		t.Errorf("List = %+v, %v", page, err)
+	}
+	if page, err := s.Search(ctx, SearchRequest{Terms: "plan", Stores: []string{"other", "team"}}); err != nil || page.Total != 1 {
+		t.Errorf("Search = %+v, %v", page, err)
+	}
+	if outcomes, err := s.Reindex(ctx, "team"); err != nil || len(outcomes) != 1 || outcomes[0].Err != nil {
+		t.Errorf("Reindex = %+v, %v", outcomes, err)
+	}
+	if res, err := s.ResolveIDPrefix(ctx, "team:", idA[:6]); err != nil || res.Document.ID != idA {
+		t.Errorf("ResolveIDPrefix = %+v, %v", res, err)
 	}
 }
 
@@ -340,15 +378,14 @@ func TestReadsWithOnlyAHostedStore(t *testing.T) {
 	if _, err := s.Forget(ctx, "other"); err != nil {
 		t.Fatal(err)
 	}
-	if found, err := s.Search(ctx, SearchRequest{Terms: "plan"}); err != nil || found.Total != 0 {
-		t.Errorf("Search = %+v, %v; want nothing", found, err)
+	if found, err := s.Search(ctx, SearchRequest{Terms: "plan"}); err != nil || found.Total != 1 {
+		t.Errorf("Search = %+v, %v; want the document", found, err)
 	}
-	if listed, err := s.List(ctx, ListRequest{}); err != nil || listed.Total != 0 {
-		t.Errorf("List = %+v, %v; want nothing", listed, err)
+	if listed, err := s.List(ctx, ListRequest{}); err != nil || listed.Total != 1 {
+		t.Errorf("List = %+v, %v; want the document", listed, err)
 	}
-	_, err := s.Get(ctx, Input{Text: idA})
-	wantCode(t, err, "NOT_FOUND", 3)
-	_, err = s.GetLock(ctx, Input{Text: idA})
+	// An id that names no document is looked for among the locks of local stores.
+	_, err := s.GetLock(ctx, Input{Text: idC})
 	wantCode(t, err, "NOT_FOUND", 3)
 }
 

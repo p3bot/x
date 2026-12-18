@@ -193,6 +193,23 @@ func TestFetchObjectsIsOneRunOnABitmappedHost(t *testing.T) {
 	})
 }
 
+// git sends a request of over a megabyte in chunks, which takes some 20,000 ids.
+func TestFetchOfVeryManyObjects(t *testing.T) {
+	files := map[string]string{}
+	for i := range 22000 {
+		files[fmt.Sprintf("docs/%d/%d.md", i%100, i)] = fmt.Sprintf("document %d\n", i)
+	}
+	fake := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{Files: files})
+	host := githost.New(fake.Driver(nil))
+	dir := mustClone(t, host)
+	if err := host.FetchObjects(t.Context(), dir, objects(t, fake.Dir())["blob"]); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(objects(t, dir)["blob"]); n != len(files) {
+		t.Errorf("the clone holds %d blobs, want %d", n, len(files))
+	}
+}
+
 func TestFetchCommitsMovesNoRef(t *testing.T) {
 	eachRemote(t, gittest.ContractFiles, func(t *testing.T, r remote) {
 		dir := mustClone(t, r.host)

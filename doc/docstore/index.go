@@ -133,29 +133,61 @@ func (ses *session) reset(ctx context.Context) (err error) {
 }
 
 // update brings the store's partition to the head of its repository, as one
-// step under the store's lock.
+// step under the store's lock, and first has a hosted store's clone hold every
+// document, row, and config.cue there. For a partition already at the head it
+// reads no content, and does not look for what the clone has lost since.
 func (ses *session) update(ctx context.Context, st Store) error {
-	return ses.build(ctx, st, ses.index.Update)
+	return ses.build(ctx, st, indexBuild{
+		run: ses.index.Update,
+		reads: func(ctx context.Context, r repo, head string) ([]treeFile, error) {
+			if built, err := ses.index.Built(ctx, st.Key); err != nil || built == head {
+				return nil, err
+			}
+			return indexedFiles(ctx, r, head)
+		},
+	})
 }
 
-type buildFunc func(ctx context.Context, store docindex.Store, head string, src docindex.Source) error
+// rebuild is update for a partition to build from nothing.
+func (ses *session) rebuild(ctx context.Context, st Store) error {
+	return ses.build(ctx, st, indexBuild{run: ses.index.Rebuild, reads: indexedFiles})
+}
 
-func (ses *session) build(ctx context.Context, st Store, build buildFunc) (err error) {
-	lock, err := ses.stores.lockStore(ctx, st.Key)
-	if err != nil {
-		return err
-	}
-	defer func() { err = join(err, lock.Release()) }()
+type indexBuild struct {
+	run func(ctx context.Context, store docindex.Store, head string, src docindex.Source) error
+	// reads returns the files whose content run may read at head.
+	reads func(ctx context.Context, r repo, head string) ([]treeFile, error)
+}
+
+func (ses *session) build(ctx context.Context, st Store, build indexBuild) error {
+	return ses.stores.fetching(ctx, func() (lacked lack, err error) {
+		err = ses.stores.withStore(ctx, st.Key, func() (err error) {
+			if lacked, err = ses.buildHeld(ctx, st, build); err != nil {
+				err = fmt.Errorf("index store %s: %w", st.AddressName, err)
+			}
+			return err
+		})
+		return lacked, err
+	})
+}
+
+// buildHeld is build for a store that holds all the build reads, and otherwise
+// returns what it lacks. The caller holds the store's lock.
+func (ses *session) buildHeld(ctx context.Context, st Store, build indexBuild) (lack, error) {
 	r := ses.stores.repo(st)
 	head, err := r.head(ctx)
-	if err == nil {
-		err = build(ctx, docindex.Store{Key: st.Key, Name: st.Name}, head, source{r})
-	}
 	if err != nil {
-		return fmt.Errorf("index store %s: %w", st.AddressName, err)
+		return lack{}, err
+	}
+	lacked, err := ses.stores.lacking(ctx, st, func() ([]treeFile, error) { return build.reads(ctx, r, head) })
+	if err != nil || !lacked.none() {
+		return lacked, err
+	}
+	if err := build.run(ctx, docindex.Store{Key: st.Key, Name: st.Name}, head, source{r}); err != nil {
+		return lack{}, err
 	}
 	ses.heads[st.Key] = head
-	return nil
+	return lack{}, nil
 }
 
 // moved reports whether another process has brought the store's partition to
@@ -198,12 +230,11 @@ func (ses *session) keys() []string {
 }
 
 // pick returns a cover of the stores the inputs name, each once, or of every
-// registered store when there are none. A frozen store, whose documents cannot be
-// read, is left out of every store, and refused when it is named.
+// registered store when there are none.
 func (s *Stores) pick(inputs ...string) func(registry) ([]Store, error) {
 	return func(reg registry) ([]Store, error) {
 		if len(inputs) == 0 {
-			return slices.DeleteFunc(slices.Clone(reg.stores), Store.frozen), nil
+			return slices.Clone(reg.stores), nil
 		}
 		var picked []Store
 		seen := map[string]bool{}
@@ -211,9 +242,6 @@ func (s *Stores) pick(inputs ...string) func(registry) ([]Store, error) {
 			st, err := s.findStore(reg, input)
 			if err != nil {
 				return nil, err
-			}
-			if st.frozen() {
-				return nil, errFrozen(st)
 			}
 			if !seen[st.Key] {
 				seen[st.Key] = true
@@ -233,9 +261,8 @@ type ReindexOutcome struct {
 }
 
 // Reindex rebuilds the index of the stores named, by name or alias, or of every
-// registered store when none is. That leaves out hosted stores, which this
-// version cannot index, and naming one is refused. A damaged index file is first
-// replaced, and the next read of each other store then rebuilds that store too.
+// registered store when none is. A damaged index file is first replaced, and the
+// next read of each other store then rebuilds that store too.
 // Every store is tried, and each one's failure is in its outcome: the error is
 // only for what stopped them all, such as the end of ctx. It then carries the
 // outcomes of the stores already tried, if any, with fault.WithResult.
@@ -259,7 +286,7 @@ func (s *Stores) Reindex(ctx context.Context, stores ...string) (outcomes []Rein
 		}
 	}
 	for _, st := range ses.covered {
-		err := ses.build(ctx, st, ses.index.Rebuild)
+		err := ses.rebuild(ctx, st)
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return outcomes, err
 		}

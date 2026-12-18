@@ -18,7 +18,8 @@ var (
 	// state, which this one must not read or write.
 	CodeUpgradeRequired = fault.MustDomain("UPGRADE_REQUIRED", fault.ExitConfig)
 	// CodeStoreUnreadable: git cannot read the store's repository on this
-	// machine. No read that covers the store is served.
+	// machine, or its content is in neither that nor its host's. No read that
+	// covers the store is served.
 	CodeStoreUnreadable = fault.MustDomain("STORE_UNREADABLE", fault.ExitConfig)
 	// CodeStoreConfigMissing: the store has no config.cue. Reads are served.
 	CodeStoreConfigMissing = fault.MustDomain("STORE_CONFIG_MISSING", fault.ExitConfig)
@@ -82,10 +83,10 @@ func invalidArgument(message, fix string) *fault.Error {
 	return fault.CodeInvalidArgument.New(message, fix)
 }
 
-// errFrozen refuses a read of a frozen store's documents, which its blobless
-// clone does not hold.
-func errFrozen(st Store) error {
-	return invalidArgument(fmt.Sprintf("store %s is hosted on %s, whose documents this version cannot read", st.AddressName, st.Backend),
+// errHostedWrite refuses a checkout, a write, or a lock operation on a hosted
+// store.
+func errHostedWrite(st Store) error {
+	return invalidArgument(fmt.Sprintf("store %s is hosted on %s, which this version cannot write to", st.AddressName, st.Backend),
 		"upgrade this tool, or name a local store")
 }
 

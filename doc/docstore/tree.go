@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +48,62 @@ func (r repo) tree(ctx context.Context, commit string) (tree, error) {
 		}
 	}
 	return t, nil
+}
+
+// indexedFiles returns the files that an index build reads at head, the documents
+// and the rows, and config.cue. The index does not read that, but a reader of the
+// commit the index was built at does, and then finds it in the clone.
+func indexedFiles(ctx context.Context, r repo, head string) ([]treeFile, error) {
+	t, err := r.tree(ctx, head)
+	if err != nil {
+		return nil, err
+	}
+	var files []treeFile
+	for p, f := range t {
+		switch c := docformat.Classify(p); c.Class {
+		case docformat.ClassDocument, docformat.ClassUnregistered:
+			files = append(files, f)
+		case docformat.ClassNotContent:
+			if p == docformat.ConfigFile || isRow(p) {
+				files = append(files, f)
+			}
+		case docformat.ClassAttachment, docformat.ClassInvalid, docformat.ClassOwnerless:
+		}
+	}
+	return files, nil
+}
+
+// isRow reports whether p is where the row of some id is kept.
+func isRow(p string) bool {
+	row, err := docformat.RowPath(strings.TrimSuffix(path.Base(p), ".cue"))
+	return err == nil && row == p
+}
+
+// attachments returns the attachments of doc by filename, as files does.
+func (t tree) attachments(doc Document) fileSet {
+	set := t.files(record{Kind: kindDocument, ID: doc.ID, Path: doc.Path})
+	delete(set, bodyKey)
+	return set
+}
+
+// described returns the files that the metadata of doc is read from: its row,
+// config.cue, and its attachments, whose sizes git tells only from their blobs.
+func (t tree) described(doc Document) ([]treeFile, error) {
+	var files []treeFile
+	if f, ok := t[docformat.ConfigFile]; ok {
+		files = append(files, f)
+	}
+	if doc.ID == "" {
+		return files, nil
+	}
+	row, err := docformat.RowPath(doc.ID)
+	if err != nil {
+		return nil, fmt.Errorf("docstore: %w", err)
+	}
+	if f, ok := t[row]; ok {
+		files = append(files, f)
+	}
+	return slices.AppendSeq(files, maps.Values(t.attachments(doc))), nil
 }
 
 // document returns the file of document id. A copy made outside docstore can

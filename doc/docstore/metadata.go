@@ -82,7 +82,14 @@ func (s *Stores) MetaGet(ctx context.Context, in Input) (Metadata, error) {
 	var out Metadata
 	var rec *record
 	staged := map[string]docformat.Value{}
-	err := s.withDocument(ctx, in, AcceptFind, func(ses *session, res Resolution) (err error) {
+	needs := func(ses *session, res Resolution) ([]treeFile, error) {
+		t, err := s.repo(res.Store).tree(ctx, ses.heads[res.Store.Key])
+		if err != nil {
+			return nil, err
+		}
+		return t.described(*res.Document)
+	}
+	err := s.withDocumentFiles(ctx, in, AcceptFind, needs, func(ses *session, res Resolution) (err error) {
 		st, doc := res.Store, *res.Document
 		out = Metadata{Resolution: res, Commit: ses.heads[st.Key]}
 		clear(staged)
@@ -239,8 +246,7 @@ func (s *Stores) committedMetadata(ctx context.Context, doc Document, schema doc
 
 // attachments describes the attachments of doc, by name.
 func (r repo) attachments(ctx context.Context, t tree, doc Document) ([]AttachmentInfo, error) {
-	files := t.files(record{Kind: kindDocument, ID: doc.ID, Path: doc.Path})
-	delete(files, bodyKey)
+	files := t.attachments(doc)
 	ids := make([]string, 0, len(files))
 	for _, f := range files {
 		ids = append(ids, f.blob)
@@ -261,8 +267,8 @@ func (r repo) attachments(ctx context.Context, t tree, doc Document) ([]Attachme
 // relation field, by field. Where a store's config.cue is missing or invalid, a
 // list that holds the id counts as a relation.
 //
-// A store that cannot be read, as no frozen one can, hides nothing of the others:
-// the links are then theirs, and the error names it. The caller holds no lock.
+// A store that cannot be read hides nothing of the others: the links are then
+// theirs, and the error names it. The caller holds no lock.
 func (s *Stores) backLinks(ctx context.Context, id string) (links []BackLinks, err error) {
 	ses, err := s.openSession(ctx, s.pick())
 	if err != nil {
@@ -284,11 +290,6 @@ func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks
 	// a reset mends, or the end of ctx.
 	stops := func(err error) bool {
 		return (errors.Is(err, docindex.ErrCorrupt) && !ses.recovered) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))
-	}
-	for _, st := range ses.reg.stores {
-		if st.frozen() {
-			unread = join(unread, errFrozen(st))
-		}
 	}
 	var read []string
 	for _, st := range ses.covered {
@@ -319,7 +320,7 @@ func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks
 		doc := ses.document(l.Document)
 		known, done := schemas[doc.Store.Key]
 		if !done {
-			schema, err := ses.stores.schemaAt(ctx, doc.Store, ses.heads[doc.Store.Key])
+			schema, err := ses.schema(ctx, doc.Store)
 			known = schemaRead{schema: schema, failed: err != nil && !configUnusable(err)}
 			if known.failed {
 				if stops(err) {
@@ -340,6 +341,24 @@ func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks
 		links = append(links, BackLinks{Field: field, Documents: byField[field]})
 	}
 	return links, unread, nil
+}
+
+// schema returns a covered store's schema at the commit the session reads it at.
+// The caller holds no lock.
+func (ses *session) schema(ctx context.Context, st Store) (docformat.Schema, error) {
+	s, commit := ses.stores, ses.heads[st.Key]
+	var schema docformat.Schema
+	err := s.fetching(ctx, func() (lacked lack, err error) {
+		err = s.withStore(ctx, st.Key, func() (err error) {
+			lacked, err = s.lacking(ctx, st, func() ([]treeFile, error) { return s.repo(st).file(ctx, commit, docformat.ConfigFile) })
+			if err == nil && lacked.none() {
+				schema, err = s.schemaAt(ctx, st, commit)
+			}
+			return err
+		})
+		return lacked, err
+	})
+	return schema, err
 }
 
 // mediaType is fixed here for the types agents meet, since the mime package

@@ -130,6 +130,16 @@ type hooks struct {
 	push func(call func() (githost.Usage, error)) (githost.Usage, error)
 	// readLock fails the read of a lock.
 	readLock func() error
+	// fetch replaces a fetch of objects; call runs the real one.
+	fetch func(ids []string, call func() error) error
+}
+
+func (h hooks) FetchObjects(ctx context.Context, dir string, ids []string) error {
+	call := func() error { return h.Driver.FetchObjects(ctx, dir, ids) }
+	if h.fetch == nil {
+		return call()
+	}
+	return h.fetch(ids, call)
 }
 
 func (h hooks) Transact(ctx context.Context, tx githost.Transaction) (string, githost.Usage, error) {
