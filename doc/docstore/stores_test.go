@@ -100,8 +100,8 @@ func TestInitLocalCommitsTheConfig(t *testing.T) {
 			t.Errorf("cost = %+v", created.Cost)
 		}
 		raw, err := s.ReadConfig(t.Context(), name)
-		if err != nil || strings.TrimSpace(string(raw)) != src {
-			t.Errorf("ReadConfig = %q, %v; want %q", raw, err, src)
+		if err != nil || strings.TrimSpace(string(raw.Source)) != src {
+			t.Errorf("ReadConfig = %q, %v; want %q", raw.Source, err, src)
 		}
 	}
 }
@@ -431,7 +431,7 @@ func TestTwoStoresOfOneName(t *testing.T) {
 	if _, err := s.Forget(t.Context(), "work"); err != nil {
 		t.Fatal(err)
 	}
-	ses, err := s.openSession(t.Context(), s.pick())
+	ses, err := s.openSession(t.Context(), nil, s.pick())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,6 +519,7 @@ func TestDetails(t *testing.T) {
 	want := StoreDetails{
 		StoreStatus: StoreStatus{Store: st, ReadOnly: true, SyncTTL: time.Hour},
 		Config:      &StoreConfig{DefaultPolicy: docformat.PolicyExclusive},
+		Commit:      headOf(t, s, st),
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Details = %+v, want %+v", got, want)
@@ -549,7 +550,7 @@ fields: {}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Config != nil || got.Store != st || got.SyncTTL != time.Hour || !got.ReadOnly {
+		if got.Config != nil || got.Store != st || got.SyncTTL != time.Hour || !got.ReadOnly || got.Commit != at {
 			t.Errorf("Details = %+v", got)
 		}
 		fix := tc.fix
@@ -566,8 +567,8 @@ fields: {}
 		src, err := s.ReadConfig(t.Context(), "scratch")
 		if tc.content == gone {
 			wantCode(t, err, "STORE_CONFIG_MISSING", 78)
-		} else if err != nil || string(src) != tc.content {
-			t.Errorf("ReadConfig = %q, %v", src, err)
+		} else if err != nil || string(src.Source) != tc.content {
+			t.Errorf("ReadConfig = %q, %v", src.Source, err)
 		}
 		head = at
 	}
@@ -738,7 +739,7 @@ func TestForgetStopsAtANewerState(t *testing.T) {
 	writeFile(t, record, "x")
 	corruptIndex(t, s, 4096)
 
-	ses, err := s.openSession(t.Context(), s.pick())
+	ses, err := s.openSession(t.Context(), nil, s.pick())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,9 +748,9 @@ func TestForgetStopsAtANewerState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, s.layout.versionFile(), "2\n")
+	writeNewerState(t, s)
 	lock, err = s.removeStore(t.Context(), ses, st.Key, lock)
-	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "2" || detail(p, "supported_version") != "1" {
+	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "3" || detail(p, "supported_version") != "2" {
 		t.Errorf("details = %v", p.Details)
 	}
 	if lock != nil {

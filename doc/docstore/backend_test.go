@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,8 @@ func onEachBackend(t *testing.T, test func(t *testing.T, b *backend)) {
 // fakeHost is github.com with a repository for each owner.
 type fakeHost struct {
 	url string
+	// down drops every request, as a host that cannot be reached.
+	down atomic.Bool
 
 	mu    sync.Mutex
 	repos map[string]*gittest.FakeGitHub
@@ -42,7 +45,11 @@ func newHostedBackend(t *testing.T) *backend {
 	gittest.Hermetic(t)
 	h := &fakeHost{repos: map[string]*gittest.FakeGitHub{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		owner, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		if h.down.Load() {
+			panic(http.ErrAbortHandler)
+		}
+		// A git URL starts with the owner, and a REST one with /repos/ and then it.
+		owner, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/"), "/")
 		repo := h.repo(owner)
 		if repo == nil {
 			http.NotFound(w, r)

@@ -70,7 +70,7 @@ type Checkout struct {
 // LOCKED while one elsewhere does.
 func (s *Stores) Checkout(ctx context.Context, in Input) (Checkout, error) {
 	var res Resolution
-	err := s.withDocument(ctx, in, AcceptFind, func(_ *session, found Resolution) error {
+	err := s.withDocument(ctx, nil, in, AcceptFind, func(_ *session, found Resolution) error {
 		res = found
 		return nil
 	})

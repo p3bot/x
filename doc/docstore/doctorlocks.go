@@ -113,8 +113,8 @@ func (d *doctor) staged(e *exam, f viewFile, commands ...string) string {
 // readLocks lists the store's locks when a check needs them, and reports whether
 // it did.
 func (d *doctor) readLocks(ctx context.Context, e *exam, recs []record) bool {
-	// A frozen store takes no checkout, and this version cannot list its locks.
-	if e.st.frozen() {
+	// An unwritable store takes no checkout, and its locks cannot be listed.
+	if e.st.unwritable() {
 		return false
 	}
 	s := d.stores

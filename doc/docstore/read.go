@@ -28,11 +28,13 @@ type Content struct {
 
 // Get returns the body of the document that in names, at the head.
 func (s *Stores) Get(ctx context.Context, in Input) (Content, error) {
+	rd := newReading()
 	var content Content
-	needs := func(ses *session, res Resolution) ([]treeFile, error) {
-		return s.repo(res.Store).file(ctx, ses.heads[res.Store.Key], res.Document.Path)
+	needs := func(ses *session, res Resolution) ([]treeFile, []treeFile, error) {
+		need, err := s.repo(res.Store).file(ctx, ses.heads[res.Store.Key], res.Document.Path)
+		return need, nil, err
 	}
-	err := s.withCommitted(ctx, in, needs, func(ses *session, res Resolution, live *LiveCheckout) error {
+	err := s.withCommitted(ctx, rd, in, needs, func(ses *session, res Resolution, live *LiveCheckout) error {
 		commit := ses.heads[res.Store.Key]
 		body, err := s.repo(res.Store).blob(ctx, commit, res.Document.Path)
 		if err != nil {
@@ -41,20 +43,24 @@ func (s *Stores) Get(ctx context.Context, in Input) (Content, error) {
 		content = Content{Resolution: res, Body: body, Commit: commit, Live: live}
 		return nil
 	})
-	return content, err
+	if err != nil {
+		content = Content{}
+	}
+	content.Notices = rd.notices
+	return content, carry(err, content, rd.notices)
 }
 
 // withCommitted is withDocumentFiles for a read of committed content, with the
 // document's live checkout. Neither needs nor use runs for a document never
 // committed.
-func (s *Stores) withCommitted(ctx context.Context, in Input, needs readSet, use func(*session, Resolution, *LiveCheckout) error) error {
-	committed := func(ses *session, res Resolution) ([]treeFile, error) {
+func (s *Stores) withCommitted(ctx context.Context, rd *reading, in Input, needs readSet, use func(*session, Resolution, *LiveCheckout) error) error {
+	committed := func(ses *session, res Resolution) ([]treeFile, []treeFile, error) {
 		if res.New {
-			return nil, nil
+			return nil, nil, nil
 		}
 		return needs(ses, res)
 	}
-	return s.withDocumentFiles(ctx, in, AcceptFind, committed, func(ses *session, res Resolution) error {
+	return s.withDocumentFiles(ctx, rd, in, AcceptFind, committed, func(ses *session, res Resolution) error {
 		live, err := s.liveCheckout(*res.Document)
 		if err != nil {
 			return err
@@ -87,15 +93,17 @@ type AttachmentCopy struct {
 // head, to where an agent can open it. name is the attachment's name with its
 // extension, without the owner's id.
 func (s *Stores) GetAttachment(ctx context.Context, in Input, name string) (AttachmentCopy, error) {
+	rd := newReading()
 	var out AttachmentCopy
-	needs := func(ses *session, res Resolution) ([]treeFile, error) {
+	needs := func(ses *session, res Resolution) ([]treeFile, []treeFile, error) {
 		att, err := ses.attachment(ctx, res, name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return s.repo(res.Store).file(ctx, ses.heads[res.Store.Key], att.Path)
+		need, err := s.repo(res.Store).file(ctx, ses.heads[res.Store.Key], att.Path)
+		return need, nil, err
 	}
-	err := s.withCommitted(ctx, in, needs, func(ses *session, res Resolution, live *LiveCheckout) error {
+	err := s.withCommitted(ctx, rd, in, needs, func(ses *session, res Resolution, live *LiveCheckout) error {
 		att, err := ses.attachment(ctx, res, name)
 		if err != nil {
 			return err
@@ -112,7 +120,11 @@ func (s *Stores) GetAttachment(ctx context.Context, in Input, name string) (Atta
 		out = AttachmentCopy{Resolution: res, Path: dest, Commit: commit, Live: live}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		out = AttachmentCopy{}
+	}
+	out.Notices = rd.notices
+	return out, carry(err, out, rd.notices)
 }
 
 // attachment finds a document's attachment by name. One filed outside its
@@ -166,10 +178,14 @@ func writeCopy(dest string, data []byte) error {
 	return nil
 }
 
-// Page is one page of results, as docindex pages them. A Next cursor is valid
-// only for the same request over an unchanged index; any other is
-// CURSOR_INVALID.
-type Page[T any] = docindex.Page[T]
+// Page is one page of results, as docindex pages them, with the notices of the
+// read. A Next cursor is valid only for the same request over an unchanged
+// index; any other is CURSOR_INVALID.
+type Page[T any] struct {
+	docindex.Page[T]
+	// Notices is as in Resolution.
+	Notices []Notice
+}
 
 // Paging selects a page.
 type Paging = docindex.Paging
@@ -208,8 +224,9 @@ func (s *Stores) List(ctx context.Context, req ListRequest) (Page[Entry], error)
 		}
 		cover, dir = s.pick(addr.Store()), addr.Path()
 	}
+	rd := newReading()
 	var page Page[Entry]
-	err := s.withIndex(ctx, cover, func(ses *session) error {
+	err := s.withIndex(ctx, rd, cover, func(ses *session) error {
 		found, err := ses.index.List(ctx, docindex.ListQuery{
 			Stores: ses.keys(), Dir: dir, Recursive: req.Recursive, Paging: req.Paging,
 		})
@@ -226,7 +243,7 @@ func (s *Stores) List(ctx context.Context, req ListRequest) (Page[Entry], error)
 		})
 		return nil
 	})
-	return page, err
+	return paged(page, rd, err)
 }
 
 // SearchRequest is a full-text search.
@@ -241,8 +258,9 @@ type SearchRequest struct {
 
 // Search returns the documents that match, best first.
 func (s *Stores) Search(ctx context.Context, req SearchRequest) (Page[Document], error) {
+	rd := newReading()
 	var page Page[Document]
-	err := s.withIndex(ctx, s.pick(req.Stores...), func(ses *session) error {
+	err := s.withIndex(ctx, rd, s.pick(req.Stores...), func(ses *session) error {
 		found, err := ses.index.Search(ctx, docindex.SearchQuery{
 			Stores: ses.keys(), Input: req.Terms, Paging: req.Paging,
 		})
@@ -252,11 +270,20 @@ func (s *Stores) Search(ctx context.Context, req SearchRequest) (Page[Document],
 		page = convert(found, ses.document)
 		return nil
 	})
-	return page, err
+	return paged(page, rd, err)
 }
 
-func convert[A, B any](p Page[A], item func(A) B) Page[B] {
-	out := Page[B]{Offset: p.Offset, Total: p.Total, Next: p.Next}
+// paged is a page with the notices of its read, which ride on its error too.
+func paged[T any](page Page[T], rd *reading, err error) (Page[T], error) {
+	if err != nil {
+		page = Page[T]{}
+	}
+	page.Notices = rd.notices
+	return page, carry(err, page, rd.notices)
+}
+
+func convert[A, B any](p docindex.Page[A], item func(A) B) Page[B] {
+	out := Page[B]{Page: docindex.Page[B]{Offset: p.Offset, Total: p.Total, Next: p.Next}}
 	for _, a := range p.Items {
 		out.Items = append(out.Items, item(a))
 	}

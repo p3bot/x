@@ -57,8 +57,9 @@ type MetaField struct {
 type AttachmentInfo struct {
 	// Name is the name GetAttachment takes.
 	Name string
-	// Size is in bytes.
-	Size      int64
+	// Size is in bytes, or nil when it is not known: a hosted store's clone that
+	// lacks the attachment learns its size only from the host.
+	Size      *int64
 	MediaType string
 }
 
@@ -79,17 +80,27 @@ type BackLinks struct {
 // checkout on this machine has staged. It needs no valid config.cue, and a store
 // that cannot be read costs only the links from it.
 func (s *Stores) MetaGet(ctx context.Context, in Input) (Metadata, error) {
+	rd := newReading()
+	out, err := s.metaGet(ctx, rd, in)
+	if err != nil {
+		out = Metadata{}
+	}
+	out.Notices = rd.notices
+	return out, carry(err, out, rd.notices)
+}
+
+func (s *Stores) metaGet(ctx context.Context, rd *reading, in Input) (Metadata, error) {
 	var out Metadata
 	var rec *record
 	staged := map[string]docformat.Value{}
-	needs := func(ses *session, res Resolution) ([]treeFile, error) {
+	needs := func(ses *session, res Resolution) ([]treeFile, []treeFile, error) {
 		t, err := s.repo(res.Store).tree(ctx, ses.heads[res.Store.Key])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		return t.described(*res.Document)
 	}
-	err := s.withDocumentFiles(ctx, in, AcceptFind, needs, func(ses *session, res Resolution) (err error) {
+	err := s.withDocumentFiles(ctx, rd, in, AcceptFind, needs, func(ses *session, res Resolution) (err error) {
 		st, doc := res.Store, *res.Document
 		out = Metadata{Resolution: res, Commit: ses.heads[st.Key]}
 		clear(staged)
@@ -115,7 +126,7 @@ func (s *Stores) MetaGet(ctx context.Context, in Input) (Metadata, error) {
 			out.Fields = metaFields(schema, nil)
 			return nil
 		}
-		return s.committedMetadata(ctx, doc, schema, &out)
+		return s.committedMetadata(ctx, doc, schema, ses.rd.spared[st.Key], &out)
 	})
 	if err != nil {
 		return Metadata{}, err
@@ -123,7 +134,7 @@ func (s *Stores) MetaGet(ctx context.Context, in Input) (Metadata, error) {
 	// The links come from other stores, whose locks are never taken under this
 	// one's. Nothing can name a document that has no id or was never committed.
 	if !out.New && out.Document.ID != "" {
-		out.BackLinks, out.BackLinksErr = s.backLinks(ctx, out.Document.ID)
+		out.BackLinks, out.BackLinksErr = s.backLinks(ctx, rd, out.Document.ID)
 		if err := out.BackLinksErr; err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return Metadata{}, err
 		}
@@ -213,8 +224,9 @@ func (s *Stores) schemaAt(ctx context.Context, st Store, commit string) (docform
 	return cfg.Schema, nil
 }
 
-// committedMetadata reads into out what the document's own store holds of it.
-func (s *Stores) committedMetadata(ctx context.Context, doc Document, schema docformat.Schema, out *Metadata) error {
+// committedMetadata reads into out what the document's own store holds of it,
+// but for the sizes of the attachments whose blobs the read spared.
+func (s *Stores) committedMetadata(ctx context.Context, doc Document, schema docformat.Schema, spared map[string]bool, out *Metadata) error {
 	r := s.repo(doc.Store)
 	var stored []docformat.Field
 	if doc.ID != "" {
@@ -236,7 +248,7 @@ func (s *Stores) committedMetadata(ctx context.Context, doc Document, schema doc
 				return fmt.Errorf("docstore: %w", err)
 			}
 		}
-		if out.Attachments, err = r.attachments(ctx, t, doc); err != nil {
+		if out.Attachments, err = r.attachments(ctx, t, doc, spared); err != nil {
 			return err
 		}
 	}
@@ -244,12 +256,15 @@ func (s *Stores) committedMetadata(ctx context.Context, doc Document, schema doc
 	return nil
 }
 
-// attachments describes the attachments of doc, by name.
-func (r repo) attachments(ctx context.Context, t tree, doc Document) ([]AttachmentInfo, error) {
+// attachments describes the attachments of doc, by name. The size of one whose
+// blob is spared is unknown: asking git would make it fetch the blob.
+func (r repo) attachments(ctx context.Context, t tree, doc Document, spared map[string]bool) ([]AttachmentInfo, error) {
 	files := t.attachments(doc)
 	ids := make([]string, 0, len(files))
 	for _, f := range files {
-		ids = append(ids, f.blob)
+		if !spared[f.blob] {
+			ids = append(ids, f.blob)
+		}
 	}
 	sizes, err := r.blobSizes(ctx, ids)
 	if err != nil {
@@ -258,7 +273,11 @@ func (r repo) attachments(ctx context.Context, t tree, doc Document) ([]Attachme
 	var out []AttachmentInfo
 	for _, key := range sortedKeys(files) {
 		name := docformat.Classify(key).Name
-		out = append(out, AttachmentInfo{Name: name, Size: sizes[files[key].blob], MediaType: mediaType(name)})
+		info := AttachmentInfo{Name: name, MediaType: mediaType(name)}
+		if size, ok := sizes[files[key].blob]; ok {
+			info.Size = &size
+		}
+		out = append(out, info)
 	}
 	return out, nil
 }
@@ -269,8 +288,9 @@ func (r repo) attachments(ctx context.Context, t tree, doc Document) ([]Attachme
 //
 // A store that cannot be read hides nothing of the others: the links are then
 // theirs, and the error names it. The caller holds no lock.
-func (s *Stores) backLinks(ctx context.Context, id string) (links []BackLinks, err error) {
-	ses, err := s.openSession(ctx, s.pick())
+// rd is as for withIndex.
+func (s *Stores) backLinks(ctx context.Context, rd *reading, id string) (links []BackLinks, err error) {
+	ses, err := s.openSession(ctx, rd, s.pick())
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +300,7 @@ func (s *Stores) backLinks(ctx context.Context, id string) (links []BackLinks, e
 		links, unread, err = ses.backLinks(ctx, id)
 		return err
 	})
-	return links, join(err, unread)
+	return links, join(join(err, unread), ses.notices(ctx))
 }
 
 // backLinks is Stores.backLinks in one session. unread is why each store that
@@ -293,7 +313,7 @@ func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks
 	}
 	var read []string
 	for _, st := range ses.covered {
-		err := ses.update(ctx, st)
+		err := ses.serve(ctx, st)
 		switch {
 		case err == nil:
 			read = append(read, st.Key)
@@ -348,7 +368,7 @@ func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks
 func (ses *session) schema(ctx context.Context, st Store) (docformat.Schema, error) {
 	s, commit := ses.stores, ses.heads[st.Key]
 	var schema docformat.Schema
-	err := s.fetching(ctx, func() (lacked lack, err error) {
+	err := s.fetching(ctx, ses.rd, func() (lacked lack, err error) {
 		err = s.withStore(ctx, st.Key, func() (err error) {
 			lacked, err = s.lacking(ctx, st, func() ([]treeFile, error) { return s.repo(st).file(ctx, commit, docformat.ConfigFile) })
 			if err == nil && lacked.none() {

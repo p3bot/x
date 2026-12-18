@@ -246,7 +246,7 @@ func (s *Stores) refreshIndex(ctx context.Context, key string) error {
 		}
 		return []Store{reg.byKey(key)}, nil
 	}
-	return s.withIndex(ctx, cover, func(*session) error { return nil })
+	return s.withIndex(ctx, nil, cover, func(*session) error { return nil })
 }
 
 // committer commits one edit.

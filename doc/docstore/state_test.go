@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,10 +17,16 @@ import (
 	"github.com/p3bot/x/internal/gittest"
 )
 
+// writeNewerState marks the Layout as written by the next version of this module.
+func writeNewerState(t *testing.T, s *Stores) {
+	t.Helper()
+	writeFile(t, s.layout.versionFile(), strconv.Itoa(s.supportedVersion()+1)+"\n")
+}
+
 // A failure means the index schema changed: add a step to stateMigrations and
-// raise both numbers here.
+// raise both numbers here. Version 2 added the sync records.
 func TestStateVersionCoversTheIndexSchema(t *testing.T) {
-	const state, schema = 1, 1
+	const state, schema = 2, 1
 	if got := len(stateMigrations()) + 1; got != state || docindex.SchemaVersion != schema {
 		t.Errorf("state version %d with index schema %d, want the pair %d and %d", got, docindex.SchemaVersion, state, schema)
 	}
@@ -53,9 +60,10 @@ func TestNewerStateIsRefusedUntouched(t *testing.T) {
 		"attach":             func() error { _, err := s.Attach(ctx, s.layout.copiesRoot(), "a.png", ""); return err },
 		"checkouts":          func() error { _, err := s.ListCheckouts(ctx); return err },
 		"reindex":            func() error { _, err := s.Reindex(ctx); return err },
+		"sync":               func() error { _, err := s.Sync(ctx); return err },
 	} {
 		p := wantCode(t, op(), "UPGRADE_REQUIRED", 78)
-		if detail(p, "state_version") != "7" || detail(p, "supported_version") != "1" {
+		if detail(p, "state_version") != "7" || detail(p, "supported_version") != "2" {
 			t.Errorf("%s: details = %v", name, p.Details)
 		}
 		if after := snapshot(t, s.layout); !maps.Equal(before, after) {
@@ -124,7 +132,7 @@ func TestVersionIsReadAgainUnderTheLock(t *testing.T) {
 		t.Fatalf("Get finished without the Layout lock: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	writeFile(t, s.layout.versionFile(), "2\n")
+	writeNewerState(t, s)
 	if err := held.Release(); err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,7 @@ func (t target) found() bool { return t.doc.Store.Key != "" }
 // the error.
 func (s *Stores) target(ctx context.Context, in Input) (target, error) {
 	var t target
-	err := s.withDocument(ctx, in, AcceptExact, func(ses *session, res Resolution) error {
+	err := s.withDocument(ctx, nil, in, AcceptExact, func(ses *session, res Resolution) error {
 		t = target{reg: ses.reg, doc: *res.Document, isNew: res.New, head: ses.heads[res.Store.Key]}
 		return nil
 	})
@@ -88,7 +88,7 @@ func (s *Stores) target(ctx context.Context, in Input) (target, error) {
 func (s *Stores) reference(ctx context.Context, in Input) (Document, error) {
 	var doc Document
 	var isNew bool
-	err := s.withDocument(ctx, in, AcceptExact, func(_ *session, res Resolution) error {
+	err := s.withDocument(ctx, nil, in, AcceptExact, func(_ *session, res Resolution) error {
 		doc, isNew = *res.Document, res.New
 		return nil
 	})

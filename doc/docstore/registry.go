@@ -71,11 +71,10 @@ func (s Store) NonPortable() bool { return s.AddressName != s.Name }
 // a host.
 func (s Store) hosted() bool { return s.Backend != BackendLocal }
 
-// frozen reports that nothing moves the head of the store's clone: this version
-// neither writes nor syncs a hosted store, and reads it as it is at that head. No
-// command, and no change on the host, can fix what that commit holds, short of
-// registering the repository again.
-func (s Store) frozen() bool { return s.hosted() }
+// unwritable reports that this version cannot write the store, so that it takes
+// no checkout of it and cannot list its locks. Doctor then judges neither its
+// documents, which its clone may hold no rows of, nor its locks.
+func (s Store) unwritable() bool { return s.hosted() }
 
 // registry is the registered stores by name, then key.
 type registry struct{ stores []Store }

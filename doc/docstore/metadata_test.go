@@ -785,7 +785,7 @@ func TestMetaGet(t *testing.T) {
 		if f := metaField(m, "tags"); f.Type != docformat.FieldList || f.Value.Kind() != 0 {
 			t.Errorf("tags = %+v", f)
 		}
-		if !slices.Equal(m.Attachments, []AttachmentInfo{{"data.qqq", 1, "application/octet-stream"}, {"flow.png", 5, "image/png"}}) {
+		if !slices.Equal(attachmentLines(m.Attachments), []string{"data.qqq 1 application/octet-stream", "flow.png 5 image/png"}) {
 			t.Errorf("attachments = %v", m.Attachments)
 		}
 		var links []string

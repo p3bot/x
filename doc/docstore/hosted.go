@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/xdg"
@@ -163,6 +164,7 @@ func (s *Stores) register(ctx context.Context, address, alias string) (_ Registe
 	}
 	// Once the clone has moved to its key, this finds nothing.
 	defer func() { err = join(err, os.RemoveAll(dir)) }()
+	started := s.now()
 	name, err := s.cloneStore(ctx, host, repo, dir)
 	if err != nil {
 		return RegisteredStore{}, err
@@ -186,7 +188,23 @@ func (s *Stores) register(ctx context.Context, address, alias string) (_ Registe
 	if held == (Store{}) {
 		return RegisteredStore{}, err
 	}
+	if err == nil && held.Key == st.Key {
+		err = s.recordClone(ctx, st, started)
+	}
 	return RegisteredStore{Store: held, Path: s.layout.repoDir(held.Key), Existing: held.Key != st.Key}, err
+}
+
+// recordClone records a new clone of a registered store as its first sync, which
+// started at started.
+func (s *Stores) recordClone(ctx context.Context, st Store, started time.Time) error {
+	return s.withStore(ctx, st.Key, func() error {
+		rec, err := s.readSync(st.Key)
+		if err != nil {
+			return err
+		}
+		rec.Synced = started
+		return s.writeSync(st.Key, rec)
+	})
 }
 
 // renameNew renames the directory from to a path where there is nothing. A
@@ -346,6 +364,7 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 		}
 	}()
 	out := CreatedStore{Visibility: info.Visibility}
+	started := s.now()
 	first := &firstCommit{
 		branchWriter: &branchWriter{stores: s, st: st, host: host, author: author, cost: &out.Cost},
 		repo:         s.cloneAt(repo, s.layout.repoDir(st.Key)), config: config,
@@ -372,6 +391,9 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 		return CreatedStore{}, s.errPushed(repo, clashFix, err)
 	}
 	out.Store, out.Path = held, s.layout.repoDir(held.Key)
+	if err == nil && held.Key == st.Key {
+		err = s.recordClone(ctx, st, started)
+	}
 	return out, err
 }
 

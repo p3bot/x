@@ -263,7 +263,7 @@ func (s *Stores) removeStore(ctx context.Context, ses *session, key string, lock
 	return lock, err
 }
 
-// ListStores returns the registered stores, by name.
+// ListStores returns the registered stores, by name. It syncs none.
 func (s *Stores) ListStores(ctx context.Context) ([]StoreStatus, error) {
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
@@ -271,7 +271,9 @@ func (s *Stores) ListStores(ctx context.Context) ([]StoreStatus, error) {
 	}
 	out := make([]StoreStatus, len(reg.stores))
 	for i, st := range reg.stores {
-		out[i] = s.status(reg, st)
+		if out[i], err = s.status(reg, st); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -286,19 +288,29 @@ type StoreStatus struct {
 	LastSync time.Time
 }
 
-func (s *Stores) status(reg registry, st Store) StoreStatus {
+func (s *Stores) status(reg registry, st Store) (StoreStatus, error) {
 	set := s.settings.store(reg, st)
-	return StoreStatus{Store: st, ReadOnly: set.ReadOnly, SyncTTL: s.settings.syncTTL(set)}
+	out := StoreStatus{Store: st, ReadOnly: set.ReadOnly, SyncTTL: s.settings.syncTTL(set)}
+	if !st.hosted() {
+		return out, nil
+	}
+	rec, err := s.readSync(st.Key)
+	out.LastSync = rec.Synced
+	return out, err
 }
 
 // StoreDetails is everything known about one store.
 type StoreDetails struct {
 	StoreStatus
-	// Config is nil when config.cue at the head is missing or does not decode.
+	// Config is nil when config.cue is missing or does not decode.
 	Config *StoreConfig
 	// ConfigErr says why Config is nil: STORE_CONFIG_MISSING or
 	// STORE_CONFIG_INVALID.
 	ConfigErr error
+	// Commit is the commit config.cue was read at.
+	Commit string
+	// Notices is as in Resolution.
+	Notices []Notice
 }
 
 // StoreConfig is what a store's config.cue says of its driver and policies.
@@ -311,14 +323,28 @@ type StoreConfig struct {
 	PolicyOverrides map[string]docformat.Policy
 }
 
-// Details returns everything known about a store. A config.cue that cannot be
-// read as a config is reported in the result, not as an error.
+// Details returns everything known about a store, from its config.cue at the
+// head as a read serves it. A config.cue that cannot be read as a config is
+// reported in the result, not as an error.
 func (s *Stores) Details(ctx context.Context, store string) (StoreDetails, error) {
-	reg, st, src, err := s.headConfig(ctx, store)
-	details := StoreDetails{StoreStatus: s.status(reg, st)}
+	details, err := s.details(ctx, store)
+	return details, carry(err, details, details.Notices)
+}
+
+func (s *Stores) details(ctx context.Context, store string) (StoreDetails, error) {
+	reg, file, err := s.headConfig(ctx, store)
+	fail := func(err error) (StoreDetails, error) { return StoreDetails{Notices: file.Notices}, err }
+	if file.Store == (Store{}) {
+		return fail(err)
+	}
+	status, statusErr := s.status(reg, file.Store)
+	if statusErr != nil {
+		return fail(join(err, statusErr))
+	}
+	details := StoreDetails{StoreStatus: status, Commit: file.Commit, Notices: file.Notices}
 	var cfg docformat.Config
 	if err == nil {
-		cfg, err = s.decodeConfig(st, src)
+		cfg, err = s.decodeConfig(file.Store, file.Source)
 	}
 	if coded, ok := errors.AsType[*fault.Error](err); ok &&
 		(coded.Code() == CodeStoreConfigMissing.String() || coded.Code() == CodeStoreConfigInvalid.String()) {
@@ -326,54 +352,108 @@ func (s *Stores) Details(ctx context.Context, store string) (StoreDetails, error
 		return details, nil
 	}
 	if err != nil {
-		return StoreDetails{}, err
+		return fail(err)
 	}
 	policy, err := cfg.Policies.Resolve("")
 	if err != nil {
-		return StoreDetails{}, err
+		return fail(err)
 	}
 	details.Config = &StoreConfig{Driver: cfg.Driver, DefaultPolicy: policy, PolicyOverrides: cfg.Policies.Paths}
 	return details, nil
 }
 
-// ReadConfig returns a store's config.cue as committed at the head, whether or
-// not it decodes. A store with none is STORE_CONFIG_MISSING.
-func (s *Stores) ReadConfig(ctx context.Context, store string) ([]byte, error) {
-	_, _, src, err := s.headConfig(ctx, store)
-	return src, err
+// ConfigFile is a store's config.cue as committed.
+type ConfigFile struct {
+	Store  Store
+	Source []byte
+	// Commit is the commit it was read at.
+	Commit string
+	// Notices is as in Resolution.
+	Notices []Notice
+}
+
+// ReadConfig returns a store's config.cue as committed at the head, as a read
+// serves it, whether or not it decodes. A store with none is
+// STORE_CONFIG_MISSING.
+func (s *Stores) ReadConfig(ctx context.Context, store string) (ConfigFile, error) {
+	_, file, err := s.headConfig(ctx, store)
+	if err != nil {
+		file = ConfigFile{Notices: file.Notices}
+	}
+	return file, carry(err, file, file.Notices)
 }
 
 // headConfig reads a store's config.cue at the head, under the store's lock so
-// that the store cannot be forgotten meanwhile.
-func (s *Stores) headConfig(ctx context.Context, store string) (registry, Store, []byte, error) {
+// that the store cannot be forgotten meanwhile. A hosted store is synced first
+// when it is due, and read at the commit its index was built at when the clone
+// lacks config.cue at the head and the host cannot give it. The ConfigFile's
+// Store is zero when the store was not found.
+func (s *Stores) headConfig(ctx context.Context, store string) (registry, ConfigFile, error) {
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
-		return registry{}, Store{}, nil, err
+		return registry{}, ConfigFile{}, err
 	}
 	st, err := s.findStore(reg, store)
 	if err != nil {
-		return registry{}, Store{}, nil, err
+		return registry{}, ConfigFile{}, err
 	}
+	rd := newReading()
+	file := ConfigFile{Store: st}
+	if err := rd.syncFirst(ctx, s, reg, st); err != nil {
+		return reg, file, err
+	}
+	file.Source, file.Commit, err = s.configAt(ctx, rd, st, "")
+	if _, unreached := errors.AsType[*fetchError](err); unreached && ctx.Err() == nil {
+		built, builtErr := s.built(ctx, st)
+		if builtErr != nil || built == "" {
+			return reg, file, join(err, builtErr)
+		}
+		rd.fail(st.Key, err)
+		file.Source, file.Commit, err = s.configAt(ctx, rd, st, built)
+	}
+	err = join(err, rd.notice(ctx, s, st, file.Commit))
+	file.Notices = rd.notices
+	return reg, file, err
+}
+
+// configAt reads a store's config.cue at commit, or at the head for "", and
+// returns it with the commit.
+func (s *Stores) configAt(ctx context.Context, rd *reading, st Store, commit string) ([]byte, string, error) {
 	var src []byte
-	err = s.fetching(ctx, func() (lacked lack, err error) {
+	var read string
+	err := s.fetching(ctx, rd, func() (lacked lack, err error) {
 		lock, err := s.lockStore(ctx, st.Key)
 		if err != nil {
 			return lack{}, err
 		}
 		defer func() { err = join(err, s.release(lock)) }()
 		r := s.repo(st)
-		head, err := r.head(ctx)
-		if err != nil {
-			return lack{}, fmt.Errorf("store %s: %w", st.AddressName, err)
+		at := commit
+		if at == "" {
+			if at, err = r.head(ctx); err != nil {
+				return lack{}, fmt.Errorf("store %s: %w", st.AddressName, err)
+			}
 		}
-		lacked, err = s.lacking(ctx, st, func() ([]treeFile, error) { return r.file(ctx, head, docformat.ConfigFile) })
+		lacked, err = s.lacking(ctx, st, func() ([]treeFile, error) { return r.file(ctx, at, docformat.ConfigFile) })
 		if err != nil || !lacked.none() {
 			return lacked, err
 		}
-		src, err = s.config(ctx, st, head)
+		read = at
+		src, err = s.config(ctx, st, at)
 		return lack{}, err
 	})
-	return reg, st, src, err
+	return src, read, err
+}
+
+// built returns the commit the store's index was built at, or "" for a store
+// never indexed.
+func (s *Stores) built(ctx context.Context, st Store) (_ string, err error) {
+	ses, err := s.openSession(ctx, nil, func(registry) ([]Store, error) { return nil, nil })
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = join(err, ses.close()) }()
+	return ses.index.Built(ctx, st.Key)
 }
 
 // SetAlias sets or replaces a store's alias on this machine and returns the

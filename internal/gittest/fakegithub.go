@@ -431,8 +431,14 @@ func (f *FakeGitHub) serveREST(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, f.RepoPath())
 	switch {
 	case rest == "" && r.Method == http.MethodGet:
+		// The default branch is the one HEAD names, so a test renames it there.
+		head, err := f.git(nil, nil, "symbolic-ref", "--short", "HEAD")
+		if err != nil {
+			f.failf(w, "read the default branch: %v", err)
+			return
+		}
 		repo := map[string]any{
-			"node_id": "R_fake", "default_branch": Branch, "visibility": "private", "private": true,
+			"node_id": "R_fake", "default_branch": strings.TrimSpace(string(head)), "visibility": "private", "private": true,
 			"full_name": f.owner + "/" + f.repo,
 		}
 		f.mu.Lock()

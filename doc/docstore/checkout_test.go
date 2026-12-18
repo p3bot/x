@@ -132,6 +132,27 @@ type hooks struct {
 	readLock func() error
 	// fetch replaces a fetch of objects; call runs the real one.
 	fetch func(ids []string, call func() error) error
+	// repoInfo and fetchCommits run before the read of the repository and a
+	// fetch of commits, and fail them with an error.
+	repoInfo, fetchCommits func() error
+}
+
+func (h hooks) RepoInfo(ctx context.Context) (githost.RepoInfo, error) {
+	if h.repoInfo != nil {
+		if err := h.repoInfo(); err != nil {
+			return githost.RepoInfo{}, err
+		}
+	}
+	return h.Driver.RepoInfo(ctx)
+}
+
+func (h hooks) FetchCommits(ctx context.Context, dir string, ids []string) error {
+	if h.fetchCommits != nil {
+		if err := h.fetchCommits(); err != nil {
+			return err
+		}
+	}
+	return h.Driver.FetchCommits(ctx, dir, ids)
 }
 
 func (h hooks) FetchObjects(ctx context.Context, dir string, ids []string) error {

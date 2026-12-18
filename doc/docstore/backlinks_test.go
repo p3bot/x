@@ -140,21 +140,35 @@ func TestBackLinksBesideAHostedStore(t *testing.T) {
 		t.Errorf("referenced by %q, %v", got, out.BackLinksErr)
 	}
 
-	// A host that cannot be reached costs only the links of its store.
+	// A host that cannot be reached serves the links its store had, with a notice.
 	b.commit(t, s, team, map[string]string{id + "-links.md": "changed\n"})
 	s.hook(hooks{fetch: func([]string, func() error) error { return errors.New("unreachable") }})
-	links, err := s.backLinks(t.Context(), idA)
-	if len(links) != 1 || addresses(links[0].Documents) != "far:links near:links" {
-		t.Errorf("back-links = %+v, want those of the local stores", links)
+	rd := newReading()
+	links, err := s.backLinks(t.Context(), rd, idA)
+	if err != nil || len(links) != 1 || addresses(links[0].Documents) != all {
+		t.Errorf("back-links = %+v, %v; want those of every store", links, err)
 	}
-	wantUnread(t, err, "team")
+	if len(rd.notices) != 1 || rd.notices[0].Store.Name != "team" || !strings.Contains(rd.notices[0].Cause.Error(), "unreachable") {
+		t.Errorf("notices = %+v", rd.notices)
+	}
+
+	// One never indexed costs only the links of its store.
+	s.unhook()
+	other := b.init(t, s, "other", "")
+	s.hook(hooks{fetch: func([]string, func() error) error { return errors.New("unreachable") }})
+	b.commit(t, s, other, map[string]string{"x" + id[1:] + "-links.md": "links\n", rowPath(t, "x"+id[1:]): "related: [\"" + idA + "\"]\n"})
+	links, err = s.backLinks(t.Context(), nil, idA)
+	if len(links) != 1 || addresses(links[0].Documents) != all {
+		t.Errorf("back-links = %+v, want those of the stores indexed", links)
+	}
+	wantUnread(t, err, "other")
 }
 
 func TestBackLinksEndWithTheirContext(t *testing.T) {
 	s, _, _ := linkedStores(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if links, err := s.backLinks(ctx, idA); !errors.Is(err, context.Canceled) || links != nil {
+	if links, err := s.backLinks(ctx, nil, idA); !errors.Is(err, context.Canceled) || links != nil {
 		t.Errorf("links = %+v, %v", links, err)
 	}
 }

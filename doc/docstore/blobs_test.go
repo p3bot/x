@@ -100,7 +100,7 @@ func TestLacking(t *testing.T) {
 	if runs := git.take(); !maps.Equal(runs, map[string]int{"git rev-list": 1}) {
 		t.Errorf("git runs = %v, want one that fetches nothing", runs)
 	}
-	err = s.fetching(t.Context(), func() (lack, error) {
+	err = s.fetching(t.Context(), nil, func() (lack, error) {
 		return s.lacking(t.Context(), st, func() ([]treeFile, error) { return files, nil })
 	})
 	if err != nil {
@@ -199,8 +199,8 @@ func TestIndexUpdateFetchesWhatChanged(t *testing.T) {
 	listAll(t, s)
 	fetches.want(t, "a changed document and config", b.blobs(t, s, st, planFile, docformat.ConfigFile))
 	b.host.repo("team").Close()
-	if src, err := s.ReadConfig(t.Context(), "team"); err != nil || string(src) != config {
-		t.Errorf("ReadConfig with the host down = %q, %v", src, err)
+	if src, err := s.ReadConfig(t.Context(), "team"); err != nil || string(src.Source) != config {
+		t.Errorf("ReadConfig with the host down = %q, %v", src.Source, err)
 	}
 	if got := body(t, s, idA); got != "fourth\n" {
 		t.Errorf("body with the host down = %q", got)
@@ -234,8 +234,8 @@ func TestMetaGetFetchesAttachmentsOnce(t *testing.T) {
 	listAll(t, s)
 	fetches := recordFetches(s, nil)
 	for range 2 {
-		want := []AttachmentInfo{{"a.txt", 1, "text/plain"}, {"b.txt", 2, "text/plain"}, {"c.txt", 3, "text/plain"}, {"d.txt", 2, "text/plain"}}
-		if m := metaGet(t, s, idA); !slices.Equal(m.Attachments, want) || m.BackLinksErr != nil {
+		want := []string{"a.txt 1 text/plain", "b.txt 2 text/plain", "c.txt 3 text/plain", "d.txt 2 text/plain"}
+		if m := metaGet(t, s, idA); !slices.Equal(attachmentLines(m.Attachments), want) || m.BackLinksErr != nil {
 			t.Errorf("metadata = %+v", m)
 		}
 	}
@@ -339,10 +339,10 @@ func TestBlobThatTheHostDoesNotHold(t *testing.T) {
 			loseObject(t, b.repoDir(s, st), id)
 			p := wantCode(t, op.read(), "STORE_UNREADABLE", 78)
 			wantHolds(t, "message", p.Message, "store team", id, ".docstore/"+op.file)
-			wantHolds(t, "fix", p.Fix, "rewritten", "run kb store forget team", "run kb store register "+st.Repo.String(),
-				"ask the user to restore .docstore/"+op.file, "then run the command again", "if what they restore differs")
-			if strings.Contains(p.Fix, "sync") {
-				t.Errorf("fix = %q", p.Fix)
+			wantHolds(t, "fix", p.Fix, "rewritten", "run kb sync team", "run kb store forget team", "run kb store register "+st.Repo.String(),
+				"ask the user to restore .docstore/"+op.file, "then run the command again", "what they restore differs")
+			if strings.Index(p.Fix, "kb sync") > strings.Index(p.Fix, "kb store forget") {
+				t.Errorf("fix = %q, want the sync before a new clone", p.Fix)
 			}
 
 			// The fix works.
@@ -433,7 +433,7 @@ func TestBlobsLostFromACloneAfterIndexing(t *testing.T) {
 		"metadata": {func(s *Stores) error { _, err := s.MetaGet(t.Context(), Input{Text: idA}); return err },
 			[]string{docformat.ConfigFile, rowPath(t, idA), att + "a.txt", att + "b.txt", att + "c.txt"}},
 		"back-links": {func(s *Stores) error {
-			links, err := s.backLinks(t.Context(), idA)
+			links, err := s.backLinks(t.Context(), nil, idA)
 			if len(links) != 1 || links[0].Field != "related" {
 				t.Errorf("back-links = %+v", links)
 			}
@@ -627,7 +627,7 @@ func TestHeadThatMovesDuringAFetch(t *testing.T) {
 		},
 		"metadata": func(t *testing.T, s *Stores) Resolution {
 			m := metaGet(t, s, idA)
-			if len(m.Attachments) != 1 || m.Attachments[0].Size != 5 || m.Commit != headOf(t, s, m.Store) || metaField(m, "order").Value.String() != `"a5"` {
+			if len(m.Attachments) != 1 || *m.Attachments[0].Size != 5 || m.Commit != headOf(t, s, m.Store) || metaField(m, "order").Value.String() != `"a5"` {
 				t.Errorf("metadata = %+v", m)
 			}
 			return m.Resolution

@@ -98,6 +98,10 @@ func (l Layout) recordsDir(key string) string { return filepath.Join(l.State, "s
 // live or stale. While it holds any, the store cannot be forgotten.
 func (l Layout) checkoutsDir(key string) string { return filepath.Join(l.recordsDir(key), "checkouts") }
 
+// syncFile is the store's sync record: when its clone last synced, and this
+// machine's last write to it.
+func (l Layout) syncFile(key string) string { return filepath.Join(l.recordsDir(key), "sync.json") }
+
 func (l Layout) recordFile(key, name string) string {
 	return filepath.Join(l.checkoutsDir(key), name+recordExt)
 }

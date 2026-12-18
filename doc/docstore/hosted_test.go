@@ -196,8 +196,8 @@ func TestHostedStoreConfigNeedsNoHost(t *testing.T) {
 	st := register(t, s, hostedAddress, "").Store
 	fake.Close()
 	src, err := s.ReadConfig(t.Context(), "team")
-	if err != nil || string(src) != teamConfig {
-		t.Errorf("ReadConfig = %q, %v", src, err)
+	if err != nil || string(src.Source) != teamConfig {
+		t.Errorf("ReadConfig = %q, %v", src.Source, err)
 	}
 	details, err := s.Details(t.Context(), "team")
 	if err != nil || details.ConfigErr != nil || details.Config == nil || details.Config.DefaultPolicy != docformat.PolicyExclusive || details.Store != st {
@@ -617,7 +617,7 @@ func TestInitHosted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg, err := docformat.DecodeConfig(src)
+			cfg, err := docformat.DecodeConfig(src.Source)
 			if want := (docformat.Config{Name: "owner", SizeCap: docformat.DefaultSizeCap, Schema: schema}); err != nil || !reflect.DeepEqual(cfg, want) {
 				t.Errorf("config = %+v, %v; want %+v", cfg, err, want)
 			}
@@ -1115,8 +1115,8 @@ func TestDoctorOfAHostedStoreItCannotUse(t *testing.T) {
 			for _, readOnly := range []bool{false, true} {
 				s.settings.Stores = map[string]StoreSettings{"team": {ReadOnly: readOnly}}
 				fix := resultOf(t, doctorOf(t, s), tc.code).Fix
-				wantHolds(t, "fix", fix, "with git", "then run kb store forget team, and run kb store register "+hostedAddress+" --alias t")
-				if strings.Contains(fix, "config checkout") || strings.Contains(fix, "readonly") {
+				wantHolds(t, "fix", fix, "with git or on the host", "then run kb sync team")
+				if strings.Contains(fix, "config checkout") || strings.Contains(fix, "readonly") || strings.Contains(fix, "register") {
 					t.Errorf("fix = %q", fix)
 				}
 			}

@@ -86,24 +86,24 @@ func (t tree) attachments(doc Document) fileSet {
 	return set
 }
 
-// described returns the files that the metadata of doc is read from: its row,
-// config.cue, and its attachments, whose sizes git tells only from their blobs.
-func (t tree) described(doc Document) ([]treeFile, error) {
-	var files []treeFile
+// described returns the files that the metadata of doc is read from: its row and
+// config.cue, which it needs, and its attachments, whose sizes git tells only
+// from their blobs, which it can do without.
+func (t tree) described(doc Document) (need, want []treeFile, err error) {
 	if f, ok := t[docformat.ConfigFile]; ok {
-		files = append(files, f)
+		need = append(need, f)
 	}
 	if doc.ID == "" {
-		return files, nil
+		return need, nil, nil
 	}
 	row, err := docformat.RowPath(doc.ID)
 	if err != nil {
-		return nil, fmt.Errorf("docstore: %w", err)
+		return nil, nil, fmt.Errorf("docstore: %w", err)
 	}
 	if f, ok := t[row]; ok {
-		files = append(files, f)
+		need = append(need, f)
 	}
-	return slices.AppendSeq(files, maps.Values(t.attachments(doc))), nil
+	return need, slices.Collect(maps.Values(t.attachments(doc))), nil
 }
 
 // document returns the file of document id. A copy made outside docstore can

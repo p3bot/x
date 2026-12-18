@@ -82,6 +82,8 @@ type Stores struct {
 	// without waiting and to change how the host answers.
 	sleep      func(ctx context.Context, d time.Duration) error
 	wrapDriver func(githost.Driver) githost.Driver
+	// headWait bounds a read's wait for a host's head. Only tests shorten it.
+	headWait time.Duration
 	// rebaseStep is replaced only by tests, to end a rebase between its steps.
 	rebaseStep func()
 	// opened is replaced only by tests, to run another command between the read
@@ -118,6 +120,7 @@ func New(opts Options) (*Stores, error) {
 		release:    (*filelock.Lock).Release,
 		sleep:      sleep,
 		wrapDriver: func(d githost.Driver) githost.Driver { return d },
+		headWait:   githost.RequestTimeout,
 		rebaseStep: func() {},
 		opened:     func() {},
 		checkIndex: docindex.Check,

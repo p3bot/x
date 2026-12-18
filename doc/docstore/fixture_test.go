@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -192,6 +193,20 @@ func corruptIndex(t *testing.T, s *Stores, offset int64) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// attachmentLines describes attachments as "name size type", with "?" for a
+// size that is not known.
+func attachmentLines(atts []AttachmentInfo) []string {
+	out := make([]string, len(atts))
+	for i, a := range atts {
+		size := "?"
+		if a.Size != nil {
+			size = strconv.FormatInt(*a.Size, 10)
+		}
+		out[i] = a.Name + " " + size + " " + a.MediaType
+	}
+	return out
 }
 
 func body(t *testing.T, s *Stores, input string) string {

@@ -167,8 +167,8 @@ func TestASymlinkIsNotAConfig(t *testing.T) {
 		t.Helper()
 		src, err := s.ReadConfig(t.Context(), "scratch")
 		p := wantCode(t, err, "STORE_CONFIG_MISSING", 78)
-		if src != nil || strings.Contains(p.Fix, "from commit") != (last != "") || !strings.Contains(p.Fix, last) {
-			t.Errorf("ReadConfig = %q with the fix %q, want commit %q in it", src, p.Fix, last)
+		if src.Source != nil || strings.Contains(p.Fix, "from commit") != (last != "") || !strings.Contains(p.Fix, last) {
+			t.Errorf("ReadConfig = %q with the fix %q, want commit %q in it", src.Source, p.Fix, last)
 		}
 		details, err := s.Details(t.Context(), "scratch")
 		if err != nil {

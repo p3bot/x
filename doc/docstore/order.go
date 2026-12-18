@@ -266,7 +266,7 @@ func (s *Stores) checkAliasesFree(ctx context.Context, doc Document, aliases []s
 		return nil
 	}
 	var stores []Store
-	err := s.withIndex(ctx, s.pick(), func(ses *session) error {
+	err := s.withIndex(ctx, nil, s.pick(), func(ses *session) error {
 		stores = ses.covered
 		for _, alias := range aliases {
 			named, err := ses.namedBy(ctx, alias)

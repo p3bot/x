@@ -14,6 +14,7 @@ import (
 // session is one operation's use of the index.
 type session struct {
 	stores *Stores
+	rd     *reading
 	reg    registry
 	// covered is the stores the operation reads, and nothing else is updated.
 	covered []Store
@@ -24,31 +25,38 @@ type session struct {
 	recovered bool
 }
 
-// withIndex runs read over an index that is up to date for the stores that
-// cover picks. A damaged index is replaced and read runs again, so read starts
-// from nothing each time.
-func (s *Stores) withIndex(ctx context.Context, cover func(registry) ([]Store, error), read func(*session) error) (err error) {
-	ses, err := s.openSession(ctx, cover)
+// withIndex runs read over an index that serves the stores that cover picks: each
+// hosted one synced first when it is due, and each at its clone's head, or at
+// the commit its index was built at when the head's content cannot be fetched.
+// What rd learns is for the caller, which a write ignores by passing nil. A
+// damaged index is replaced and read runs again, so read starts from nothing
+// each time.
+func (s *Stores) withIndex(ctx context.Context, rd *reading, cover func(registry) ([]Store, error), read func(*session) error) (err error) {
+	ses, err := s.openSession(ctx, rd, cover)
 	if err != nil {
 		return err
 	}
 	defer func() { err = join(err, ses.close()) }()
-	return ses.recovering(ctx, func() error {
+	err = ses.recovering(ctx, func() error {
 		for _, st := range ses.covered {
-			if err := ses.update(ctx, st); err != nil {
+			if err := ses.serve(ctx, st); err != nil {
 				return err
 			}
 		}
 		return read(ses)
 	})
+	return join(err, ses.notices(ctx))
 }
 
-func (s *Stores) openSession(ctx context.Context, cover func(registry) ([]Store, error)) (_ *session, err error) {
+func (s *Stores) openSession(ctx context.Context, rd *reading, cover func(registry) ([]Store, error)) (_ *session, err error) {
 	lock, err := s.lockLayout(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ses := &session{stores: s, heads: map[string]string{}}
+	if rd == nil {
+		rd = newReading()
+	}
+	ses := &session{stores: s, rd: rd, heads: map[string]string{}}
 	defer func() {
 		if err = join(err, lock.Release()); err != nil {
 			err = join(err, ses.close())
@@ -61,6 +69,43 @@ func (s *Stores) openSession(ctx context.Context, cover func(registry) ([]Store,
 		return nil, err
 	}
 	return ses, ses.open(ctx)
+}
+
+// serve brings a covered store's partition to where the read serves it, syncing
+// a hosted store first when it is due.
+func (ses *session) serve(ctx context.Context, st Store) error {
+	if err := ses.rd.syncFirst(ctx, ses.stores, ses.reg, st); err != nil {
+		return err
+	}
+	return ses.refresh(ctx, st)
+}
+
+// refresh is update for a read, which serves a hosted store at the commit its
+// index was built at when the content of the clone's head cannot be fetched. One
+// never indexed has nothing to serve.
+func (ses *session) refresh(ctx context.Context, st Store) error {
+	err := ses.update(ctx, st)
+	if _, unreached := errors.AsType[*fetchError](err); !unreached || ctx.Err() != nil {
+		return err
+	}
+	built, builtErr := ses.index.Built(ctx, st.Key)
+	if builtErr != nil || built == "" {
+		return join(err, builtErr)
+	}
+	ses.heads[st.Key] = built
+	ses.rd.fail(st.Key, err)
+	ses.rd.mark(st, err)
+	return nil
+}
+
+// notices adds to the read's notices those of the covered stores, at the commit
+// each was read at.
+func (ses *session) notices(ctx context.Context) error {
+	var err error
+	for _, st := range ses.covered {
+		err = join(err, ses.rd.notice(ctx, ses.stores, st, ses.heads[st.Key]))
+	}
+	return err
 }
 
 // open opens the index, replacing a file that cannot be opened for damage. The
@@ -160,7 +205,7 @@ type indexBuild struct {
 }
 
 func (ses *session) build(ctx context.Context, st Store, build indexBuild) error {
-	return ses.stores.fetching(ctx, func() (lacked lack, err error) {
+	return ses.stores.fetching(ctx, ses.rd, func() (lacked lack, err error) {
 		err = ses.stores.withStore(ctx, st.Key, func() (err error) {
 			if lacked, err = ses.buildHeld(ctx, st, build); err != nil {
 				err = fmt.Errorf("index store %s: %w", st.AddressName, err)
@@ -187,7 +232,7 @@ func (ses *session) buildHeld(ctx context.Context, st Store, build indexBuild) (
 		return lack{}, err
 	}
 	ses.heads[st.Key] = head
-	return lack{}, nil
+	return lack{}, ses.stores.dropIndexedWrite(ctx, st, head)
 }
 
 // moved reports whether another process has brought the store's partition to
@@ -262,12 +307,13 @@ type ReindexOutcome struct {
 
 // Reindex rebuilds the index of the stores named, by name or alias, or of every
 // registered store when none is. A damaged index file is first replaced, and the
-// next read of each other store then rebuilds that store too.
+// next read of each other store then rebuilds that store too. Each store is
+// rebuilt at its clone's head, and none is synced.
 // Every store is tried, and each one's failure is in its outcome: the error is
 // only for what stopped them all, such as the end of ctx. It then carries the
 // outcomes of the stores already tried, if any, with fault.WithResult.
 func (s *Stores) Reindex(ctx context.Context, stores ...string) (outcomes []ReindexOutcome, err error) {
-	ses, err := s.openSession(ctx, s.pick(stores...))
+	ses, err := s.openSession(ctx, nil, s.pick(stores...))
 	if err != nil {
 		return nil, err
 	}

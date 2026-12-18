@@ -17,14 +17,20 @@ import (
 type lack struct {
 	st    Store
 	files []treeFile
+	// wanted is files the read can do without when the host cannot give them.
+	wanted []treeFile
+	// spare is told why, when a fetch of wanted alone fails for want of the
+	// host, and the read then runs again without them.
+	spare func(cause error)
 }
 
-func (l lack) none() bool { return len(l.files) == 0 }
+func (l lack) none() bool { return len(l.files) == 0 && len(l.wanted) == 0 }
 
 // fetching runs read, and again after one fetch of whatever it lacked, until it
 // lacks nothing. read holds no lock when it returns, so the head can have moved
-// each time it starts.
-func (s *Stores) fetching(ctx context.Context, read func() (lack, error)) error {
+// each time it starts. A host that rd, when not nil, found unreachable is not
+// asked again.
+func (s *Stores) fetching(ctx context.Context, rd *reading, read func() (lack, error)) error {
 	type blob struct{ store, id string }
 	fetched := map[blob]bool{}
 	for {
@@ -32,14 +38,22 @@ func (s *Stores) fetching(ctx context.Context, read func() (lack, error)) error 
 		if err != nil || l.none() {
 			return err
 		}
-		for _, f := range l.files {
+		for _, f := range slices.Concat(l.files, l.wanted) {
 			b := blob{l.st.Key, f.blob}
 			if fetched[b] {
 				return s.repo(l.st).unreadable(fmt.Errorf("it does not hold blob %s, which was just fetched", f.blob))
 			}
 			fetched[b] = true
 		}
-		if err := s.fetch(ctx, l); err != nil {
+		err = rd.unreachable(l.st)
+		if err == nil {
+			err = s.fetch(ctx, l)
+		}
+		if _, unreached := errors.AsType[*fetchError](err); unreached && len(l.files) == 0 && l.spare != nil && ctx.Err() == nil {
+			l.spare(err)
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -94,19 +108,18 @@ func (r repo) lacking(ctx context.Context, files []treeFile) ([]treeFile, error)
 	return missing, nil
 }
 
-// fetch fetches what l lacks in one batch. The caller holds no lock.
+// fetch fetches what l lacks in one batch. The caller holds no lock. A failure
+// for want of the host is a *fetchError, which a read can serve an older commit
+// despite.
 func (s *Stores) fetch(ctx context.Context, l lack) error {
 	st := l.st
-	if st.Backend != BackendGitHub {
-		return invalidArgument(fmt.Sprintf("store %s is hosted on %s, which this version cannot read", st.AddressName, st.Backend),
-			"upgrade this tool, or name another store")
-	}
-	host, err := s.gitHubRepo(ctx, st.Repo)
+	host, err := s.hostedRepo(ctx, st)
 	if err != nil {
-		return fmt.Errorf("fetch the content of store %s: %w", st.AddressName, err)
+		return &fetchError{fmt.Errorf("fetch the content of store %s: %w", st.AddressName, err)}
 	}
-	ids := make([]string, len(l.files))
-	for i, f := range l.files {
+	files := slices.Concat(l.files, l.wanted)
+	ids := make([]string, len(files))
+	for i, f := range files {
 		ids[i] = f.blob
 	}
 	err = host.FetchObjects(ctx, s.layout.repoDir(st.Key), ids)
@@ -118,28 +131,35 @@ func (s *Stores) fetch(ctx context.Context, l lack) error {
 		return errForgotten(st.Key).WithCause(err)
 	}
 	if missing, ok := errors.AsType[*githost.MissingObjectError](err); ok {
-		return s.errLostBlob(l, missing)
+		return s.errLostBlob(st, files, missing)
 	}
-	return fmt.Errorf("fetch the content of store %s: %w", st.AddressName, repoError(st.Repo, err))
+	return &fetchError{fmt.Errorf("fetch the content of store %s: %w", st.AddressName, repoError(st.Repo, err))}
 }
 
+// fetchError is a fetch that failed for want of the host.
+type fetchError struct{ err error }
+
+func (e *fetchError) Error() string { return e.err.Error() }
+
+func (e *fetchError) Unwrap() error { return e.err }
+
 // errLostBlob is the error of a blob that the host does not hold either. Its fix
-// first takes a new clone, for a branch rewritten on the host, since nothing else
-// moves this one. A branch that still names the blob needs it restored there: a
-// new clone would lack it too, and its register fails when the blob is config.cue.
-func (s *Stores) errLostBlob(l lack, missing *githost.MissingObjectError) error {
-	st, file := l.st, "the file"
-	for _, f := range l.files {
+// first syncs, which follows a branch rewritten on the host. A branch that still
+// names the blob needs it restored there, and a new clone only for what neither
+// mends.
+func (s *Stores) errLostBlob(st Store, files []treeFile, missing *githost.MissingObjectError) error {
+	file := "the file"
+	for _, f := range files {
 		if f.blob == missing.ID {
 			file = docformat.StoreDir + "/" + f.path
 			break
 		}
 	}
+	v := s.settings.Vocabulary
 	return CodeStoreUnreadable.New(
 		fmt.Sprintf("store %s cannot be read: neither its clone nor %s holds blob %s, the content of %s", st.AddressName, st.Repo, missing.ID, file),
-		"the branch may have been rewritten on the host, so take a new clone of it: "+s.settings.Vocabulary.reregisterFix(st)+
-			"; if the register fails or the content is still missing, ask the user to restore "+
-			file+" in "+st.Repo.String()+" from a copy of the repository that holds it, then run the command again, "+
-			"or the register command if it failed; if what they restore differs from the lost content, "+
-			"forget and register the store again").WithCause(missing)
+		"the branch may have been rewritten on the host, which a sync follows: "+v.syncFix(st)+", then run the command again; "+
+			"if the content is still missing, ask the user to restore "+file+" in "+st.Repo.String()+
+			" from a copy of the repository that holds it, then run the command again; "+
+			"if the sync fails, or what they restore differs from the lost content, take a new clone: "+v.reregisterFix(st)).WithCause(missing)
 }

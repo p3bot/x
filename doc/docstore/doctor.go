@@ -154,12 +154,12 @@ type doctor struct {
 	noGit bool
 	// exams is the registered stores as they were read, by name.
 	exams []*exam
-	// docs is the documents of every store that could be read and is not frozen,
+	// docs is the documents of every store that could be read and is not unwritable,
 	// by id. Only these are judged.
 	docs map[string][]located
-	// frozenIDs is the ids of the documents of frozen stores, which a relation
+	// unwritableIDs is the ids of the documents of unwritable stores, which a relation
 	// can name.
-	frozenIDs map[string]bool
+	unwritableIDs map[string]bool
 	// unwritable is the paths that already have a result for it.
 	unwritable map[string]bool
 }
@@ -349,7 +349,7 @@ func (d *doctor) examine(ctx context.Context, reg registry) {
 			d.exams = kept
 		}
 	}
-	d.docs, d.frozenIDs = map[string][]located{}, map[string]bool{}
+	d.docs, d.unwritableIDs = map[string][]located{}, map[string]bool{}
 	for _, e := range d.exams {
 		if e.view == nil {
 			continue
@@ -357,8 +357,8 @@ func (d *doctor) examine(ctx context.Context, reg registry) {
 		for _, f := range e.view.docs {
 			switch {
 			case f.ID == "":
-			case e.st.frozen():
-				d.frozenIDs[f.ID] = true
+			case e.st.unwritable():
+				d.unwritableIDs[f.ID] = true
 			default:
 				d.docs[f.ID] = append(d.docs[f.ID], located{e, f})
 			}
@@ -379,6 +379,9 @@ type exam struct {
 	checkouts []foundCheckout
 	// records is why checkout records, or claims, could not be read.
 	records []error
+	// syncErr is why a hosted store's sync record could not be read, which fails
+	// every read of the store.
+	syncErr error
 	// locks is the store's locks, when they were listed.
 	locks    []lockInfo
 	locksErr error
@@ -394,6 +397,9 @@ func (d *doctor) read(ctx context.Context, e *exam) {
 	s := d.stores
 	recs, bad := s.readRecords(e.st.Key)
 	e.records = bad
+	if e.st.hosted() {
+		_, e.syncErr = s.readSync(e.st.Key)
+	}
 	listed := false
 	if !d.noGit {
 		head, err := s.repo(e.st).head(ctx)
@@ -427,13 +433,18 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 	if e.configErr != nil {
 		out = append(out, d.badConfig(e))
 	}
-	if e.view != nil && !e.st.frozen() {
+	if e.view != nil && !e.st.unwritable() {
 		out = append(out, d.checkFiles(e)...)
 		out = append(out, d.checkNames(e)...)
 		out = append(out, d.checkRows(e)...)
 		out = append(out, d.checkOrder(e)...)
 		dangling, skipped := d.checkRelations(e)
 		out, unjudged = append(out, dangling...), skipped
+	}
+	if e.syncErr != nil {
+		r := badFile(d.stores.layout.syncFile(e.st.Key), e.syncErr)
+		r.Subject = name
+		out = append(out, r)
 	}
 	for _, err := range e.records {
 		out = append(out, d.incomplete(name, "a checkout on this machine", err)...)
@@ -463,7 +474,7 @@ func (d *doctor) badConfig(e *exam) CheckResult {
 		r.Level = LevelWarning
 		// The fix of an invalid config is a checkout, which this machine refuses. A
 		// missing one is restored with git.
-		if hasCode(e.configErr, CodeStoreConfigInvalid) && !e.st.frozen() {
+		if hasCode(e.configErr, CodeStoreConfigInvalid) && !e.st.unwritable() {
 			r.Fix = steps(append(d.obstacles(e, ""), r.Fix)...)
 		}
 	}

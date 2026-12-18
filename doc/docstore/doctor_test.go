@@ -1203,6 +1203,26 @@ func TestDoctorOfAHostedStore(t *testing.T) {
 	wantCodes(t, doctorOf(t, s))
 }
 
+func TestDoctorOfADamagedSyncRecord(t *testing.T) {
+	s, _ := aged(t, docformat.PolicyExclusive)
+	st := hosted(t, s, "web", "p3bot", map[string]string{".docstore/config.cue": "name: \"web\"\nfields: {}\n"})
+	file := s.layout.syncFile(st.Key)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := doctorOf(t, s)
+	wantCodes(t, h, "CONFIG_INVALID")
+	r := resultOf(t, h, "CONFIG_INVALID")
+	if r.Level != LevelError || r.Subject != st.AddressName {
+		t.Errorf("result = %+v, want an error of store %s", r, st.AddressName)
+	}
+	wantHolds(t, "problem", r.Problem, file)
+	wantHolds(t, "fix", r.Fix, "delete "+file)
+}
+
 func TestDoctorLockThatNoCommandCanName(t *testing.T) {
 	s, st := aged(t, docformat.PolicyExclusive)
 	lockElsewhere(t, s, st, "odd")

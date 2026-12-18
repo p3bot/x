@@ -247,7 +247,7 @@ func (s *Stores) delete(ctx context.Context, tgt target, out *Deleted) error {
 	unclean := s.committed(ctx, out.Written)
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	links, err := s.backLinks(ctx, doc.ID)
+	links, err := s.backLinks(ctx, nil, doc.ID)
 	out.BackLinksErr = err
 	seen := map[DocumentRef]bool{}
 	for _, l := range links {

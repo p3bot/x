@@ -196,15 +196,15 @@ func (s *Stores) config(ctx context.Context, st Store, commit string) ([]byte, e
 	if err != nil {
 		return nil, fmt.Errorf("find the last config.cue of store %s: %w", st.AddressName, err)
 	}
-	fix := "ask the user to restore " + configPath + " on the host or with git"
-	if !st.frozen() {
-		fix = "ask the user to restore " + configPath + " with git in " + r.dir
+	fix := "ask the user to restore " + configPath + " with git in " + r.dir
+	if st.hosted() {
+		fix = "ask the user to restore " + configPath + " in " + st.Repo.String() + " with git or on the host"
 	}
 	if last != "" {
 		fix += ", from commit " + last + ", the last that held it"
 	}
-	if st.frozen() {
-		fix += "; then " + s.settings.Vocabulary.reregisterFix(st)
+	if st.hosted() {
+		fix += "; then " + s.settings.Vocabulary.syncFix(st)
 	}
 	return nil, CodeStoreConfigMissing.New(fmt.Sprintf("store %s has no config.cue", st.AddressName), fix)
 }
@@ -248,9 +248,9 @@ func (s *Stores) decodeConfig(st Store, src []byte) (docformat.Config, error) {
 	if err != nil {
 		v := s.settings.Vocabulary
 		fix := v.configInvalidFix(st.AddressName)
-		if st.frozen() {
+		if st.hosted() {
 			fix = "ask the user to correct " + configPath + " in " + st.Repo.String() + " with git or on the host; then " +
-				v.reregisterFix(st)
+				v.syncFix(st)
 		}
 		return docformat.Config{}, CodeStoreConfigInvalid.New(
 			fmt.Sprintf("the config of store %s is not valid: %v", st.AddressName, err), fix).WithCause(err)

@@ -150,7 +150,8 @@ type Vocabulary struct {
 	StoreAlias gitlock.Template
 	// StoreList takes no label.
 	StoreList gitlock.Template
-	Sync      gitlock.Template
+	// Sync brings a hosted store's clone to its host's head, and takes a store.
+	Sync gitlock.Template
 	// Reindex rebuilds the index of every store, and takes no label.
 	Reindex gitlock.Template
 	// ConfigSet takes a setting's key and value. The keys of the commit
@@ -251,6 +252,11 @@ func (v Vocabulary) reregisterFix(st Store) string {
 		register += " " + v.AliasFlag + " " + st.Alias
 	}
 	return command(v.StoreForget, st.AddressName, "forget store "+st.AddressName+" on this machine") + ", and " + register
+}
+
+// syncFix syncs a hosted store.
+func (v Vocabulary) syncFix(st Store) string {
+	return command(v.Sync, st.AddressName, "sync store "+st.AddressName)
 }
 
 // clashAfterPushFix is the fix of a clash found once the store exists in its

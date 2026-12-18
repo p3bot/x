@@ -25,7 +25,13 @@ type migration func(ctx context.Context, l Layout) error
 // number. It covers the registry, every record under State, and the index
 // schema: a change to any of them adds a step, which for the index does
 // nothing, since docindex recreates an older schema itself.
-func stateMigrations() []migration { return nil }
+func stateMigrations() []migration {
+	return []migration{
+		// Version 2 adds each hosted store's sync record, which a binary of
+		// version 1 would ignore, and so hide this machine's own writes.
+		func(context.Context, Layout) error { return nil },
+	}
+}
 
 func (s *Stores) supportedVersion() int { return len(s.migrations) + 1 }
 

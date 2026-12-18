@@ -43,7 +43,7 @@ func (s *Stores) ListLocks(ctx context.Context, store string) ([]Lock, error) {
 		return nil, fmt.Errorf("list the locks of store %s: %w", st.AddressName, err)
 	}
 	var out []Lock
-	err = s.withIndex(ctx, s.pick(store), func(ses *session) error {
+	err = s.withIndex(ctx, nil, s.pick(store), func(ses *session) error {
 		out = nil
 		for _, info := range held {
 			lock := Lock{Store: st, Info: info}
@@ -134,7 +134,7 @@ type foundLock struct {
 func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (foundLock, error) {
 	var out foundLock
 	id := ""
-	err := s.withDocument(ctx, in, accept, func(ses *session, res Resolution) error {
+	err := s.withDocument(ctx, nil, in, accept, func(ses *session, res Resolution) error {
 		out = foundLock{
 			LockState: LockState{Store: res.Store, Address: res.Address, ByFragment: res.ByFragment},
 			settings:  s.settings.store(ses.reg, res.Store),
@@ -160,7 +160,7 @@ func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (foundLo
 }
 
 // lockByID finds a lock whose id names no document. missing is the error when no
-// store has one. A frozen store is not asked: this version takes no lock there,
+// store has one. An unwritable store is not asked: this version takes no lock there,
 // and cannot read one.
 func (s *Stores) lockByID(ctx context.Context, id string, missing error) (foundLock, error) {
 	reg, err := s.loadRegistry(ctx)
@@ -169,7 +169,7 @@ func (s *Stores) lockByID(ctx context.Context, id string, missing error) (foundL
 	}
 	var unread error
 	for _, st := range reg.stores {
-		if st.frozen() {
+		if st.unwritable() {
 			continue
 		}
 		out := foundLock{LockState: LockState{Store: st}, settings: s.settings.store(reg, st)}
