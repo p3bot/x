@@ -44,9 +44,9 @@ const (
 //
 // gitcli strips every GIT_ variable from its runs but two, so only these
 // reach production git: GIT_NO_LAZY_FETCH on every run, and
-// GIT_CONFIG_GLOBAL, the null device, for GlobalIdentity alone. The rest
-// apply to any other git the test process starts; gitcli's own isolation
-// is set by gitcli, not here.
+// GIT_CONFIG_GLOBAL, the null device, for the reads of the global config.
+// The rest apply to any other git the test process starts; gitcli's own
+// isolation is set by gitcli, not here.
 func Hermetic(t testing.TB) {
 	t.Helper()
 	requireGit(t)

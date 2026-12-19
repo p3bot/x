@@ -1,0 +1,509 @@
+package docstore
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/git/gitcli"
+	"github.com/p3bot/x/git/githost"
+	"github.com/p3bot/x/internal/gittest"
+)
+
+const badRow = "order: string\n"
+
+// wantOnlyObjectsAdded asserts that nothing under the Layout changed since
+// before but the objects of the clone of st, and what SQLite keeps beside the
+// index.
+func wantOnlyObjectsAdded(t *testing.T, s *Stores, st Store, before map[string]string) {
+	t.Helper()
+	objects := filepath.Join(s.layout.repoDir(st.Key), "objects")
+	drop := func(files map[string]string) map[string]string {
+		for p := range files {
+			if p == objects || strings.HasPrefix(p, objects+string(filepath.Separator)) {
+				delete(files, p)
+			}
+		}
+		return files
+	}
+	wantSnapshot(t, s, drop(before), drop(snapshot(t, s.layout)))
+}
+
+func TestDoctorJudgesTheHostsHead(t *testing.T) {
+	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n", rowPath(t, idA): "order: \"a0\"\n"})
+	hostCommit(t, b, st, map[string]string{rowPath(t, idA): badRow})
+	before := snapshot(t, s.layout)
+	fetches := recordFetches(s, nil)
+	h := doctorOf(t, s)
+	wantCodes(t, h, "SCHEMA_INVALID")
+	if got := resultOf(t, h, "SCHEMA_INVALID").Subject; got != "team:notes/plan" {
+		t.Errorf("subject = %s", got)
+	}
+	fetches.want(t, "doctor", b.blobs(t, s, st, rowPath(t, idA)))
+	// The clone's refs, its sync time, and the index are as they were.
+	wantOnlyObjectsAdded(t, s, st, before)
+}
+
+func TestDoctorOfAHealthyHostedStore(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	st := b.init(t, s, "team", "")
+	hostCommit(t, b, st, map[string]string{planFile: "plan\n", rowPath(t, idA): "order: \"a0\"\n"})
+	wantCodes(t, doctorOf(t, s))
+
+	gittest.Run(t, b.repoDir(s, st), "branch", "--move", "main", "trunk")
+	var asked []string
+	s.hook(hooks{pushRule: func(ref string, call func() (githost.PushRule, error)) (githost.PushRule, error) {
+		asked = append(asked, ref)
+		return call()
+	}})
+	h := doctorOf(t, s)
+	if !slices.Equal(asked, []string{"refs/heads/trunk"}) {
+		t.Errorf("push rules asked of %v, want the renamed branch", asked)
+	}
+	wantCodes(t, h)
+	wantHealth(t, h, true)
+	if ref := gittest.Run(t, s.layout.repoDir(st.Key), "symbolic-ref", "HEAD"); ref != "refs/heads/main" {
+		t.Errorf("clone HEAD = %s, want it left for a sync to move", ref)
+	}
+}
+
+func TestDoctorOfAProtectedBranch(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	st := b.init(t, s, "scratch", "")
+	b.host.repo(st.Repo.Owner).SetClassicRule("main", gittest.ClassicRule{
+		PullRequest: &gittest.ClassicPullRequest{Approvals: 1}, EnforceAdmins: true,
+	})
+	uploads := b.host.blobUploads.Load()
+	h := doctorOf(t, s)
+	wantCodes(t, h, CheckBranchProtected)
+	r := resultOf(t, h, CheckBranchProtected)
+	if r.Level != LevelError || r.Subject != "scratch" {
+		t.Errorf("result = %+v", r)
+	}
+	wantHolds(t, "fix", r.Fix, "allow a direct push to the branch main of "+st.Repo.String())
+	if strings.Contains(r.Fix, "run ") {
+		t.Errorf("fix = %q names a command", r.Fix)
+	}
+	if b.host.blobUploads.Load() != uploads+1 {
+		t.Error("the write probe did not reach the host")
+	}
+
+	readOnlyHere(s)
+	uploads = b.host.blobUploads.Load()
+	wantCodes(t, doctorOf(t, s))
+	if b.host.blobUploads.Load() != uploads {
+		t.Error("a store read-only here was probed")
+	}
+}
+
+func TestDoctorOfATokenThatCannotWrite(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	s.settings.Vocabulary = kbVocabulary
+	st := b.init(t, s, "scratch", "")
+	fake := b.host.repo(st.Repo.Owner)
+	fake.SetClassicRule("main", gittest.ClassicRule{PullRequest: &gittest.ClassicPullRequest{}, EnforceAdmins: true})
+	fake.ReplyNext("POST "+fake.RepoPath("git", "blobs"), gittest.Reply{
+		Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by personal access token"}`,
+	})
+	h := doctorOf(t, s)
+	wantCodes(t, h, "PERMISSION_DENIED")
+	r := resultOf(t, h, "PERMISSION_DENIED")
+	if r.Level != LevelError {
+		t.Errorf("result = %+v", r)
+	}
+	wantHolds(t, "fix", r.Fix, "a token that can write to "+st.Repo.String(), "run kb config set stores.scratch.readonly true")
+}
+
+func TestDoctorWithTheHostDown(t *testing.T) {
+	b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n", rowPath(t, idA): badRow})
+	clock.add(time.Hour)
+	b.host.down.Store(true)
+	h := doctorOf(t, s)
+	wantCodes(t, h, CheckIncomplete, "SCHEMA_INVALID")
+	r := resultOf(t, h, CheckIncomplete)
+	if r.Subject != st.AddressName {
+		t.Errorf("result = %+v", r)
+	}
+	wantHolds(t, "problem", r.Problem, "judged at its clone's head", "could not give the head", "last synced at "+syncedAt.Format(time.RFC3339))
+	if strings.Contains(r.Problem, "sync store") {
+		t.Errorf("problem = %q names a sync that doctor did not run", r.Problem)
+	}
+
+	// A row the clone lacks leaves the documents unjudged, without being lost.
+	b.host.down.Store(false)
+	b.commit(t, s, st, map[string]string{"notes/" + idB + "-other.md": "other\n", rowPath(t, idB): "order: \"b0\"\n"})
+	b.host.down.Store(true)
+	h = doctorOf(t, s)
+	wantCodes(t, h, CheckIncomplete)
+	wantHolds(t, "problem", resultOf(t, h, CheckIncomplete).Problem, "documents were not judged")
+}
+
+func TestDoctorOfANeverSyncedStoreWithTheHostDown(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	st := b.init(t, s, "team", "")
+	if err := os.Remove(s.layout.syncFile(st.Key)); err != nil {
+		t.Fatal(err)
+	}
+	b.host.down.Store(true)
+	wantHolds(t, "problem", resultOf(t, doctorOf(t, s), CheckIncomplete).Problem, "never been synced")
+}
+
+func TestDoctorWithAnExpiredToken(t *testing.T) {
+	b, s, _, _ := syncedStore(t, map[string]string{planFile: "plan\n", rowPath(t, idA): badRow})
+	s.settings.LockAgeWarning = time.Hour
+	s.gitHub.Env = gittest.FakeGitHubEnv("expired")
+	h := doctorOf(t, s)
+	wantCodes(t, h, "AUTH_EXPIRED", "SCHEMA_INVALID")
+	if r := resultOf(t, h, "AUTH_EXPIRED"); r.Level != LevelError || r.Subject != "team" || strings.Contains(r.Problem, "sync store") {
+		t.Errorf("result = %+v", r)
+	}
+	if n := b.host.repo("team").Count("POST /repos"); n != 0 {
+		t.Errorf("%d writes after the token failed", n)
+	}
+}
+
+func TestDoctorOfAnUnwritableClone(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		b := newHostedBackend(t)
+		s := b.stores(t)
+		st := b.init(t, s, "scratch", "")
+		if readOnly {
+			readOnlyHere(s)
+		}
+		clone := s.layout.repoDir(st.Key)
+		chmod(t, clone, 0o500)
+		h := doctorOf(t, s)
+		wantCodes(t, h, CheckStoreUnwritable)
+		wantHolds(t, "problem", resultOf(t, h, CheckStoreUnwritable).Problem, clone, "every sync needs")
+	}
+}
+
+func TestDoctorOfALeftoverClone(t *testing.T) {
+	s := newStores(t)
+	initStore(t, s, "scratch", "")
+	old := filepath.Join(s.layout.reposDir(), cloneDirPrefix+"old")
+	fresh := filepath.Join(s.layout.reposDir(), cloneDirPrefix+"fresh")
+	for _, dir := range []string{old, fresh} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	twoDays := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(old, twoDays, twoDays); err != nil {
+		t.Fatal(err)
+	}
+	h := doctorOf(t, s)
+	wantCodes(t, h, CheckLeftoverClone)
+	r := resultOf(t, h, CheckLeftoverClone)
+	if r.Level != LevelWarning || r.Subject != "" {
+		t.Errorf("result = %+v", r)
+	}
+	wantHolds(t, "problem", r.Problem, old, "register")
+	wantHolds(t, "fix", r.Fix, "delete the directory "+old)
+	if _, err := os.Stat(old); err != nil {
+		t.Errorf("the leftover clone is gone: %v", err)
+	}
+}
+
+func TestDoctorOfGitNetworkSettings(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	initStore(t, s, "local", "")
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	writeFile(t, config, "[http]\n\tproxy = http://user:hunter2@proxy.example:3128\n\tsslCAPath = /etc/certs\n"+
+		"\tproxySSLCAInfo = /etc/proxy.pem\n"+
+		// The store's own repository, by git's path match; not the API.
+		"[http \""+b.host.url+"/team/\"]\n\tsslCAInfo = /etc/team.pem\n"+
+		// Hosts that no store reaches.
+		"[http \"https://bob:pw@inside.example/\"]\n\tproxy = \"\"\n\tsslCAInfo = /etc/inside.pem\n"+
+		"[http \"https://elsewhere.example/\"]\n\tproxy = http://elsewhere:pw@proxy\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	s = b.open(t, s.layout, s.settings, nil)
+	// With no hosted store, the stores' git reaches no host.
+	wantCodes(t, doctorOf(t, s))
+
+	b.init(t, s, "team", "")
+	h := doctorOf(t, s)
+	// Each setting is one result, for the one host that the git remote, the
+	// REST resource, and the GraphQL endpoint share.
+	wantCodes(t, h, slices.Repeat([]string{CheckGitSettingIgnored}, 4)...)
+	var all string
+	for _, r := range h.Machine {
+		all += r.Problem + " " + r.Fix + "\n"
+	}
+	for _, secret := range []string{"hunter2", "pw", "bob", "user:"} {
+		if strings.Contains(all, secret) {
+			t.Errorf("results show %q:\n%s", secret, all)
+		}
+	}
+	for _, absent := range []string{"inside", "elsewhere"} {
+		if strings.Contains(all, absent) {
+			t.Errorf("results name %s, which no store reaches:\n%s", absent, all)
+		}
+	}
+	for _, want := range []string{"http.proxy for 127.0.0.1 to a proxy", "HTTPS_PROXY", "SSL_CERT_FILE to one bundle file",
+		"/etc/team.pem", "/etc/proxy.pem"} {
+		wantHolds(t, "results", all, want)
+	}
+}
+
+// A setting is ignored only where git would differ from the stores' network.
+func TestDiffersFromTheStoresNetwork(t *testing.T) {
+	github := &url.URL{Scheme: "https", Host: "github.com", Path: "/acme/repo.git"}
+	env := func(environ ...string) githost.Env { return githost.Env{Environ: environ} }
+	const proxy = "http://proxy.example:3128"
+	for name, tc := range map[string]struct {
+		key, value string
+		env        githost.Env
+		kind       ignoredKind
+		differs    bool
+	}{
+		"a proxy the stores do not use":       {"http.proxy", proxy, env(), ignoredProxy, true},
+		"the proxy the stores use":            {"http.proxy", "proxy.example:3128", env("HTTPS_PROXY=" + proxy), ignoredProxy, false},
+		"another proxy":                       {"http.proxy", "http://other:3128", env("HTTPS_PROXY=" + proxy), ignoredProxy, true},
+		"a proxy the stores bypass":           {"http.proxy", proxy, env("HTTPS_PROXY="+proxy, "NO_PROXY=github.com"), ignoredProxy, true},
+		"no proxy where the stores use one":   {"http.proxy", "", env("HTTPS_PROXY=" + proxy), ignoredDirect, true},
+		"no proxy where the stores bypass it": {"http.proxy", "", env("HTTPS_PROXY="+proxy, "NO_PROXY=github.com"), ignoredDirect, false},
+		"no proxy, and none in the stores":    {"http.proxy", "", env(), ignoredDirect, false},
+		"a proxy that does not parse":         {"http.proxy", "", env("HTTPS_PROXY=ftp://x"), 0, false},
+		"a CA bundle the stores do not use":   {"http.sslcainfo", "/etc/ca.pem", env(), ignoredCA, true},
+		"the CA bundle the stores use":        {"http.sslcainfo", "/etc//ca.pem", env("SSL_CERT_FILE=/etc/ca.pem"), ignoredCA, false},
+		"another CA bundle":                   {"http.sslcainfo", "/etc/ca.pem", env("SSL_CERT_FILE=/etc/other.pem"), ignoredCA, true},
+		"a proxy CA bundle":                   {"http.proxysslcainfo", "/etc/proxy.pem", env(), ignoredCA, true},
+		"an empty CA bundle":                  {"http.sslcainfo", "", env(), ignoredCA, false},
+		"a CA directory":                      {"http.sslcapath", "/etc/certs", env("SSL_CERT_FILE=/etc/ca.pem"), ignoredCAPath, true},
+	} {
+		kind, differs := differs(gitcli.ConfigEntry{Key: tc.key, Value: tc.value}, github, tc.env)
+		if differs != tc.differs || differs && kind != tc.kind {
+			t.Errorf("%s: differs = %v, kind %d; want %v, kind %d", name, differs, kind, tc.differs, tc.kind)
+		}
+	}
+}
+
+func TestDoctorOfAPublicStore(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config string
+		warned bool
+	}{
+		"exclusive by default": {"name: \"team\"\nfields: {}\n", true},
+		"an exclusive path":    {"name: \"team\"\npolicy: {default: \"optimistic\", paths: {secret: \"exclusive\"}}\nfields: {}\n", true},
+		"optimistic":           {"name: \"team\"\npolicy: default: \"optimistic\"\nfields: {}\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newHostedBackend(t)
+			s := b.stores(t)
+			s.settings.Vocabulary = kbVocabulary
+			st := b.init(t, s, "team", "")
+			b.commit(t, s, st, map[string]string{docformat.ConfigFile: tc.config})
+			fake := b.host.repo(st.Repo.Owner)
+			fake.ReplyNext("GET "+fake.RepoPath(), gittest.Reply{
+				Status: http.StatusOK, Body: `{"node_id":"` + fake.NodeID() + `","default_branch":"main","visibility":"public","private":false}`,
+			})
+			h := doctorOf(t, s)
+			if !tc.warned {
+				wantCodes(t, h)
+				return
+			}
+			wantCodes(t, h, CheckPublicLocks)
+			r := resultOf(t, h, CheckPublicLocks)
+			wantHolds(t, "fix", r.Fix, "run kb store config checkout team", "optimistic")
+		})
+	}
+}
+
+func TestDoctorOfAHostThatCannotAnswer(t *testing.T) {
+	limited := func() error {
+		return fault.CodeRateLimited.New("the host limited the rate", "wait, then run the command again")
+	}
+	down := func() error { return fault.CodeUpstreamError.New("the host is down", "run the command again") }
+	unknown := func(string, func() (githost.PushRule, error)) (githost.PushRule, error) {
+		return githost.PushUnknown("the rulesets cannot be read"), nil
+	}
+	for name, tc := range map[string]struct {
+		h       hooks
+		problem string
+	}{
+		"rate limited before the head": {h: hooks{repoInfo: limited}, problem: "the host limited the rate"},
+		"down for the write probe":     {h: hooks{probeWrite: down}, problem: "the host is down"},
+		"down for the push rule": {h: hooks{pushRule: func(string, func() (githost.PushRule, error)) (githost.PushRule, error) {
+			return githost.PushRule{}, down()
+		}}, problem: "the host is down"},
+		"an unknown push rule": {h: hooks{pushRule: unknown}, problem: "the rulesets cannot be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newHostedBackend(t)
+			s := b.stores(t)
+			b.init(t, s, "team", "")
+			s.hook(tc.h)
+			h := doctorOf(t, s)
+			wantCodes(t, h, CheckIncomplete)
+			wantHolds(t, "problem", resultOf(t, h, CheckIncomplete).Problem, tc.problem)
+		})
+	}
+}
+
+func TestDoctorOfATokenThatCannotRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code, fix string
+		set       func(b *backend, s *Stores, st Store)
+	}{
+		"missing": {"UNAUTHENTICATED", "GITHUB_TOKEN", func(_ *backend, s *Stores, _ Store) { s.gitHub.Env = githost.Env{} }},
+		"blind": {"NOT_FOUND", "that the token can read the repository", func(b *backend, _ *Stores, st Store) {
+			b.host.repo(st.Repo.Owner).Hide()
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newHostedBackend(t)
+			s := b.stores(t)
+			st := b.init(t, s, "team", "")
+			commitDocs(t, s, st, map[string]string{"pic.png": "x"})
+			tc.set(b, s, st)
+			h := doctorOf(t, s)
+			// The clone's head is still judged.
+			wantCodes(t, h, tc.code, CheckOwnerlessFile)
+			wantHolds(t, "fix", resultOf(t, h, tc.code).Fix, tc.fix)
+		})
+	}
+}
+
+func TestDoctorOfACloneWithoutItsConfigAndTheHostDown(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	st := b.init(t, s, "team", "")
+	loseObject(t, s.layout.repoDir(st.Key), "HEAD:"+configPath)
+	b.host.down.Store(true)
+	h := doctorOf(t, s)
+	// One for the host, one for the documents that could not be read.
+	wantCodes(t, h, CheckIncomplete, CheckIncomplete)
+	var problems string
+	for _, r := range h.Results() {
+		problems += r.Problem + "\n"
+	}
+	wantHolds(t, "problems", problems, "could not give the head", "lacks config.cue")
+}
+
+// A staged row is compared at its base, which the clone can lack once the host's
+// head has moved on. Doctor does not have git fetch it.
+func TestDoctorOfAStagedRowWhoseBaseTheCloneLacks(t *testing.T) {
+	b := newHostedBackend(t)
+	s, st := b.doctorStore(t, docformat.PolicyOptimistic)
+	checkOut(t, s, "plan")
+	if _, err := s.MetaSet(t.Context(), Input{Text: idA}, "status", "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	takeClaim(t, s, st, idA, checkOut(t, s, "other"))
+	recs, err := s.records(st.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var base string
+	for _, rec := range recs {
+		if rec.ID == idA {
+			base = rec.RowBase
+		}
+	}
+	hostCommit(t, b, st, map[string]string{rowPath(t, idA): "order: \"a0\"\nstatus: \"draft\"\n"})
+	clone := s.layout.repoDir(st.Key)
+	loseObject(t, clone, base+":.docstore/"+rowPath(t, idA))
+	fix := resultOf(t, doctorOf(t, s), CheckStaleCheckout).Fix
+	wantHolds(t, "fix", fix, "could not be read, so keep it")
+	lacked, err := s.repo(st).lacking(t.Context(), []treeFile{{path: rowPath(t, idA), blob: gittest.Run(t, b.repoDir(s, st), "rev-parse", base+":.docstore/"+rowPath(t, idA))}})
+	if err != nil || len(lacked) != 1 {
+		t.Errorf("the clone lacks %v, %v; want the row at the base still lacked", lacked, err)
+	}
+}
+
+func TestDoctorOfAHeadWhoseContentCannotBeFetched(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	st := b.init(t, s, "team", "")
+	hostCommit(t, b, st, map[string]string{planFile: "plan\n", rowPath(t, idA): "order: \"a0\"\n"})
+	s.hook(hooks{fetchCommits: func() error { return errors.New("the clone refused the pack") }})
+	r := resultOf(t, doctorOf(t, s), CheckIncomplete)
+	wantHolds(t, "problem", r.Problem, "the content of the head of "+st.Repo.String()+" could not be fetched into the clone", "refused the pack")
+	if strings.Contains(r.Problem, "could not give") {
+		t.Errorf("problem = %q blames the host for the fetch", r.Problem)
+	}
+}
+
+// A host that stopped answering is asked nothing more in the run, and each store
+// has one result for it.
+func TestDoctorAsksAnUnreachableHostNothingMore(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	s.settings.LockAgeWarning = time.Hour
+	for _, name := range []string{"one", "two"} {
+		b.init(t, s, name, "")
+	}
+	asked := 0
+	s.hook(hooks{repoInfo: func() error {
+		asked++
+		return fault.CodeUpstreamError.New("the host is down", "run the command again")
+	}})
+	h := doctorOf(t, s)
+	wantCodes(t, h, CheckIncomplete, CheckIncomplete)
+	if asked != 1 {
+		t.Errorf("the host was asked %d times, want once", asked)
+	}
+	wantHolds(t, "problem", h.Stores[1].Results[0].Problem, "was not asked", "the host is down")
+
+	// It stops answering after it gave the head of the first store: the lock
+	// listing fails, and neither store's host is asked anything more.
+	lockElsewhere(t, s, registered(t, s)[0], idA)
+	unasked := func() { t.Error("a host that stopped answering was asked again") }
+	s.hook(hooks{
+		readLock:   func() error { return fault.CodeUpstreamError.New("the host is down", "run the command again") },
+		probeWrite: func() error { unasked(); return nil },
+		pushRule: func(string, func() (githost.PushRule, error)) (githost.PushRule, error) {
+			unasked()
+			return githost.PushAllowed(), nil
+		},
+		repoInfo: func() error {
+			if asked++; asked > 2 {
+				unasked()
+			}
+			return nil
+		},
+	})
+	asked = 1
+	h = doctorOf(t, s)
+	want := map[string]string{"one": "after its head was read could not all run", "two": "github.com was not asked for the head of github.com/two/repo"}
+	for _, st := range h.Stores {
+		if len(st.Results) != 1 || st.Results[0].Code != CheckIncomplete {
+			t.Errorf("results of store %s = %+v, want one CHECK_INCOMPLETE", st.Store.Name, st.Results)
+			continue
+		}
+		wantHolds(t, "problem of "+st.Store.Name, st.Results[0].Problem, want[st.Store.Name], "the host is down")
+	}
+}
+
+// A fetch writes into one store's clone, so its failure leaves the host asked
+// for the others.
+func TestDoctorOfACloneThatCannotTakeAFetch(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	one := b.init(t, s, "one", "")
+	b.init(t, s, "two", "")
+	hostCommit(t, b, one, map[string]string{planFile: "plan\n"})
+	objects := filepath.Join(s.layout.repoDir(one.Key), "objects")
+	chmod(t, objects, 0o500)
+	chmod(t, filepath.Join(objects, "pack"), 0o500)
+	h := doctorOf(t, s)
+	wantCodes(t, h, CheckStoreUnwritable, CheckIncomplete)
+	wantHolds(t, "problem", resultOf(t, h, CheckIncomplete).Problem, "could not be fetched into the clone")
+	if two := h.Stores[1]; two.Store.Name != "two" || len(two.Results) != 0 {
+		t.Errorf("store two = %+v, want it judged at the host's head with no results", two)
+	}
+}

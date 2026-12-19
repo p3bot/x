@@ -113,8 +113,8 @@ func (d *doctor) staged(e *exam, f viewFile, commands ...string) string {
 // readLocks lists the store's locks when a check needs them, and reports whether
 // it did.
 func (d *doctor) readLocks(ctx context.Context, e *exam, recs []record) bool {
-	// Doctor does not judge the locks of an unjudged store yet.
-	if e.st.unjudged() {
+	// A host that failed is already a result, and is asked nothing more.
+	if e.hostErr != nil || d.lost(e) {
 		return false
 	}
 	s := d.stores
@@ -122,11 +122,19 @@ func (d *doctor) readLocks(ctx context.Context, e *exam, recs []record) bool {
 	if s.settings.LockAgeWarning <= 0 && !locked {
 		return false
 	}
-	_, locks, err := s.hostOf(ctx, e.st)
+	// The config at the head judged names the driver of every lock there, as a
+	// config checkin keeps the driver while the store has locks.
+	var named docformat.Driver
+	if e.view != nil && e.view.cfg != nil {
+		named = e.view.cfg.Driver
+	}
+	_, locks, err := s.hostFor(ctx, e.st, named)
 	if err == nil {
 		e.locks, err = locks.List(ctx)
 	}
-	e.locksErr = err
+	if !d.lose(e, err) {
+		e.locksErr = err
+	}
 	return err == nil
 }
 

@@ -103,20 +103,41 @@ type GitHubOptions struct {
 	GitURL string
 }
 
+// URLs returns each URL that a driver over the repository owner/repo sends
+// requests to: git's remote, the repository's REST resource, and the GraphQL
+// endpoint. It reaches no host and reads no token.
+func (o GitHubOptions) URLs(owner, repo string) ([]string, error) {
+	api, gitURL, err := o.bases(owner, repo)
+	if err != nil {
+		return nil, err
+	}
+	return []string{gitHubRemote(gitURL, owner, repo), api + gitHubRepoPath(owner, repo), api + graphQLPath}, nil
+}
+
+// bases checks the repository's names and returns the API and git base URLs.
+func (o GitHubOptions) bases(owner, repo string) (api, gitURL string, err error) {
+	for _, n := range []string{owner, repo} {
+		if err := ValidateGitHubName(n); err != nil {
+			return "", "", err
+		}
+	}
+	if api, err = baseURL(o.APIURL, DefaultGitHubAPIURL); err != nil {
+		return "", "", err
+	}
+	if gitURL, err = baseURL(o.GitURL, DefaultGitHubGitURL); err != nil {
+		return "", "", err
+	}
+	return api, gitURL, nil
+}
+
+// graphQLPath is the GraphQL endpoint below the API base.
+const graphQLPath = "/graphql"
+
 // NewGitHub returns a driver over the repository owner/repo. It resolves the
 // token, which is UNAUTHENTICATED when there is none, before any request.
 // It reaches no host.
 func NewGitHub(ctx context.Context, owner, repo string, opts GitHubOptions) (*GitHub, error) {
-	for _, n := range []string{owner, repo} {
-		if err := ValidateGitHubName(n); err != nil {
-			return nil, err
-		}
-	}
-	api, err := baseURL(opts.APIURL, DefaultGitHubAPIURL)
-	if err != nil {
-		return nil, err
-	}
-	gitURL, err := baseURL(opts.GitURL, DefaultGitHubGitURL)
+	api, gitURL, err := opts.bases(owner, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +206,11 @@ func baseURL(raw, def string) (string, error) {
 
 // repoPath is the REST path of the repository's resource.
 func (g *GitHub) repoPath(parts ...string) string {
-	return strings.Join(append([]string{"/repos", g.owner, g.repo}, parts...), "/")
+	return gitHubRepoPath(g.owner, g.repo, parts...)
+}
+
+func gitHubRepoPath(owner, repo string, parts ...string) string {
+	return strings.Join(append([]string{"/repos", owner, repo}, parts...), "/")
 }
 
 // refPath is the escaped path of a ref name below prefix, such as
@@ -777,7 +802,7 @@ func (g *GitHub) updateRefs(ctx context.Context, updates []RefUpdate) (Usage, er
 	if err != nil {
 		return usage, notSent(err, true)
 	}
-	reply, err := g.do(ctx, http.MethodPost, "/graphql", body, g.requestTimeout, "")
+	reply, err := g.do(ctx, http.MethodPost, graphQLPath, body, g.requestTimeout, "")
 	usage.Requests++
 	if err == nil {
 		err = classifyGraphQL(reply, "updateRefs", "GraphQL updateRefs", time.Now())
@@ -830,7 +855,11 @@ func (g *GitHub) PushFirstContent(ctx context.Context, push FirstPush) (Usage, e
 	return usageOf(err), err
 }
 
-func (g *GitHub) remoteURL() string { return g.gitURL + "/" + g.owner + "/" + g.repo + ".git" }
+func (g *GitHub) remoteURL() string { return gitHubRemote(g.gitURL, g.owner, g.repo) }
+
+func gitHubRemote(gitURL, owner, repo string) string {
+	return gitURL + "/" + owner + "/" + repo + ".git"
+}
 
 // Clone implements Driver.
 func (g *GitHub) Clone(ctx context.Context, dir string) error {

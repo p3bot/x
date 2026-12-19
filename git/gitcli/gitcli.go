@@ -6,8 +6,8 @@
 // process: proxies, certificates, and commit identity reach git only as
 // values a caller passes, and so do the credentials gitcli controls, as
 // config entries and network values. A credential travels as a config entry
-// in the environment, never on the command line. GlobalIdentity is the one
-// read of the user's real global config.
+// in the environment, never on the command line. GlobalIdentity and
+// GlobalHTTPSettings are the only reads of the user's real global config.
 //
 // On unix a run has HOME at the null device, so ~/.netrc is not read. ssh
 // still uses the account's ~/.ssh and the inherited agent socket. On Windows
@@ -95,8 +95,8 @@ type Git struct {
 	path    string
 	lookErr error
 	base    []string
-	// configGlobal is the inherited GIT_CONFIG_GLOBAL entry, for
-	// GlobalIdentity only.
+	// configGlobal is the inherited GIT_CONFIG_GLOBAL entry, for the reads
+	// of the user's global config only.
 	configGlobal string
 	config       []ConfigEntry
 	network      Network

@@ -181,7 +181,7 @@ func (e Env) HTTPClient() (*http.Client, error) {
 		}
 		bypass := parseNoProxy(n.NoProxy)
 		transport.Proxy = func(r *http.Request) (*url.URL, error) {
-			if r.URL.Scheme != "https" || bypass.matches(r.URL.Hostname()) {
+			if !bypass.proxies(r.URL) {
 				return nil, nil
 			}
 			return proxy, nil
@@ -204,6 +204,20 @@ func (e Env) HTTPClient() (*http.Client, error) {
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 	return &http.Client{Transport: transport}, nil
+}
+
+// ProxyFor returns the proxy that a driver's HTTP client and git use for a
+// request to target, as HTTPS_PROXY names it, or "" for none. An HTTPS_PROXY
+// that does not parse is CONFIG_INVALID, as HTTPClient finds it.
+func (e Env) ProxyFor(target *url.URL) (string, error) {
+	n := e.GitNetwork()
+	if n.HTTPSProxy == "" || !parseNoProxy(n.NoProxy).proxies(target) {
+		return "", nil
+	}
+	if _, err := parseProxy(n.HTTPSProxy); err != nil {
+		return "", err
+	}
+	return n.HTTPSProxy, nil
 }
 
 func parseProxy(raw string) (*url.URL, error) {
@@ -270,6 +284,12 @@ func parseNoProxy(list string) noProxy {
 		}
 	}
 	return np
+}
+
+// proxies reports whether a request to u goes through HTTPS_PROXY: one over
+// https to a host that does not bypass it.
+func (np noProxy) proxies(u *url.URL) bool {
+	return u.Scheme == "https" && !np.matches(u.Hostname())
 }
 
 // matches reports whether a request to host bypasses the proxy.

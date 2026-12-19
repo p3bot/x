@@ -110,31 +110,49 @@ func readOnlyHere(s *Stores) {
 // doctorStore is a store whose documents are sound, at the top and in notes.
 func doctorStore(t *testing.T, policy docformat.Policy) (*Stores, Store) {
 	t.Helper()
-	s, st := metaStore(t, policy)
+	return (&backend{}).doctorStore(t, policy)
+}
+
+func (b *backend) doctorStore(t *testing.T, policy docformat.Policy) (*Stores, Store) {
+	t.Helper()
+	s, st := b.metaStore(t, policy)
 	body(t, s, "plan")
 	return s, st
 }
 
 func TestDoctorOfSoundStoresFindsAndChangesNothing(t *testing.T) {
-	s, _ := doctorStore(t, docformat.PolicyExclusive)
-	initStore(t, s, "empty", "")
-	s.settings.LockAgeWarning = time.Hour
-	checkOut(t, s, "plan")
-	before := snapshot(t, s.layout)
-	h := doctorOf(t, s)
-	wantCodes(t, h)
-	wantHealth(t, h, true)
-	if len(h.Stores) != 2 || h.Stores[0].Store.Name != "empty" || h.Stores[1].Store.Name != "scratch" {
-		t.Errorf("stores = %+v", h.Stores)
-	}
-	wantUnchanged(t, s, before)
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.doctorStore(t, docformat.PolicyExclusive)
+		initStore(t, s, "empty", "")
+		s.settings.LockAgeWarning = time.Hour
+		checkOut(t, s, "plan")
+		before := snapshot(t, s.layout)
+		h := doctorOf(t, s)
+		wantCodes(t, h)
+		wantHealth(t, h, true)
+		if len(h.Stores) != 2 || h.Stores[0].Store.Name != "empty" || h.Stores[1].Store.Name != "scratch" {
+			t.Errorf("stores = %+v", h.Stores)
+		}
+		// A hosted store's clone is given the objects that it is judged by.
+		if b.host != nil {
+			wantOnlyObjectsAdded(t, s, st, before)
+		} else {
+			wantUnchanged(t, s, before)
+		}
+	})
 }
 
 // wantUnchanged asserts that nothing under the Layout changed but what SQLite
 // keeps beside the index.
 func wantUnchanged(t *testing.T, s *Stores, before map[string]string) {
 	t.Helper()
-	after := snapshot(t, s.layout)
+	wantSnapshot(t, s, before, snapshot(t, s.layout))
+}
+
+// wantSnapshot asserts that two snapshots differ only in what SQLite keeps beside
+// the index.
+func wantSnapshot(t *testing.T, s *Stores, before, after map[string]string) {
+	t.Helper()
 	for _, side := range docindex.SideFiles(s.layout.indexFile()) {
 		delete(before, side)
 		delete(after, side)
@@ -169,127 +187,131 @@ func TestFoldChecks(t *testing.T) {
 
 // The content rows of the table, each from one fault committed outside docstore.
 func TestDoctorContent(t *testing.T) {
-	row := func(order string) string { return "order: \"" + order + "\"\n" }
-	docC := "notes/" + idC + "-third.md"
-	for name, tc := range map[string]struct {
-		files                map[string]string
-		code, subject        string
-		problem, fix, absent []string
-	}{
-		"bad directory": {
-			files: map[string]string{"Bad Dir/sub/x-y.txt": "x", "Bad Dir/z.txt": "x"},
-			code:  CheckBadDirectoryName, subject: "scratch:Bad Dir", fix: []string{"ask the user to rename the directory with git"},
-		},
-		"unregistered": {
-			files: map[string]string{"notes/loose.md": "x"},
-			code:  "UNREGISTERED", subject: "scratch:notes/loose", fix: []string{"run kb checkout scratch:notes/loose, then run kb checkin <path>"},
-		},
-		"unregistered with a bad name": {
-			files: map[string]string{"notes/My File.md": "x"},
-			code:  "UNREGISTERED", subject: "scratch:notes/My File", fix: []string{"run kb checkout scratch:notes/My File, then rename the file in the checkout to <id>-my-file.md"},
-		},
-		"ownerless": {
-			files: map[string]string{"notes/My Pic.PNG": "x"},
-			code:  CheckOwnerlessFile, subject: "scratch:notes/My Pic.PNG", fix: []string{"remove it", "<id>-att-my-pic.png", "with git"},
-		},
-		"invalid filename with a suggestion": {
-			files: map[string]string{"notes/" + idA + "-chart.png": "x"},
-			code:  "INVALID_FILENAME", subject: "scratch:notes/" + idA + "-chart.png", fix: []string{"with git", "to " + idA + "-att-chart.png"},
-		},
-		"invalid document filename": {
-			files: map[string]string{"notes/" + idC + "-Bad Name.md": "x"},
-			code:  "INVALID_FILENAME", subject: "scratch:notes/" + idC + "-Bad Name.md", fix: []string{idC + "-<name>.md"},
-		},
-		"duplicate id": {
-			files: map[string]string{"copies/" + idA + "-plan.md": "x"},
-			code:  CheckDuplicateID, subject: "scratch:" + idA, problem: []string{"scratch:copies/plan", "scratch:notes/plan"},
-			fix: []string{"ask the user which copy to keep", "kb delete scratch:copies/plan --force", "kb delete scratch:notes/plan --force"},
-		},
-		"one name twice": {
-			files: map[string]string{"notes/" + idC + "-plan.md": "x", rowPath(t, idC): row("a5")},
-			code:  "NAME_TAKEN", subject: "scratch:notes/plan", problem: []string{idA, idC},
-			fix:    []string{"another name in the same directory", "run kb move " + idA + " <new address>", "run kb move " + idC + " <new address>"},
-			absent: []string{"with git", "kb move <id>"},
-		},
-		"misplaced attachment": {
-			files: map[string]string{idA + "-att-x.png": "x"},
-			code:  CheckMisplacedAttachment, subject: "scratch:" + idA + "-att-x.png", problem: []string{"scratch:notes/plan"},
-			fix: []string{"to .docstore/notes/" + idA + "-att-x.png", "with git"},
-		},
-		"row that does not decode": {
-			files: map[string]string{rowPath(t, idA): "order: string\n"},
-			code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"ask the user to correct .docstore/" + rowPath(t, idA) + " with git"}, absent: []string{"kb "},
-		},
-		"row with a bad order key": {
-			files: map[string]string{rowPath(t, idA): row("!")},
-			code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"run kb order scratch:notes/plan"}, absent: []string{"checkout", "git"},
-		},
-		"row with every kind of violation": {
-			files: map[string]string{rowPath(t, idA): "created: \"then\"\nchanged: 3\naliases: \"a\"\norder: \"!\"\nstatus: \"lost\"\nsummary: 5\narea: [\"cli\", \"moon\"]\ntags: \"x\"\nrelated: [\"nope\"]\n"},
-			code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", problem: []string{"lost", "moon", "nope"},
-			fix: []string{"ask the user to correct created, changed, aliases, tags in", "with git", "then run kb checkout scratch:notes/plan, then ",
-				"run kb meta set scratch:notes/plan status <value>", "run kb meta set scratch:notes/plan summary <value>",
-				"run kb meta remove scratch:notes/plan area <value>", "run kb meta remove scratch:notes/plan related <value>",
-				"run kb order scratch:notes/plan, then run kb checkin <path>"},
-		},
-		"list item that no command can name": {
-			files: map[string]string{rowPath(t, idA): "order: \"a0\"\ntags: [5]\n"},
-			code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"correct tags in", "with git"}, absent: []string{"kb "},
-		},
-		"no row": {
-			files: map[string]string{docC: "x"},
-			code:  CheckRowMissing, subject: "scratch:notes/third", fix: []string{"run kb order scratch:notes/third"},
-		},
-		"equal order keys": {
-			files: map[string]string{docC: "x", rowPath(t, idC): row("a0")},
-			code:  CheckEqualOrderKeys, subject: "scratch:notes", problem: []string{"a0", "scratch:notes/plan", "scratch:notes/third"},
-			fix: []string{"order one of the documents again: run kb order scratch:notes/third"},
-		},
-		"dangling relation": {
-			files: map[string]string{rowPath(t, idA): "order: \"a0\"\nrelated: [\"" + idC + "\", \"" + idC + "\", \"" + idB + "\"]\n"},
-			code:  CheckDanglingRelation, subject: "scratch:notes/plan", problem: []string{"related names " + idC},
-			fix: []string{"still exists somewhere else", "run kb store register <repo>", "run kb meta remove scratch:notes/plan related " + idC},
-		},
-		"path that holds a line break": {
-			files: map[string]string{"\"notes/a\\nb.txt\"": "x"},
-			code:  CheckOwnerlessFile, subject: `scratch:"notes/a\nb.txt"`,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, st := doctorStore(t, docformat.PolicyExclusive)
-			if name == "path that holds a line break" {
-				commitTo(t, s.layout.repoDir(st.Key), map[string]string{`".docstore/notes/a\nb.txt"`: "x"})
-			} else {
-				commitDocs(t, s, st, tc.files)
-			}
-			h := doctorOf(t, s)
-			wantHealth(t, h, true)
-			r := resultOf(t, h, tc.code)
-			if r.Level != LevelWarning || r.Subject != tc.subject {
-				t.Errorf("result = %+v, want subject %s", r, tc.subject)
-			}
-			wantHolds(t, "problem", r.Problem, tc.problem...)
-			wantHolds(t, "fix", r.Fix, tc.fix...)
-			for _, part := range tc.absent {
-				if strings.Contains(r.Fix, part) {
-					t.Errorf("fix = %q, want no %q", r.Fix, part)
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		row := func(order string) string { return "order: \"" + order + "\"\n" }
+		docC := "notes/" + idC + "-third.md"
+		for name, tc := range map[string]struct {
+			files                map[string]string
+			code, subject        string
+			problem, fix, absent []string
+		}{
+			"bad directory": {
+				files: map[string]string{"Bad Dir/sub/x-y.txt": "x", "Bad Dir/z.txt": "x"},
+				code:  CheckBadDirectoryName, subject: "scratch:Bad Dir", fix: []string{"ask the user to rename the directory with git"},
+			},
+			"unregistered": {
+				files: map[string]string{"notes/loose.md": "x"},
+				code:  "UNREGISTERED", subject: "scratch:notes/loose", fix: []string{"run kb checkout scratch:notes/loose, then run kb checkin <path>"},
+			},
+			"unregistered with a bad name": {
+				files: map[string]string{"notes/My File.md": "x"},
+				code:  "UNREGISTERED", subject: "scratch:notes/My File", fix: []string{"run kb checkout scratch:notes/My File, then rename the file in the checkout to <id>-my-file.md"},
+			},
+			"ownerless": {
+				files: map[string]string{"notes/My Pic.PNG": "x"},
+				code:  CheckOwnerlessFile, subject: "scratch:notes/My Pic.PNG", fix: []string{"remove it", "<id>-att-my-pic.png", "with git"},
+			},
+			"invalid filename with a suggestion": {
+				files: map[string]string{"notes/" + idA + "-chart.png": "x"},
+				code:  "INVALID_FILENAME", subject: "scratch:notes/" + idA + "-chart.png", fix: []string{"with git", "to " + idA + "-att-chart.png"},
+			},
+			"invalid document filename": {
+				files: map[string]string{"notes/" + idC + "-Bad Name.md": "x"},
+				code:  "INVALID_FILENAME", subject: "scratch:notes/" + idC + "-Bad Name.md", fix: []string{idC + "-<name>.md"},
+			},
+			"duplicate id": {
+				files: map[string]string{"copies/" + idA + "-plan.md": "x"},
+				code:  CheckDuplicateID, subject: "scratch:" + idA, problem: []string{"scratch:copies/plan", "scratch:notes/plan"},
+				fix: []string{"ask the user which copy to keep", "kb delete scratch:copies/plan --force", "kb delete scratch:notes/plan --force"},
+			},
+			"one name twice": {
+				files: map[string]string{"notes/" + idC + "-plan.md": "x", rowPath(t, idC): row("a5")},
+				code:  "NAME_TAKEN", subject: "scratch:notes/plan", problem: []string{idA, idC},
+				fix:    []string{"another name in the same directory", "run kb move " + idA + " <new address>", "run kb move " + idC + " <new address>"},
+				absent: []string{"with git", "kb move <id>"},
+			},
+			"misplaced attachment": {
+				files: map[string]string{idA + "-att-x.png": "x"},
+				code:  CheckMisplacedAttachment, subject: "scratch:" + idA + "-att-x.png", problem: []string{"scratch:notes/plan"},
+				fix: []string{"to .docstore/notes/" + idA + "-att-x.png", "with git"},
+			},
+			"row that does not decode": {
+				files: map[string]string{rowPath(t, idA): "order: string\n"},
+				code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"ask the user to correct .docstore/" + rowPath(t, idA) + " with git"}, absent: []string{"kb "},
+			},
+			"row with a bad order key": {
+				files: map[string]string{rowPath(t, idA): row("!")},
+				code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"run kb order scratch:notes/plan"}, absent: []string{"checkout", "git"},
+			},
+			"row with every kind of violation": {
+				files: map[string]string{rowPath(t, idA): "created: \"then\"\nchanged: 3\naliases: \"a\"\norder: \"!\"\nstatus: \"lost\"\nsummary: 5\narea: [\"cli\", \"moon\"]\ntags: \"x\"\nrelated: [\"nope\"]\n"},
+				code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", problem: []string{"lost", "moon", "nope"},
+				fix: []string{"ask the user to correct created, changed, aliases, tags in", "with git", "then run kb checkout scratch:notes/plan, then ",
+					"run kb meta set scratch:notes/plan status <value>", "run kb meta set scratch:notes/plan summary <value>",
+					"run kb meta remove scratch:notes/plan area <value>", "run kb meta remove scratch:notes/plan related <value>",
+					"run kb order scratch:notes/plan, then run kb checkin <path>"},
+			},
+			"list item that no command can name": {
+				files: map[string]string{rowPath(t, idA): "order: \"a0\"\ntags: [5]\n"},
+				code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"correct tags in", "with git"}, absent: []string{"kb "},
+			},
+			"no row": {
+				files: map[string]string{docC: "x"},
+				code:  CheckRowMissing, subject: "scratch:notes/third", fix: []string{"run kb order scratch:notes/third"},
+			},
+			"equal order keys": {
+				files: map[string]string{docC: "x", rowPath(t, idC): row("a0")},
+				code:  CheckEqualOrderKeys, subject: "scratch:notes", problem: []string{"a0", "scratch:notes/plan", "scratch:notes/third"},
+				fix: []string{"order one of the documents again: run kb order scratch:notes/third"},
+			},
+			"dangling relation": {
+				files: map[string]string{rowPath(t, idA): "order: \"a0\"\nrelated: [\"" + idC + "\", \"" + idC + "\", \"" + idB + "\"]\n"},
+				code:  CheckDanglingRelation, subject: "scratch:notes/plan", problem: []string{"related names " + idC},
+				fix: []string{"still exists somewhere else", "run kb store register <repo>", "run kb meta remove scratch:notes/plan related " + idC},
+			},
+			"path that holds a line break": {
+				files: map[string]string{"\"notes/a\\nb.txt\"": "x"},
+				code:  CheckOwnerlessFile, subject: `scratch:"notes/a\nb.txt"`,
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				s, st := b.doctorStore(t, docformat.PolicyExclusive)
+				if name == "path that holds a line break" {
+					commitTo(t, hostDir(t, s, st), map[string]string{`".docstore/notes/a\nb.txt"`: "x"})
+				} else {
+					commitDocs(t, s, st, tc.files)
 				}
-			}
-			if extra := codes(h.Results()); name != "bad directory" && extra != tc.code {
-				t.Errorf("codes = %s, want only %s", extra, tc.code)
-			}
-		})
-	}
+				h := doctorOf(t, s)
+				wantHealth(t, h, true)
+				r := resultOf(t, h, tc.code)
+				if r.Level != LevelWarning || r.Subject != tc.subject {
+					t.Errorf("result = %+v, want subject %s", r, tc.subject)
+				}
+				wantHolds(t, "problem", r.Problem, tc.problem...)
+				wantHolds(t, "fix", r.Fix, tc.fix...)
+				for _, part := range tc.absent {
+					if strings.Contains(r.Fix, part) {
+						t.Errorf("fix = %q, want no %q", r.Fix, part)
+					}
+				}
+				if extra := codes(h.Results()); name != "bad directory" && extra != tc.code {
+					t.Errorf("codes = %s, want only %s", extra, tc.code)
+				}
+			})
+		}
+	})
 }
 
 func TestDoctorReportsEachOfThreeWarnings(t *testing.T) {
-	s, st := doctorStore(t, docformat.PolicyExclusive)
-	commitDocs(t, s, st, map[string]string{
-		"loose.md": "x", "pic.png": "x", "notes/" + idC + "-third.md": "x", rowPath(t, idC): "order: \"a0\"\n",
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.doctorStore(t, docformat.PolicyExclusive)
+		commitDocs(t, s, st, map[string]string{
+			"loose.md": "x", "pic.png": "x", "notes/" + idC + "-third.md": "x", rowPath(t, idC): "order: \"a0\"\n",
+		})
+		h := doctorOf(t, s)
+		wantCodes(t, h, "UNREGISTERED", CheckOwnerlessFile, CheckEqualOrderKeys)
+		wantHealth(t, h, true)
 	})
-	h := doctorOf(t, s)
-	wantCodes(t, h, "UNREGISTERED", CheckOwnerlessFile, CheckEqualOrderKeys)
-	wantHealth(t, h, true)
 }
 
 func TestDoctorNameSharedWithAnUnregisteredDocument(t *testing.T) {
@@ -829,7 +851,12 @@ func TestDoctorMissingRepositoryIsNotUnwritable(t *testing.T) {
 // aged is a store read two days on, with a warning after one.
 func aged(t *testing.T, policy docformat.Policy) (*Stores, Store) {
 	t.Helper()
-	s, st := doctorStore(t, policy)
+	return (&backend{}).aged(t, policy)
+}
+
+func (b *backend) aged(t *testing.T, policy docformat.Policy) (*Stores, Store) {
+	t.Helper()
+	s, st := b.doctorStore(t, policy)
 	s.settings.LockAgeWarning = 24 * time.Hour
 	return s, st
 }
@@ -837,138 +864,156 @@ func aged(t *testing.T, policy docformat.Policy) (*Stores, Store) {
 func later(s *Stores) { s.now = func() time.Time { return time.Now().Add(48 * time.Hour) } }
 
 func TestDoctorOldLocks(t *testing.T) {
-	s, st := aged(t, docformat.PolicyExclusive)
-	lockElsewhere(t, s, st, idA)
-	dir := s.layout.repoDir(st.Key)
-	seconds, err := strconv.ParseInt(gittest.Run(t, dir, "log", "-1", "--format=%ct", "refs/locks/"+idA), 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after := func(d time.Duration) { s.now = func() time.Time { return time.Unix(seconds, 0).Add(d) } }
-	after(24 * time.Hour)
-	wantCodes(t, doctorOf(t, s))
-	after(48 * time.Hour)
-	h := doctorOf(t, s)
-	wantCodes(t, h, CheckOldLock)
-	wantHealth(t, h, true)
-	r := resultOf(t, h, CheckOldLock)
-	wantHolds(t, "problem", r.Problem, "Bob", "desktop", "2d")
-	wantHolds(t, "fix", r.Fix, "report it to the user", "only the user decides whether to force-release")
-	if r.Subject != "scratch:notes/plan" || strings.Contains(r.Problem, "no document") {
-		t.Errorf("result = %+v", r)
-	}
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.aged(t, docformat.PolicyExclusive)
+		lockElsewhere(t, s, st, idA)
+		dir := hostDir(t, s, st)
+		seconds, err := strconv.ParseInt(gittest.Run(t, dir, "log", "-1", "--format=%ct", "refs/locks/"+idA), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A hosted lock's age is read by the host's clock.
+		after := func(d time.Duration) {
+			s.now = func() time.Time { return time.Unix(seconds, 0).Add(d) }
+			if b.host != nil {
+				b.host.repo(st.Repo.Owner).SetClock(s.now)
+			}
+		}
+		after(24 * time.Hour)
+		wantCodes(t, doctorOf(t, s))
+		after(48 * time.Hour)
+		h := doctorOf(t, s)
+		wantCodes(t, h, CheckOldLock)
+		wantHealth(t, h, true)
+		r := resultOf(t, h, CheckOldLock)
+		wantHolds(t, "problem", r.Problem, "Bob", "desktop", "2d")
+		wantHolds(t, "fix", r.Fix, "report it to the user", "only the user decides whether to force-release")
+		if r.Subject != "scratch:notes/plan" || strings.Contains(r.Problem, "no document") {
+			t.Errorf("result = %+v", r)
+		}
 
-	forceRelease(t, s, st, idA)
-	lockElsewhere(t, s, st, idC)
-	r = resultOf(t, doctorOf(t, s), CheckOldLock)
-	wantHolds(t, "problem", r.Problem, "names no document")
-	wantHolds(t, "fix", r.Fix, "run kb lock release "+idC+" --force")
-	if r.Subject != "scratch:"+idC {
-		t.Errorf("subject = %q", r.Subject)
-	}
-	forceRelease(t, s, st, idC)
+		forceRelease(t, s, st, idA)
+		lockElsewhere(t, s, st, idC)
+		r = resultOf(t, doctorOf(t, s), CheckOldLock)
+		wantHolds(t, "problem", r.Problem, "names no document")
+		wantHolds(t, "fix", r.Fix, "run kb lock release "+idC+" --force")
+		if r.Subject != "scratch:"+idC {
+			t.Errorf("subject = %q", r.Subject)
+		}
+		forceRelease(t, s, st, idC)
 
-	commit := gittest.RunInput(t, dir, "garbage", "commit-tree", gittest.RunInput(t, dir, "", "mktree"))
-	gittest.Run(t, dir, "update-ref", "refs/locks/"+idA, commit)
-	wantHolds(t, "problem", resultOf(t, doctorOf(t, s), CheckOldLock).Problem, "not valid JSON")
+		commit := gittest.RunInput(t, dir, "garbage", "commit-tree", gittest.RunInput(t, dir, "", "mktree"))
+		gittest.Run(t, dir, "update-ref", "refs/locks/"+idA, commit)
+		wantHolds(t, "problem", resultOf(t, doctorOf(t, s), CheckOldLock).Problem, "not valid JSON")
 
-	s.settings.LockAgeWarning = 0
-	wantCodes(t, doctorOf(t, s))
+		s.settings.LockAgeWarning = 0
+		wantCodes(t, doctorOf(t, s))
+	})
 }
 
 func TestDoctorOldCheckouts(t *testing.T) {
-	for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
-		s, _ := aged(t, policy)
-		co := checkOut(t, s, "plan")
-		later(s)
-		h := doctorOf(t, s)
-		wantCodes(t, h, CheckOldCheckout)
-		r := resultOf(t, h, CheckOldCheckout)
-		wantHolds(t, "problem", r.Problem, co.Path, "2d")
-		wantHolds(t, "fix", r.Fix, "only the user decides", "run kb checkin "+co.Path, "run kb discard "+co.Path)
-		if held := strings.Contains(r.Problem, "Ann Author on laptop"); held != (policy == docformat.PolicyExclusive) || r.Subject != "scratch:notes/plan" {
-			t.Errorf("%s: result = %+v", policy, r)
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
+			s, _ := b.aged(t, policy)
+			co := checkOut(t, s, "plan")
+			later(s)
+			h := doctorOf(t, s)
+			wantCodes(t, h, CheckOldCheckout)
+			r := resultOf(t, h, CheckOldCheckout)
+			wantHolds(t, "problem", r.Problem, co.Path, "2d")
+			wantHolds(t, "fix", r.Fix, "only the user decides", "run kb checkin "+co.Path, "run kb discard "+co.Path)
+			if held := strings.Contains(r.Problem, "Ann Author on laptop"); held != (policy == docformat.PolicyExclusive) || r.Subject != "scratch:notes/plan" {
+				t.Errorf("%s: result = %+v", policy, r)
+			}
+			s.settings.LockAgeWarning = 0
+			wantCodes(t, doctorOf(t, s))
 		}
-		s.settings.LockAgeWarning = 0
-		wantCodes(t, doctorOf(t, s))
-	}
+	})
 }
 
 func TestDoctorOldConfigCheckout(t *testing.T) {
-	s, _ := aged(t, docformat.PolicyReadonly)
-	co, err := s.CheckoutConfig(t.Context(), "scratch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	later(s)
-	r := resultOf(t, doctorOf(t, s), CheckOldCheckout)
-	wantHolds(t, "problem", r.Problem, co.Path)
-	if r.Subject != "scratch:config.cue" || strings.Contains(r.Fix, "policy") {
-		t.Errorf("result = %+v", r)
-	}
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, _ := b.aged(t, docformat.PolicyReadonly)
+		co, err := s.CheckoutConfig(t.Context(), "scratch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		later(s)
+		r := resultOf(t, doctorOf(t, s), CheckOldCheckout)
+		wantHolds(t, "problem", r.Problem, co.Path)
+		if r.Subject != "scratch:config.cue" || strings.Contains(r.Fix, "policy") {
+			t.Errorf("result = %+v", r)
+		}
+	})
 }
 
 func TestDoctorStaleCheckouts(t *testing.T) {
-	s, st := aged(t, docformat.PolicyExclusive)
-	s.settings.LockAgeWarning = 0
-	co := checkOut(t, s, "plan")
-	forceRelease(t, s, st, idA)
-	r := resultOf(t, doctorOf(t, s), CheckStaleCheckout)
-	wantHolds(t, "problem", r.Problem, co.Path)
-	wantHolds(t, "fix", r.Fix, "run kb diff "+co.Path, "run kb get scratch:notes/plan", "run kb checkout scratch:notes/plan", "then run kb discard "+co.Path)
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.aged(t, docformat.PolicyExclusive)
+		s.settings.LockAgeWarning = 0
+		co := checkOut(t, s, "plan")
+		forceRelease(t, s, st, idA)
+		r := resultOf(t, doctorOf(t, s), CheckStaleCheckout)
+		wantHolds(t, "problem", r.Problem, co.Path)
+		wantHolds(t, "fix", r.Fix, "run kb diff "+co.Path, "run kb get scratch:notes/plan", "run kb checkout scratch:notes/plan", "then run kb discard "+co.Path)
 
-	// Another holder's old lock is a result of its own.
-	s.settings.LockAgeWarning = time.Hour
-	lockElsewhere(t, s, st, idA)
-	later(s)
-	wantCodes(t, doctorOf(t, s), CheckStaleCheckout, CheckOldLock)
+		// Another holder's old lock is a result of its own.
+		s.settings.LockAgeWarning = time.Hour
+		lockElsewhere(t, s, st, idA)
+		later(s)
+		wantCodes(t, doctorOf(t, s), CheckStaleCheckout, CheckOldLock)
 
-	// What the host would say of the lock is not known.
-	s.hook(hooks{readLock: func() error { return errors.New("unreachable") }})
-	wantCodes(t, doctorOf(t, s), CheckOldCheckout, CheckIncomplete)
+		// What the host would say of the lock is not known.
+		s.hook(hooks{readLock: func() error { return errors.New("unreachable") }})
+		wantCodes(t, doctorOf(t, s), CheckOldCheckout, CheckIncomplete)
+	})
 }
 
 func TestDoctorStaleNewDocument(t *testing.T) {
-	s, st := aged(t, docformat.PolicyExclusive)
-	co, err := s.Create(t.Context(), "scratch:notes/fresh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	later(s)
-	// Its lock names no document, but the checkout holds it.
-	wantCodes(t, doctorOf(t, s), CheckOldCheckout)
-	forceRelease(t, s, st, co.ID)
-	r := resultOf(t, doctorOf(t, s), CheckStaleCheckout)
-	wantHolds(t, "fix", r.Fix, "create the document again with that text", "then run kb discard")
-	if r.Subject != "scratch:"+co.ID || strings.Contains(r.Fix, "kb get") {
-		t.Errorf("result = %+v", r)
-	}
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.aged(t, docformat.PolicyExclusive)
+		co, err := s.Create(t.Context(), "scratch:notes/fresh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		later(s)
+		// Its lock names no document, but the checkout holds it.
+		wantCodes(t, doctorOf(t, s), CheckOldCheckout)
+		forceRelease(t, s, st, co.ID)
+		r := resultOf(t, doctorOf(t, s), CheckStaleCheckout)
+		wantHolds(t, "fix", r.Fix, "create the document again with that text", "then run kb discard")
+		if r.Subject != "scratch:"+co.ID || strings.Contains(r.Fix, "kb get") {
+			t.Errorf("result = %+v", r)
+		}
+	})
 }
 
 func TestDoctorUnfinishedCheckouts(t *testing.T) {
-	s, st := aged(t, docformat.PolicyExclusive)
-	co := checkOut(t, s, "plan")
-	recs, err := s.records(st.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.save(&checkout{st: st, rec: recs[0], dir: filepath.Dir(co.Path)}, func(r *record) { r.Base = "" }); err != nil {
-		t.Fatal(err)
-	}
-	later(s)
-	for _, code := range []string{CheckOldCheckout, CheckStaleCheckout} {
-		h := doctorOf(t, s)
-		wantCodes(t, h, code)
-		r := resultOf(t, h, code)
-		wantHolds(t, "problem", r.Problem, filepath.Dir(co.Path), "not whole")
-		wantHolds(t, "fix", r.Fix, "run kb discard "+filepath.Dir(co.Path))
-		for _, other := range []string{"checkin", "diff", "kb checkout", "check it in"} {
-			if strings.Contains(r.Fix, other) {
-				t.Errorf("fix = %q, want only discard", r.Fix)
-			}
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.aged(t, docformat.PolicyExclusive)
+		co := checkOut(t, s, "plan")
+		recs, err := s.records(st.Key)
+		if err != nil {
+			t.Fatal(err)
 		}
-		forceRelease(t, s, st, idA)
-	}
+		if err := s.save(&checkout{st: st, rec: recs[0], dir: filepath.Dir(co.Path)}, func(r *record) { r.Base = "" }); err != nil {
+			t.Fatal(err)
+		}
+		later(s)
+		for _, code := range []string{CheckOldCheckout, CheckStaleCheckout} {
+			h := doctorOf(t, s)
+			wantCodes(t, h, code)
+			r := resultOf(t, h, code)
+			wantHolds(t, "problem", r.Problem, filepath.Dir(co.Path), "not whole")
+			wantHolds(t, "fix", r.Fix, "run kb discard "+filepath.Dir(co.Path))
+			for _, other := range []string{"checkin", "diff", "kb checkout", "check it in"} {
+				if strings.Contains(r.Fix, other) {
+					t.Errorf("fix = %q, want only discard", r.Fix)
+				}
+			}
+			forceRelease(t, s, st, idA)
+		}
+	})
 }
 
 // An enclosing repository answers for a store whose own is gone, and has none of
@@ -987,13 +1032,15 @@ func TestDoctorDoesNotAskAnotherRepositoryForLocks(t *testing.T) {
 }
 
 func TestDoctorBadRecordHidesNoOther(t *testing.T) {
-	s, st := aged(t, docformat.PolicyExclusive)
-	checkOut(t, s, "plan")
-	later(s)
-	writeFile(t, s.layout.recordFile(st.Key, idB+"-abcd"), "{")
-	h := doctorOf(t, s)
-	wantCodes(t, h, CheckIncomplete, CheckOldCheckout)
-	wantHolds(t, "problem", resultOf(t, h, CheckIncomplete).Problem, idB+"-abcd")
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.aged(t, docformat.PolicyExclusive)
+		checkOut(t, s, "plan")
+		later(s)
+		writeFile(t, s.layout.recordFile(st.Key, idB+"-abcd"), "{")
+		h := doctorOf(t, s)
+		wantCodes(t, h, CheckIncomplete, CheckOldCheckout)
+		wantHolds(t, "problem", resultOf(t, h, CheckIncomplete).Problem, idB+"-abcd")
+	})
 }
 
 func TestDoctorLeavesOutAStoreForgottenMeanwhile(t *testing.T) {
@@ -1197,19 +1244,24 @@ func TestDoctorQuotesCommittedText(t *testing.T) {
 }
 
 func TestDoctorOfAHostedStore(t *testing.T) {
-	s, _ := aged(t, docformat.PolicyExclusive)
-	hosted(t, s, "web", "p3bot", map[string]string{".docstore/config.cue": "name: \"web\"\nfields: {}\n", ".docstore/pic.png": "x"})
-	// Neither the stray file nor the locks of a hosted store are judged.
-	wantCodes(t, doctorOf(t, s))
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	s.settings.Vocabulary = kbVocabulary
+	s.settings.LockAgeWarning = 24 * time.Hour
+	st := b.init(t, s, "web", "")
+	commitDocs(t, s, st, map[string]string{"pic.png": "x"})
+	lockElsewhere(t, s, st, idA)
+	later(s)
+	h := doctorOf(t, s)
+	// The stray file is on the host, and so is the lock.
+	wantCodes(t, h, CheckOwnerlessFile, CheckOldLock)
 }
 
 func TestDoctorOfADamagedSyncRecord(t *testing.T) {
-	s, _ := aged(t, docformat.PolicyExclusive)
-	st := hosted(t, s, "web", "p3bot", map[string]string{".docstore/config.cue": "name: \"web\"\nfields: {}\n"})
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	st := b.init(t, s, "web", "")
 	file := s.layout.syncFile(st.Key)
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}

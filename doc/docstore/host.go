@@ -63,6 +63,13 @@ func (s *Stores) hostOf(ctx context.Context, st Store) (*githost.Host, *gitlock.
 			return nil, nil, err
 		}
 	}
+	return s.hostFor(ctx, st, named)
+}
+
+// hostFor returns the host of a store's branch and locks, for a store whose
+// config.cue names the driver named, as namedDriver reads it. It takes no lock
+// and reaches no host, though a token helper may run.
+func (s *Stores) hostFor(ctx context.Context, st Store, named docformat.Driver) (*githost.Host, *gitlock.Locks, error) {
 	var host *githost.Host
 	switch driver := driverFor(st.Backend, named); {
 	case st.Backend == BackendLocal:

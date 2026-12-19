@@ -140,7 +140,7 @@ func (g *GitHub) classicRule(ctx context.Context, ref, branch string) (PushRule,
 	if err != nil {
 		return PushRule{}, false, err
 	}
-	reply, err := g.do(ctx, http.MethodPost, "/graphql", body, g.requestTimeout, "")
+	reply, err := g.do(ctx, http.MethodPost, graphQLPath, body, g.requestTimeout, "")
 	if err != nil {
 		return PushRule{}, false, err
 	}

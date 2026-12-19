@@ -1042,7 +1042,7 @@ func TestHostedFixesWithoutAVocabulary(t *testing.T) {
 	}
 }
 
-func TestDoctorJudgesNoDocumentOfAHostedStore(t *testing.T) {
+func TestDoctorJudgesTheDocumentsOfAHostedStore(t *testing.T) {
 	row, err := docformat.RowPath(idA)
 	if err != nil {
 		t.Fatal(err)
@@ -1059,38 +1059,35 @@ func TestDoctorJudgesNoDocumentOfAHostedStore(t *testing.T) {
 			s.settings.LockAgeWarning = age
 			register(t, s, hostedAddress, "")
 			h := doctorOf(t, s)
-			wantCodes(t, h)
-			wantHealth(t, h, true)
+			wantCodes(t, h, "INVALID_FILENAME", "ROW_MISSING")
+			if got := resultOf(t, h, "ROW_MISSING").Subject; got != "team:rowless" {
+				t.Errorf("subject = %s", got)
+			}
 		})
 	}
 }
 
-// Local documents are judged as if a hosted document of the same id were
-// elsewhere, and a relation to a hosted document is not dangling.
+// The documents of a hosted store and of a local one are judged together.
 func TestDoctorOfLocalDocumentsBesideAHostedStore(t *testing.T) {
+	rowA, rowB, rowC := rowPath(t, idA), rowPath(t, idB), rowPath(t, idC)
 	_, s := hostedStores(t, map[string]string{
 		configPath:                       teamConfig,
 		".docstore/" + idA + "-plan.md":  "plan\n",
+		".docstore/" + rowA:              "order: \"a0\"\n",
 		".docstore/" + idB + "-other.md": "other\n",
+		".docstore/" + rowB:              "order: \"a1\"\n",
 	})
 	register(t, s, hostedAddress, "")
 	other := registered(t, s)[0]
-	rowA, err := docformat.RowPath(idA)
-	if err != nil {
-		t.Fatal(err)
-	}
 	commitDocs(t, s, other, map[string]string{
 		docformat.ConfigFile: "name: \"other\"\nfields: {\n\tneeds: {type: \"relation\"}\n}\n",
-		idA + "-plan.md":     "plan\n",
-		rowA:                 "order: \"a0\"\nneeds: [\"" + idB + "\"]\n",
+		idC + "-local.md":    "local\n",
+		rowC:                 "order: \"a0\"\nneeds: [\"" + idB + "\"]\n",
 	})
 	wantCodes(t, doctorOf(t, s))
 
-	commitDocs(t, s, other, map[string]string{"again/" + idA + "-plan.md": "again\n"})
-	got := resultOf(t, doctorOf(t, s), CheckDuplicateID)
-	if strings.Contains(got.Problem, "team") {
-		t.Errorf("problem = %q", got.Problem)
-	}
+	commitDocs(t, s, other, map[string]string{idA + "-plan.md": "plan\n", rowA: "order: \"a1\"\n"})
+	wantHolds(t, "problem", resultOf(t, doctorOf(t, s), CheckInterruptedMove).Problem, "other:plan", "team:plan")
 }
 
 func TestDoctorOfAHostedStoreItCannotUse(t *testing.T) {
@@ -1103,8 +1100,8 @@ func TestDoctorOfAHostedStoreItCannotUse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, s := hostedStores(t, map[string]string{configPath: teamConfig})
 			st := register(t, s, hostedAddress, "t").Store
-			// Register refuses both states, so the clone is changed afterwards.
-			gittest.RunInput(t, s.layout.repoDir(st.Key), "commit refs/heads/main\ncommitter a <a@example.com> 1800000000 +0000\n"+
+			// Register refuses both states, so the host is changed afterwards.
+			gittest.RunInput(t, hostDir(t, s, st), "commit refs/heads/main\ncommitter a <a@example.com> 1800000000 +0000\n"+
 				"data 6\nchange\nfrom refs/heads/main^0\n"+tc.change, "fast-import", "--quiet")
 			for _, readOnly := range []bool{false, true} {
 				s.settings.Stores = map[string]StoreSettings{"team": {ReadOnly: readOnly}}

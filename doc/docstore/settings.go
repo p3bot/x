@@ -315,6 +315,21 @@ func (v Vocabulary) readOnlyMachineFix(store string) string {
 	return "ask the user whether this machine should write to the store; only then run " + v.ConfigSet.Expand(key+" false")
 }
 
+// readOnlyHereFix makes a store read-only on this machine.
+func (v Vocabulary) readOnlyHereFix(store string) string {
+	if v.ConfigSet.IsZero() {
+		return "set this machine's read-only setting for the store"
+	}
+	return "run " + v.ConfigSet.Expand("stores."+store+".readonly true")
+}
+
+// optimisticFix makes every policy of a store that takes locks optimistic.
+func (v Vocabulary) optimisticFix(store string) string {
+	return command(v.ConfigCheckout, store, "check out the store's config.cue") +
+		", make the default policy, and each path policy that is exclusive, optimistic in the copy, then " +
+		command(v.Checkin, "<path>", "check it in")
+}
+
 func (v Vocabulary) reviewFix(path string) string {
 	return "review the merged copy (" + command(v.Diff, path, "compare it with the head") + "), then " +
 		command(v.Checkin, path, "check it in") + " again"

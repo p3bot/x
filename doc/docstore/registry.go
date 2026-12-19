@@ -71,10 +71,6 @@ func (s Store) NonPortable() bool { return s.AddressName != s.Name }
 // a host.
 func (s Store) hosted() bool { return s.Backend != BackendLocal }
 
-// unjudged reports that Doctor judges neither the store's documents, which its
-// clone may hold no rows of, nor its locks. It is Doctor's gate alone.
-func (s Store) unjudged() bool { return s.hosted() }
-
 // registry is the registered stores by name, then key.
 type registry struct{ stores []Store }
 

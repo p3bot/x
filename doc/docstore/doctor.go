@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/doc/docindex"
 	"github.com/p3bot/x/doc/internal/access"
 	"github.com/p3bot/x/git/gitcli"
+	"github.com/p3bot/x/git/githost"
 )
 
 // CheckLevel is how much a problem stops.
@@ -67,6 +69,18 @@ const (
 	CheckIndexFilesystem = "INDEX_FILESYSTEM"
 	// CheckIncomplete: a check could not run, so what it looks for is not known.
 	CheckIncomplete = "CHECK_INCOMPLETE"
+	// CheckBranchProtected: the host's rules stop a direct push to a hosted
+	// store's default branch, which every write makes.
+	CheckBranchProtected = "BRANCH_PROTECTED"
+	// CheckPublicLocks: anyone can read the locks of a public store whose policy
+	// takes them.
+	CheckPublicLocks = "PUBLIC_LOCKS"
+	// CheckGitSettingIgnored: the global git config sets a proxy or CA that the
+	// stores' git and the host's client ignore.
+	CheckGitSettingIgnored = "GIT_SETTING_IGNORED"
+	// CheckLeftoverClone: a register that did not finish left the directory it
+	// cloned into.
+	CheckLeftoverClone = "LEFTOVER_CLONE"
 )
 
 // CheckResult is one problem that a check found.
@@ -129,13 +143,13 @@ func FoldChecks(results []CheckResult) error {
 // Doctor checks this machine's state and every registered store, and reports what
 // it finds as data. Its only error is the end of ctx.
 //
-// The documents and locks of a hosted store are not judged yet, as this version
-// neither writes nor syncs one.
-//
 // It only reads: it takes no lock and migrates nothing, so what other commands do
-// meanwhile can show in a result. A store forgotten while it runs is left out.
+// meanwhile can show in a result. For a hosted store, it fetches the git objects
+// of the host's current head by id, with no lock and no ref update. On the host
+// it writes only the write probe's unreferenced blob, for each hosted store that
+// is not read-only on this machine. A store forgotten while it runs is left out.
 func (s *Stores) Doctor(ctx context.Context) (Health, error) {
-	d := &doctor{stores: s, vocab: s.settings.Vocabulary, unwritable: map[string]bool{}}
+	d := &doctor{stores: s, vocab: s.settings.Vocabulary, unwritable: map[string]bool{}, unreached: map[string]error{}}
 	health := d.run(ctx)
 	// What a check found once ctx had ended may only be that it had.
 	if err := ctx.Err(); err != nil {
@@ -154,12 +168,15 @@ type doctor struct {
 	noGit bool
 	// exams is the registered stores as they were read, by name.
 	exams []*exam
-	// docs is the documents of every store that could be read and is not unjudged,
+	// docs is the documents of every store that could be read and is not partial,
 	// by id. Only these are judged.
 	docs map[string][]located
-	// unjudgedIDs is the ids of the documents of unjudged stores, which a relation
+	// unjudgedIDs is the ids of the documents of partial stores, which a relation
 	// can name.
 	unjudgedIDs map[string]bool
+	// unreached is why each host could not be reached or limited the rate, by
+	// name. The run asks it nothing more.
+	unreached map[string]error
 	// unwritable is the paths that already have a result for it.
 	unwritable map[string]bool
 }
@@ -188,6 +205,8 @@ func (d *doctor) run(ctx context.Context) Health {
 		h.Machine = append(h.Machine, d.checkIdentity(ctx, gitcli.Identity{}, "")...)
 	}
 	h.Machine = append(h.Machine, d.checkIndex(ctx)...)
+	h.Machine = append(h.Machine, d.checkGitNetwork(ctx)...)
+	h.Machine = append(h.Machine, d.checkLeftoverClones()...)
 	h.Machine = append(h.Machine, d.checkMoves()...)
 	aliases, storeAliases := d.checkAliases()
 	h.Machine = append(h.Machine, aliases...)
@@ -357,7 +376,7 @@ func (d *doctor) examine(ctx context.Context, reg registry) {
 		for _, f := range e.view.docs {
 			switch {
 			case f.ID == "":
-			case e.st.unjudged():
+			case e.partial:
 				d.unjudgedIDs[f.ID] = true
 			default:
 				d.docs[f.ID] = append(d.docs[f.ID], located{e, f})
@@ -382,13 +401,29 @@ type exam struct {
 	// syncErr is why a hosted store's sync record could not be read, which fails
 	// every read of the store.
 	syncErr error
+	// synced is when a hosted store's clone last synced, or zero for never.
+	synced time.Time
+	// host is a hosted store's host, when its head was read there, and atHost
+	// what it read.
+	host   *githost.Host
+	atHost hostState
+	// hostErr is why a hosted store's content was judged at its clone's head,
+	// and failedAt the step that stopped.
+	hostErr  error
+	failedAt hostStep
+	// hostLost is why a hosted store's host stopped answering after it gave the
+	// head, which stops every later check that asks it.
+	hostLost error
+	// partial reports that the clone lacks some of the content at that head, so
+	// that the store's documents are not judged.
+	partial bool
 	// locks is the store's locks, when they were listed.
 	locks    []lockInfo
 	locksErr error
 }
 
 func (e *exam) failed() bool {
-	return e.unread != nil || e.locksErr != nil || len(e.records) > 0
+	return e.unread != nil || e.hostErr != nil || e.locksErr != nil || len(e.records) > 0
 }
 
 // read reads a store once. Its checkouts come before its locks, so that a
@@ -398,15 +433,17 @@ func (d *doctor) read(ctx context.Context, e *exam) {
 	recs, bad := s.readRecords(e.st.Key)
 	e.records = bad
 	if e.st.hosted() {
-		_, e.syncErr = s.readSync(e.st.Key)
+		var rec syncRecord
+		rec, e.syncErr = s.readSync(e.st.Key)
+		e.synced = rec.Synced
 	}
 	listed := false
 	if !d.noGit {
-		head, err := s.repo(e.st).head(ctx)
+		head, err := d.head(ctx, e)
 		if err != nil {
-			e.unread = fmt.Errorf("store %s: %w", e.st.AddressName, err)
+			e.unread = err
 		} else {
-			e.view, e.configErr, e.unread = d.readView(ctx, e.st, head)
+			e.view, e.configErr, e.unread = d.readView(ctx, e.st, head, e.partial)
 			// Without a head, git may have found another repository in the
 			// directories above, whose locks say nothing of this store's.
 			listed = d.readLocks(ctx, e, recs)
@@ -417,12 +454,32 @@ func (d *doctor) read(ctx context.Context, e *exam) {
 	}
 }
 
+// head returns the commit whose content is judged.
+func (d *doctor) head(ctx context.Context, e *exam) (string, error) {
+	if e.st.hosted() {
+		return d.hostedHead(ctx, e)
+	}
+	head, err := d.stores.repo(e.st).head(ctx)
+	if err != nil {
+		return "", fmt.Errorf("store %s: %w", e.st.AddressName, err)
+	}
+	return head, nil
+}
+
 // checkStore returns the results of one store, and how many of its relations
 // could not be judged.
 func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, unjudged int) {
 	name := e.st.AddressName
 	if !e.settings.ReadOnly {
 		out = append(out, d.checkIdentity(ctx, e.settings.Identity, name)...)
+	}
+	out = append(out, d.checkHost(ctx, e)...)
+	if e.hostLost != nil {
+		out = append(out, CheckResult{
+			Level: LevelWarning, Code: CheckIncomplete, Subject: name,
+			Problem: fmt.Sprintf("the checks that ask the store's host after its head was read could not all run: %v", e.hostLost),
+			Fix:     "correct the cause that the problem names, then run the checks again",
+		})
 	}
 	switch {
 	case hasCode(e.unread, CodeStoreUnreadable):
@@ -433,7 +490,7 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 	if e.configErr != nil {
 		out = append(out, d.badConfig(e))
 	}
-	if e.view != nil && !e.st.unjudged() {
+	if e.view != nil && !e.partial {
 		out = append(out, d.checkFiles(e)...)
 		out = append(out, d.checkNames(e)...)
 		out = append(out, d.checkRows(e)...)

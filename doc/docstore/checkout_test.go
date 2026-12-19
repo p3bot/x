@@ -136,6 +136,27 @@ type hooks struct {
 	// repoInfo and fetchCommits run before the read of the repository and a
 	// fetch of commits, and fail them with an error.
 	repoInfo, fetchCommits func() error
+	// probeWrite fails the write probe with an error.
+	probeWrite func() error
+	// pushRule replaces the read of a branch's push rule; call runs the real one.
+	pushRule func(ref string, call func() (githost.PushRule, error)) (githost.PushRule, error)
+}
+
+func (h hooks) ProbeWrite(ctx context.Context) (githost.Usage, error) {
+	if h.probeWrite != nil {
+		if err := h.probeWrite(); err != nil {
+			return githost.Usage{}, err
+		}
+	}
+	return h.Driver.ProbeWrite(ctx)
+}
+
+func (h hooks) PushRule(ctx context.Context, ref string) (githost.PushRule, error) {
+	call := func() (githost.PushRule, error) { return h.Driver.PushRule(ctx, ref) }
+	if h.pushRule == nil {
+		return call()
+	}
+	return h.pushRule(ref, call)
 }
 
 func (h hooks) RepoInfo(ctx context.Context) (githost.RepoInfo, error) {

@@ -186,10 +186,11 @@ func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration
 	if err != nil {
 		return syncedHead{}, fmt.Errorf("sync store %s: %w", st.AddressName, err)
 	}
-	branch, head, err := s.hostHead(ctx, st, host, headWait)
+	at, err := s.hostHead(ctx, st, host, headWait)
 	if err != nil {
-		return syncedHead{}, err
+		return syncedHead{}, fmt.Errorf("sync store %s: %w", st.AddressName, err)
 	}
+	branch, head := at.ref, at.head
 	out := syncedHead{Branch: branch, Head: head}
 
 	var held bool
@@ -254,21 +255,30 @@ func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration
 	return out, nil
 }
 
+// hostState is what one read of a host found: its repository's info, its
+// default branch, and that branch's head.
+type hostState struct {
+	info githost.RepoInfo
+	// ref is the default branch, as refs/heads/<name>.
+	ref, head string
+}
+
 // hostHead reads the host's default branch and its head, within wait when it is
-// not zero. A branch with no commit is NOT_FOUND.
-func (s *Stores) hostHead(ctx context.Context, st Store, host *githost.Host, wait time.Duration) (string, string, error) {
+// not zero. A branch with no commit is NOT_FOUND. The caller names its own
+// operation in the error.
+func (s *Stores) hostHead(ctx context.Context, st Store, host *githost.Host, wait time.Duration) (hostState, error) {
 	caller := ctx
 	if wait > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, wait)
 		defer cancel()
 	}
-	fail := func(err error) (string, string, error) {
+	fail := func(err error) (hostState, error) {
 		if ctx.Err() != nil && caller.Err() == nil {
 			err = fault.CodeUpstreamError.New(fmt.Sprintf("%s did not answer within %s", st.Repo, wait),
 				"run the command again once the host can be reached").WithCause(err)
 		}
-		return "", "", fmt.Errorf("sync store %s: %w", st.AddressName, s.hostError(st, err))
+		return hostState{}, s.hostError(st, err)
 	}
 	info, err := host.RepoInfo(ctx)
 	if err != nil {
@@ -281,11 +291,11 @@ func (s *Stores) hostHead(ctx context.Context, st Store, host *githost.Host, wai
 	}
 	head := refs[branch]
 	if head.IsAbsent() {
-		return "", "", fault.CodeNotFound.New(
+		return hostState{}, fault.CodeNotFound.New(
 			fmt.Sprintf("the default branch %s of %s, which holds store %s, has no commit", info.DefaultBranch, st.Repo, st.AddressName),
 			"ask the user whether the repository's default branch on the host is the one that holds the store")
 	}
-	return branch, head.ID(), nil
+	return hostState{info: info, ref: branch, head: head.ID()}, nil
 }
 
 // hostedRepo returns the host of a hosted store. It reaches no host.

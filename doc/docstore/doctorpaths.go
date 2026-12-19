@@ -35,10 +35,14 @@ func (d *doctor) checkStoreDirs(e *exam) (machine, store []CheckResult) {
 	c := &dirCheck{doctor: d, e: e}
 	l, key := d.stores.layout, e.st.Key
 	const edits = "every edit and save needs"
+	switch {
+	case e.st.hosted():
+		// Every sync writes the clone, so a store that is read-only here needs it.
+		c.repository(storeArea{CheckStoreUnwritable, l.repoDir(key), "every sync needs"})
+	case !e.settings.ReadOnly:
+		c.repository(storeArea{CheckStoreUnwritable, l.repoDir(key), edits})
+	}
 	if !e.settings.ReadOnly {
-		if e.st.Backend == BackendLocal {
-			c.repository(storeArea{CheckStoreUnwritable, l.repoDir(key), edits})
-		}
 		records := storeArea{CheckStoreUnwritable, l.recordsDir(key), edits}
 		for _, dir := range []string{l.recordsDir(key), l.checkoutsDir(key), l.claimsDir(key)} {
 			c.judge(records, dir)

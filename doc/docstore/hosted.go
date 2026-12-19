@@ -58,6 +58,10 @@ func parseRepo(address string) (Repo, error) {
 	return repo, nil
 }
 
+// cloneDirPrefix starts the name of the directory that Register clones into
+// before the clone has its key. A store key never starts with a dot.
+const cloneDirPrefix = ".clone-"
+
 // gitHubRepo returns the host of a GitHub repository. It reaches no host, and
 // is UNAUTHENTICATED without a token.
 func (s *Stores) gitHubRepo(ctx context.Context, repo Repo) (*githost.Host, error) {
@@ -156,9 +160,8 @@ func (s *Stores) register(ctx context.Context, address, alias string) (_ Registe
 	if err := xdg.Ensure(s.layout.reposDir()); err != nil {
 		return RegisteredStore{}, fmt.Errorf("docstore: %w", err)
 	}
-	// The store's name, and so its key, is known only from the clone. A store
-	// key never starts with a dot.
-	dir, err := os.MkdirTemp(s.layout.reposDir(), ".clone-")
+	// The store's name, and so its key, is known only from the clone.
+	dir, err := os.MkdirTemp(s.layout.reposDir(), cloneDirPrefix)
 	if err != nil {
 		return RegisteredStore{}, fmt.Errorf("docstore: %w", err)
 	}

@@ -53,7 +53,7 @@ type located struct {
 }
 
 // readView reads a store's content at head. configErr says why view.cfg is nil.
-func (d *doctor) readView(ctx context.Context, st Store, head string) (v *view, configErr, err error) {
+func (d *doctor) readView(ctx context.Context, st Store, head string, partial bool) (v *view, configErr, err error) {
 	s := d.stores
 	r := s.repo(st)
 	v = &view{addresses: map[string]int{}, rows: map[string]viewRow{}}
@@ -85,6 +85,12 @@ func (d *doctor) readView(ctx context.Context, st Store, head string) (v *view, 
 		}
 	}
 	rows := fileSet{}
+	// A partial view's rows are not read, as the clone lacks some.
+	if !partial {
+		if rows, err = rowFiles(t); err != nil {
+			return nil, nil, err
+		}
+	}
 	for _, p := range sortedKeys(t) {
 		f := viewFile{Classification: docformat.Classify(p), path: p}
 		switch f.Class {
@@ -98,16 +104,6 @@ func (d *doctor) readView(ctx context.Context, st Store, head string) (v *view, 
 		case docformat.ClassAttachment, docformat.ClassInvalid, docformat.ClassOwnerless:
 		}
 		v.files = append(v.files, f)
-		// An unjudged store's documents are not judged, and its clone can lack its rows.
-		if f.Class == docformat.ClassDocument && !st.unjudged() {
-			file, err := docformat.RowPath(f.ID)
-			if err != nil {
-				return nil, nil, fmt.Errorf("docstore: %w", err)
-			}
-			if row, held := t[file]; held {
-				rows[f.ID] = row
-			}
-		}
 	}
 	contents, err := r.contents(ctx, rows)
 	if err != nil {
@@ -125,6 +121,26 @@ func (d *doctor) readView(ctx context.Context, st Store, head string) (v *view, 
 		v.rows[id] = row
 	}
 	return v, configErr, nil
+}
+
+// rowFiles returns the row of each document in t, by the document's id. A
+// document without one has none.
+func rowFiles(t tree) (fileSet, error) {
+	rows := fileSet{}
+	for p := range t {
+		c := docformat.Classify(p)
+		if c.Class != docformat.ClassDocument {
+			continue
+		}
+		file, err := docformat.RowPath(c.ID)
+		if err != nil {
+			return nil, fmt.Errorf("docstore: %w", err)
+		}
+		if row, held := t[file]; held {
+			rows[c.ID] = row
+		}
+	}
+	return rows, nil
 }
 
 // byID returns the documents with the id.
@@ -548,7 +564,40 @@ func (d *doctor) stagedRows(ctx context.Context, st Store, rec record) (base, st
 		staged, err = docformat.DecodeRow([]byte(rec.StagedRow))
 		return docformat.Row{}, staged, err
 	}
+	if st.hosted() {
+		if err := d.holdsRow(ctx, st, rec); err != nil {
+			return nil, nil, err
+		}
+	}
 	return d.stores.stagedRows(ctx, st, rec)
+}
+
+// holdsRow fails when a hosted store's clone lacks the row at a checkout's row
+// base, which git would fetch on a read.
+func (d *doctor) holdsRow(ctx context.Context, st Store, rec record) error {
+	r := d.stores.repo(st)
+	held, err := r.heldCommits(ctx, rec.RowBase)
+	if err != nil {
+		return err
+	}
+	if !held[rec.RowBase] {
+		return fmt.Errorf("the clone of store %s lacks commit %s", st.AddressName, rec.RowBase)
+	}
+	if rec.ID == "" {
+		return nil
+	}
+	file, err := docformat.RowPath(rec.ID)
+	if err != nil {
+		return fmt.Errorf("docstore: %w", err)
+	}
+	files, err := r.file(ctx, rec.RowBase, file)
+	if err == nil {
+		files, err = r.lacking(ctx, files)
+	}
+	if err == nil && len(files) > 0 {
+		err = fmt.Errorf("the clone of store %s lacks the row of %s at %s", st.AddressName, rec.ID, rec.RowBase)
+	}
+	return err
 }
 
 // stagedChanges notes the fields a checkout changed from base, and not the rest

@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1534,5 +1537,63 @@ func TestBase64ReaderReusesItsBuffer(t *testing.T) {
 	// The reader and its one buffer, however many chunks the source takes.
 	if allocs > 3 {
 		t.Errorf("%v allocations for 107 chunks, want one buffer", allocs)
+	}
+}
+
+// GitHubOptions.URLs names every URL that the driver sends a request to, and
+// each of them is used.
+func TestGitHubURLsNameEveryRequest(t *testing.T) {
+	fake, _ := newFake(t)
+	target, err := url.Parse(fake.APIURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	opts := githost.GitHubOptions{Env: fake.Env(), APIURL: srv.URL, GitURL: srv.URL}
+	d, err := githost.NewGitHub(t.Context(), fake.Owner(), fake.Repo(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RepoInfo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PushRule(t.Context(), "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Clone(t.Context(), t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	urls, err := opts.URLs(fake.Owner(), fake.Repo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := map[string]bool{}
+	for _, p := range paths {
+		i := slices.IndexFunc(urls, func(u string) bool {
+			rest, ok := strings.CutPrefix(srv.URL+p, u)
+			return ok && (rest == "" || rest[0] == '/')
+		})
+		if i < 0 {
+			t.Errorf("request to %s is under none of %q", p, urls)
+			continue
+		}
+		used[urls[i]] = true
+	}
+	for _, u := range urls {
+		if !used[u] {
+			t.Errorf("no request went to %s", u)
+		}
+	}
+	if _, err := (githost.GitHubOptions{}).URLs("bad name", "repo"); err == nil {
+		t.Error("URLs took an invalid owner")
 	}
 }

@@ -427,6 +427,49 @@ func TestGlobalIdentity(t *testing.T) {
 	}
 }
 
+func TestGlobalHTTPSettings(t *testing.T) {
+	gittest.Hermetic(t)
+	const repo = "https://github.com/acme/repo.git"
+	got, err := newGit(t, gitcli.Options{}).GlobalHTTPSettings(t.Context(), repo)
+	if err != nil || got != nil {
+		t.Errorf("hermetic settings = %+v, %v; want none", got, err)
+	}
+
+	dir := t.TempDir()
+	included := filepath.Join(dir, "included")
+	writeFile(t, included, "[http]\n\tsslCAPath = /etc/certs\n")
+	fixture := filepath.Join(dir, "gitconfig")
+	writeFile(t, fixture, "[include]\n\tpath = "+filepath.ToSlash(included)+"\n"+
+		"[http]\n\tproxy = http://u:secret@proxy:3128\n\tsslCAInfo = /etc/ca.pem\n\tproxySSLCAInfo = /etc/proxy.pem\n"+
+		"\tproxyAuthMethod = basic\n\tsslVerify = false\n"+
+		"[http \"https://github.com/acme/\"]\n\tproxy = \"\"\n"+
+		"[http \"https://*.github.com\"]\n\tsslCAInfo = /etc/api.pem\n"+
+		"[http \"https://Inside.Example/\"]\n\tsslCAInfo = /etc/inside.pem\n"+
+		"[https]\n\tproxy = http://other\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", fixture)
+	g := newGit(t, gitcli.Options{})
+	for target, want := range map[string][]gitcli.ConfigEntry{
+		repo: {
+			{Key: "http.proxy", Value: ""},
+			{Key: "http.proxysslcainfo", Value: "/etc/proxy.pem"},
+			{Key: "http.sslcainfo", Value: "/etc/ca.pem"},
+			{Key: "http.sslcapath", Value: "/etc/certs"},
+		},
+		"https://api.github.com/repos/acme/repo": {
+			{Key: "http.proxy", Value: "http://u:secret@proxy:3128"},
+			{Key: "http.proxysslcainfo", Value: "/etc/proxy.pem"},
+			{Key: "http.sslcainfo", Value: "/etc/api.pem"},
+			{Key: "http.sslcapath", Value: "/etc/certs"},
+		},
+	} {
+		got, err := g.GlobalHTTPSettings(t.Context(), target)
+		slices.SortFunc(got, func(a, b gitcli.ConfigEntry) int { return strings.Compare(a.Key, b.Key) })
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("settings for %s = %+v, %v; want %+v", target, got, err, want)
+		}
+	}
+}
+
 func TestGlobalIdentityPartial(t *testing.T) {
 	gittest.Hermetic(t)
 	fixture := filepath.Join(t.TempDir(), "gitconfig")

@@ -166,7 +166,8 @@ func TestEnvProxyAndNoProxy(t *testing.T) {
 		}
 	}
 	const proxy = "http://proxy.example:3128"
-	via := mk("HTTPS_PROXY="+proxy, "NO_PROXY=skip.example, .sub.example,10.0.0.0/8,db.example:5432")
+	environ := []string{"HTTPS_PROXY=" + proxy, "NO_PROXY=skip.example, .sub.example,10.0.0.0/8,db.example:5432"}
+	via := mk(environ...)
 	for target, want := range map[string]string{
 		"https://api.github.com/x":   proxy,
 		"http://api.github.com/x":    "",
@@ -185,6 +186,13 @@ func TestEnvProxyAndNoProxy(t *testing.T) {
 	} {
 		if got := via(target); got != want {
 			t.Errorf("proxy for %s = %q, want %q", target, got, want)
+		}
+		u, err := url.Parse(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := (githost.Env{Environ: environ}).ProxyFor(u); err != nil || got != want {
+			t.Errorf("ProxyFor(%s) = %q, %v; want %q", target, got, err, want)
 		}
 	}
 	// The rules of curl, which git reads NO_PROXY with.
@@ -236,8 +244,15 @@ func TestEnvProxyAndNoProxy(t *testing.T) {
 	if got := mk("HTTP_PROXY=" + proxy)("https://api.github.com/"); got != "" {
 		t.Errorf("HTTP_PROXY proxied an https request: %q", got)
 	}
-	if _, err := (githost.Env{Environ: []string{"HTTPS_PROXY=ftp://x"}}).HTTPClient(); codeOf(err) != "CONFIG_INVALID" {
+	ftp := githost.Env{Environ: []string{"HTTPS_PROXY=ftp://x"}}
+	if _, err := ftp.HTTPClient(); codeOf(err) != "CONFIG_INVALID" {
 		t.Errorf("an ftp proxy = %v, want CONFIG_INVALID", err)
+	}
+	if _, err := ftp.ProxyFor(&url.URL{Scheme: "https", Host: "api.github.com"}); codeOf(err) != "CONFIG_INVALID" {
+		t.Errorf("ProxyFor with an ftp proxy = %v, want CONFIG_INVALID", err)
+	}
+	if got, err := (githost.Env{}).ProxyFor(&url.URL{Scheme: "https", Host: "api.github.com"}); err != nil || got != "" {
+		t.Errorf("hermetic ProxyFor = %q, %v; want none", got, err)
 	}
 	n := githost.Env{Environ: []string{"HTTPS_PROXY=" + proxy, "NO_PROXY=a.example", "SSL_CERT_FILE=/ca.pem"}}.GitNetwork()
 	if n.HTTPSProxy != proxy || n.NoProxy != "a.example" || n.SSLCAInfo != "/ca.pem" {
