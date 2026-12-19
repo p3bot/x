@@ -260,43 +260,41 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 	}
 }
 
-func TestHostedStoreRefusesWritesWithNoCheckout(t *testing.T) {
+// A machine set read-only refuses every write with no checkout to a hosted
+// store, before it asks the host anything.
+func TestHostedWritesOnAReadOnlyMachine(t *testing.T) {
 	_, s := hostedStores(t, map[string]string{
 		configPath:                      "name: \"team\"\nfields: {status: {type: \"text\"}}\n",
 		".docstore/" + idA + "-plan.md": "plan\n", ".docstore/" + rowPath(t, idA): "order: \"a0\"\naliases: [\"old-1\"]\nstatus: \"draft\"\n",
 		".docstore/loose.md": "loose\n",
 	})
 	st := register(t, s, hostedAddress, "").Store
+	s.settings.Stores = map[string]StoreSettings{"team": {ReadOnly: true}}
 	head := headOf(t, s, st)
+	asked := 0
+	s.hook(hooks{repoInfo: func() error { asked++; return nil }})
 	ctx, doc := t.Context(), Input{Text: "team:plan"}
-	check := func(t *testing.T) {
-		for name, op := range map[string]func() error{
-			"set":              func() error { _, err := s.MetaSet(ctx, doc, "status", "done"); return err },
-			"set unchanged":    func() error { _, err := s.MetaSet(ctx, doc, "status", "draft"); return err },
-			"set no field":     func() error { _, err := s.MetaSet(ctx, doc, "none", "x"); return err },
-			"set unregistered": func() error { _, err := s.MetaSet(ctx, Input{Text: "team:loose"}, "status", "x"); return err },
-			"order":            func() error { _, err := s.Order(ctx, doc, Place{Rank: RankFirst}); return err },
-			"alias":            func() error { _, err := s.AddAliases(ctx, doc, "old-2"); return err },
-			"alias it has":     func() error { _, err := s.AddAliases(ctx, doc, "old-1"); return err },
-			"move":             func() error { _, err := s.Move(ctx, doc, "team:notes/plan", nil); return err },
-			"move nowhere":     func() error { _, err := s.Move(ctx, doc, "team:plan", nil); return err },
-			"delete":           func() error { _, err := s.Delete(ctx, doc); return err },
-		} {
-			p := wantCode(t, op(), "INVALID_ARGUMENT", 2)
-			if p.Message != "store team is hosted on github, where this version changes a document only through a checkout" ||
-				p.Fix != "upgrade this tool, or name a document of a local store" {
-				t.Errorf("%s: payload = %+v", name, p)
-			}
-		}
-		wantNothingLeft(t, s, st)
-		if headOf(t, s, st) != head {
-			t.Error("the clone's head moved")
+	for name, op := range map[string]func() error{
+		"set":              func() error { _, err := s.MetaSet(ctx, doc, "status", "done"); return err },
+		"set unchanged":    func() error { _, err := s.MetaSet(ctx, doc, "status", "draft"); return err },
+		"set no field":     func() error { _, err := s.MetaSet(ctx, doc, "none", "x"); return err },
+		"set unregistered": func() error { _, err := s.MetaSet(ctx, Input{Text: "team:loose"}, "status", "x"); return err },
+		"order":            func() error { _, err := s.Order(ctx, doc, Place{Rank: RankFirst}); return err },
+		"alias":            func() error { _, err := s.AddAliases(ctx, doc, "old-2"); return err },
+		"move":             func() error { _, err := s.Move(ctx, doc, "team:notes/plan", nil); return err },
+		"delete":           func() error { _, err := s.Delete(ctx, doc); return err },
+	} {
+		if p := wantCode(t, op(), "READONLY", 4); !strings.Contains(p.Message, "read-only on this machine") {
+			t.Errorf("%s: payload = %+v", name, p)
 		}
 	}
-	check(t)
-	// Allowing writes on this machine would not make one possible.
-	s.settings.Stores = map[string]StoreSettings{"team": {ReadOnly: true}}
-	check(t)
+	if asked != 0 {
+		t.Errorf("the host was asked for its head %d times", asked)
+	}
+	wantNothingLeft(t, s, st)
+	if headOf(t, s, st) != head {
+		t.Error("the clone's head moved")
+	}
 }
 
 // documentedStores is hostedStores with a document and its row in the hosted

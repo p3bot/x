@@ -1264,7 +1264,7 @@ func testCommandDeadline(t *testing.T, hk hostKind) {
 		t.Fatalf("deadline %v (%v), want about 1s after the lock commit", deadline, ok)
 	}
 	ctx, cancel := h.Context(context.Background())
-	if got, _ := ctx.Deadline(); !got.Equal(deadline) {
+	if got, _ := ctx.Deadline(); got.Sub(deadline).Abs() > 100*time.Millisecond {
 		t.Errorf("context deadline = %v, want the hold's %v", got, deadline)
 	}
 	cancel()
@@ -1325,6 +1325,28 @@ func TestDeadlineAllowsForCommitDateResolution(t *testing.T) {
 	deadline, _ := h.Deadline()
 	if last, expiry := deadline.Add(githost.RequestTimeout), info.Start.Add(info.Limit); last.After(expiry) {
 		t.Errorf("a request started at the deadline may land at %v, after the expiry %v", last, expiry)
+	}
+}
+
+// A hold's context gets the time left on the Locks clock, whatever real time
+// that clock is at.
+func TestCommandContextOnAnotherClock(t *testing.T) {
+	clock := func() time.Time { return epoch }
+	locks, err := gitlock.New(gitlock.Config{Host: githost.New(gittest.LocalDriver(t, clock)), Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _, err := locks.Acquire(context.Background(), request("doc", gitlock.KindCommand))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline, _ := h.Deadline()
+	before := time.Now()
+	ctx, cancel := h.Context(context.Background())
+	defer cancel()
+	got, ok := ctx.Deadline()
+	if left := deadline.Sub(epoch); !ok || got.Before(before.Add(left)) || got.After(time.Now().Add(left)) {
+		t.Errorf("context deadline = %v (%v), want %v from now", got, ok, left)
 	}
 }
 

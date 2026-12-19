@@ -288,7 +288,6 @@ func (r repo) attachments(ctx context.Context, t tree, doc Document, spared map[
 //
 // A store that cannot be read hides nothing of the others: the links are then
 // theirs, and the error names it. The caller holds no lock.
-// rd is as for withIndex.
 func (s *Stores) backLinks(ctx context.Context, rd *reading, id string) (links []BackLinks, err error) {
 	ses, err := s.openSession(ctx, rd, s.pick())
 	if err != nil {
@@ -492,8 +491,8 @@ func (s *Stores) writeField(ctx context.Context, in Input, w fieldWrite) (Writte
 	return s.writeRow(ctx, in, rowWrite{
 		action: "meta " + string(w.op),
 		detail: w.field,
-		prepare: func(ctx context.Context, _ Document, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
-			return s.prepareField(ctx, in.Text, w, schema, row)
+		prepare: func(ctx context.Context, rd *reading, _ Document, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
+			return s.prepareField(ctx, rd, in.Text, w, schema, row)
 		},
 	})
 }
@@ -507,7 +506,7 @@ type placed struct{ id, dir string }
 // prepareField checks a field write against the schema and the row as it is now,
 // and resolves the documents it names. The caller holds no lock. label names the
 // document in a fix.
-func (s *Stores) prepareField(ctx context.Context, label string, w fieldWrite, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
+func (s *Stores) prepareField(ctx context.Context, rd *reading, label string, w fieldWrite, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
 	spec, err := s.writableField(label, w, schema)
 	if err != nil {
 		return nil, err
@@ -540,7 +539,7 @@ func (s *Stores) prepareField(ctx context.Context, label string, w fieldWrite, s
 			continue
 		}
 		if spec.Type == docformat.FieldRelation {
-			doc, err := s.reference(ctx, Input{Text: value})
+			doc, err := s.reference(ctx, rd, Input{Text: value})
 			if err != nil {
 				return nil, err
 			}
@@ -657,7 +656,7 @@ type rowWrite struct {
 	// prepare checks the change before anything is staged or locked, against the
 	// document's metadata as it is now, staged changes included. doc has the id
 	// that a checkout minted for an unregistered document.
-	prepare func(ctx context.Context, doc Document, schema docformat.Schema, row docformat.Row) (rowEdit, error)
+	prepare func(ctx context.Context, rd *reading, doc Document, schema docformat.Schema, row docformat.Row) (rowEdit, error)
 	// reads returns the files at a head whose content the edit reads, beyond the
 	// document's own row, so that a hosted store's clone fetches them first. Nil
 	// is none.
@@ -666,23 +665,27 @@ type rowWrite struct {
 
 // writeRow stages or commits w, as MetaSet says.
 func (s *Stores) writeRow(ctx context.Context, in Input, w rowWrite) (Written, error) {
+	rd := newReading()
+	out, err := s.rowWritten(ctx, rd, in, w)
+	out.Notices = rd.notices
+	return wrote(out, err)
+}
+
+func (s *Stores) rowWritten(ctx context.Context, rd *reading, in Input, w rowWrite) (Written, error) {
 	for {
-		tgt, err := s.target(ctx, in)
-		if !tgt.found() {
-			return Written{}, err
-		}
+		tgt, err := s.target(ctx, rd, in)
 		out := tgt.written()
 		if err != nil {
-			return withResult(out, err)
+			return out, err
 		}
 		again := false
 		if tgt.live != nil {
-			again, err = s.stageWrite(ctx, tgt, w, &out)
+			again, err = s.stageWrite(ctx, rd, tgt, w, &out)
 		} else {
-			err = s.commitWrite(ctx, tgt, w, &out)
+			err = s.commitWrite(ctx, rd, tgt, w, &out)
 		}
 		if !again {
-			return withResult(out, err)
+			return out, err
 		}
 	}
 }
@@ -692,7 +695,7 @@ func (s *Stores) writeRow(ctx context.Context, in Input, w rowWrite) (Written, e
 // the checkin, is not looked at again: the staged key is then a value like any
 // other. It reports true when that checkout ended or lost its lock meanwhile,
 // and the document must be found again.
-func (s *Stores) stageWrite(ctx context.Context, tgt target, w rowWrite, out *Written) (again bool, err error) {
+func (s *Stores) stageWrite(ctx context.Context, rd *reading, tgt target, w rowWrite, out *Written) (again bool, err error) {
 	st, live := tgt.doc.Store, *tgt.live
 	if live.Base == "" {
 		return false, s.errLive(tgt)
@@ -710,9 +713,9 @@ func (s *Stores) stageWrite(ctx context.Context, tgt target, w rowWrite, out *Wr
 	var at site
 	var row docformat.Row
 	d := placed{id: live.ID}
-	atHead := func(rec *record) error {
+	atHead := func(rec *record, head string) error {
 		var err error
-		if at, err = s.siteAtHead(ctx, st); err != nil {
+		if at, err = s.siteAt(ctx, st, head); err != nil {
 			return err
 		}
 		file := rec.Path
@@ -723,16 +726,21 @@ func (s *Stores) stageWrite(ctx context.Context, tgt target, w rowWrite, out *Wr
 		_, err = s.writable(at.cfg, file, documentLabel(tgt.doc))
 		return err
 	}
-	// held runs read under the store's lock at the head, once a hosted store's
-	// clone holds the row at the record's row base and what more reads gives.
+	// held brings the host's head into the clone, and runs read under the
+	// store's lock at it, once a hosted store's clone holds the row at the
+	// record's row base and what more reads gives.
 	held := func(more func() ([]treeFile, error), read func(rec *record) error) error {
+		brought, err := s.bringHead(ctx, st)
+		if err != nil {
+			return err
+		}
 		return s.fetching(ctx, nil, func() (l lack, err error) {
 			err = s.withStore(ctx, st.Key, func() error {
 				rec, err := current()
 				if err != nil || again {
 					return err
 				}
-				if err = atHead(rec); err != nil {
+				if err = atHead(rec, brought.head); err != nil {
 					return err
 				}
 				l, err = s.lacking(ctx, st, func() ([]treeFile, error) {
@@ -763,7 +771,7 @@ func (s *Stores) stageWrite(ctx context.Context, tgt target, w rowWrite, out *Wr
 	// prepare stays outside the lock. The schema is the first head's, an early
 	// check; the checkin validates the row at the head it commits.
 	schema := at.cfg.Schema
-	edit, err := w.prepare(ctx, doc, schema, row)
+	edit, err := w.prepare(ctx, rd, doc, schema, row)
 	if err != nil {
 		return false, err
 	}
@@ -804,20 +812,31 @@ func (s *Stores) errLive(tgt target) error {
 	return s.errCheckedOut(documentLabel(tgt.doc)+" has a checkout on this machine", *s.live(tgt.doc.Store, *tgt.live))
 }
 
-// commitWrite commits w to a document with no live checkout.
-func (s *Stores) commitWrite(ctx context.Context, tgt target, w rowWrite, out *Written) error {
+// commitWrite commits w to a document with no live checkout. The metadata that
+// w is prepared against is read at the host's head.
+func (s *Stores) commitWrite(ctx context.Context, rd *reading, tgt target, w rowWrite, out *Written) error {
 	doc := tgt.doc
 	st, label := doc.Store, documentLabel(doc)
 	if tgt.isNew || doc.ID == "" {
 		return s.errUnregistered(ctx, doc, tgt.isNew)
 	}
+	// reads is the document's row at a head, with what the edit reads there.
+	reads := func(at site) ([]treeFile, error) {
+		files, err := at.tree.row(doc.ID)
+		body, held := at.tree.document(doc.ID, doc.Path)
+		if err != nil || !held || w.reads == nil {
+			return files, err
+		}
+		more, err := w.reads(at, placed{id: doc.ID, dir: storeDir(body.path)})
+		return append(files, more...), err
+	}
+	brought, err := s.bringHead(ctx, st)
+	if err != nil {
+		return err
+	}
 	var schema docformat.Schema
 	var base docformat.Row
-	err := s.withStore(ctx, st.Key, func() error {
-		at, err := s.siteAtHead(ctx, st)
-		if err != nil {
-			return err
-		}
+	err = s.readSite(ctx, st, brought.head, reads, func(at site) (err error) {
 		if _, err := s.writable(at.cfg, doc.Path, label); err != nil {
 			return err
 		}
@@ -828,7 +847,7 @@ func (s *Stores) commitWrite(ctx context.Context, tgt target, w rowWrite, out *W
 	if err != nil {
 		return err
 	}
-	edit, err := w.prepare(ctx, doc, schema, base)
+	edit, err := w.prepare(ctx, rd, doc, schema, base)
 	if err != nil {
 		return err
 	}
@@ -866,7 +885,7 @@ func (s *Stores) commitWrite(ctx context.Context, tgt target, w rowWrite, out *W
 			message: strings.TrimSpace(w.action + " " + portable(st, body.path) + " " + w.detail),
 		}, nil
 	}
-	if err := s.oneShot(ctx, tgt, plan, out); err != nil {
+	if err := s.oneShot(ctx, tgt, shotPlan{reads: reads, plan: plan}, out); err != nil {
 		return err
 	}
 	return s.committed(ctx, *out)
@@ -912,7 +931,7 @@ func (s *Stores) initialRow(ctx context.Context, st Store, head string, fields [
 				return "", invalidArgument(fmt.Sprintf("%s holds one value and is given more than once", f.Field), "give it once")
 			}
 		}
-		edit, err := s.prepareField(ctx, "<id>", w, at.cfg.Schema, row)
+		edit, err := s.prepareField(ctx, nil, "<id>", w, at.cfg.Schema, row)
 		if err != nil {
 			return "", err
 		}

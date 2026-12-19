@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"slices"
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/doc/docformat"
@@ -30,18 +31,20 @@ func (s *Stores) Move(ctx context.Context, in Input, to string, place *Place) (M
 	if err != nil {
 		return Moved{}, err
 	}
-	tgt, err := s.target(ctx, in)
-	if !tgt.found() {
-		return Moved{}, err
+	rd := newReading()
+	tgt, err := s.target(ctx, rd, in)
+	var out Moved
+	if tgt.found() {
+		out = Moved{Written: tgt.written(), From: DocumentRef{Address: tgt.doc.Address, ID: tgt.doc.ID}}
+		if err == nil {
+			err = s.move(ctx, rd, tgt, dest, place, &out)
+		}
 	}
-	out := Moved{Written: tgt.written(), From: DocumentRef{Address: tgt.doc.Address, ID: tgt.doc.ID}}
-	if err == nil {
-		err = s.move(ctx, tgt, dest, place, &out)
-	}
-	return withResult(out, err)
+	out.Notices = rd.notices
+	return wrote(out, err)
 }
 
-func (s *Stores) move(ctx context.Context, tgt target, dest Resolution, place *Place, out *Moved) error {
+func (s *Stores) move(ctx context.Context, rd *reading, tgt target, dest Resolution, place *Place, out *Moved) error {
 	doc := tgt.doc
 	st, label := doc.Store, documentLabel(doc)
 	if dest.Store.Key != st.Key {
@@ -54,7 +57,7 @@ func (s *Stores) move(ctx context.Context, tgt target, dest Resolution, place *P
 	order := resolvedPlace{rank: RankLast}
 	if place != nil {
 		var err error
-		if order, err = s.resolvePlace(ctx, *place); err != nil {
+		if order, err = s.resolvePlace(ctx, rd, *place); err != nil {
 			return err
 		}
 	}
@@ -65,6 +68,19 @@ func (s *Stores) move(ctx context.Context, tgt target, dest Resolution, place *P
 	file := path.Join(path.Dir(dest.Address.Path()), name)
 	dir := storeDir(file)
 	moves := dir != storeDir(doc.Path)
+	// Only a new place reads rows: the document's own, and those it is placed
+	// among. The files moved are moved as they are, by blob.
+	reads := func(at site) ([]treeFile, error) {
+		if !moves && place == nil {
+			return nil, nil
+		}
+		files, err := at.tree.row(doc.ID)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := at.tree.rowsIn(dir, doc.ID)
+		return slices.AppendSeq(files, maps.Values(rows)), err
+	}
 
 	plan := func(ctx context.Context, at site) (writePlan, error) {
 		now, err := s.unmovedFiles(at.tree, doc)
@@ -122,7 +138,7 @@ func (s *Stores) move(ctx context.Context, tgt target, dest Resolution, place *P
 		p.changes = append(p.changes, write)
 		return p, err
 	}
-	if err := s.oneShot(ctx, tgt, plan, &out.Written); err != nil {
+	if err := s.oneShot(ctx, tgt, shotPlan{reads: reads, plan: plan}, &out.Written); err != nil {
 		return err
 	}
 	if out.Commit != "" {
@@ -189,18 +205,20 @@ type Deleted struct {
 // found, nothing is deleted and the error is CONFLICT. A document with a live
 // checkout on this machine is CHECKED_OUT.
 func (s *Stores) Delete(ctx context.Context, in Input) (Deleted, error) {
-	tgt, err := s.target(ctx, in)
-	if !tgt.found() {
-		return Deleted{}, err
+	rd := newReading()
+	tgt, err := s.target(ctx, rd, in)
+	var out Deleted
+	if tgt.found() {
+		out.Written = tgt.written()
+		if err == nil {
+			err = s.delete(ctx, rd, tgt, &out)
+		}
 	}
-	out := Deleted{Written: tgt.written()}
-	if err == nil {
-		err = s.delete(ctx, tgt, &out)
-	}
-	return withResult(out, err)
+	out.Notices = rd.notices
+	return wrote(out, err)
 }
 
-func (s *Stores) delete(ctx context.Context, tgt target, out *Deleted) error {
+func (s *Stores) delete(ctx context.Context, rd *reading, tgt target, out *Deleted) error {
 	if err := s.refuseLive(ctx, tgt); err != nil {
 		return err
 	}
@@ -238,7 +256,7 @@ func (s *Stores) delete(ctx context.Context, tgt target, out *Deleted) error {
 		}
 		return p, nil
 	}
-	if err := s.oneShot(ctx, tgt, plan, &out.Written); err != nil {
+	if err := s.oneShot(ctx, tgt, shotPlan{plan: plan}, &out.Written); err != nil {
 		return err
 	}
 
@@ -247,7 +265,7 @@ func (s *Stores) delete(ctx context.Context, tgt target, out *Deleted) error {
 	unclean := s.committed(ctx, out.Written)
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	links, err := s.backLinks(ctx, nil, doc.ID)
+	links, err := s.backLinks(ctx, rd, doc.ID)
 	out.BackLinksErr = err
 	seen := map[DocumentRef]bool{}
 	for _, l := range links {

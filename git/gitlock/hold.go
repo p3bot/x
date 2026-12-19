@@ -40,14 +40,15 @@ func (h *Hold) Label() string { return h.label }
 // lands after another machine can take the lock over.
 func (h *Hold) Deadline() (time.Time, bool) { return h.deadline, !h.deadline.IsZero() }
 
-// Context returns ctx bounded by the hold's deadline, when it has one. The
-// caller runs every wait and request made under the hold on it. The returned
-// cancel must be called.
+// Context returns ctx bounded by the time left before the hold's deadline, when
+// it has one. The caller runs every wait and request made under the hold on it.
+// The returned cancel must be called.
 func (h *Hold) Context(ctx context.Context) (context.Context, context.CancelFunc) {
 	if h.deadline.IsZero() {
 		return context.WithCancel(ctx)
 	}
-	return context.WithDeadline(ctx, h.deadline)
+	// The deadline is on the Locks clock, which need not be the context's.
+	return context.WithTimeout(ctx, h.deadline.Sub(h.locks.now()))
 }
 
 func (h *Hold) expired() bool {

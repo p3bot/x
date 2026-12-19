@@ -38,6 +38,8 @@ type fakeHost struct {
 	url string
 	// down drops every request, as a host that cannot be reached.
 	down atomic.Bool
+	// blobUploads counts the blobs sent to the host through its API.
+	blobUploads atomic.Int64
 
 	mu    sync.Mutex
 	repos map[string]*gittest.FakeGitHub
@@ -50,6 +52,9 @@ func newHostedBackend(t *testing.T) *backend {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h.down.Load() {
 			panic(http.ErrAbortHandler)
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/blobs") {
+			h.blobUploads.Add(1)
 		}
 		// A git URL starts with the owner, a REST one with /repos/ and then it, and
 		// a GraphQL request names it in its variables.

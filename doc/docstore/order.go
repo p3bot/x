@@ -39,8 +39,8 @@ type Place struct {
 func (s *Stores) Order(ctx context.Context, in Input, p Place) (Written, error) {
 	return s.writeRow(ctx, in, rowWrite{
 		action: "order",
-		prepare: func(ctx context.Context, _ Document, _ docformat.Schema, _ docformat.Row) (rowEdit, error) {
-			r, err := s.resolvePlace(ctx, p)
+		prepare: func(ctx context.Context, rd *reading, _ Document, _ docformat.Schema, _ docformat.Row) (rowEdit, error) {
+			r, err := s.resolvePlace(ctx, rd, p)
 			if err != nil {
 				return nil, err
 			}
@@ -61,12 +61,13 @@ type resolvedPlace struct {
 	target Document
 }
 
-func (s *Stores) resolvePlace(ctx context.Context, p Place) (resolvedPlace, error) {
+// resolvePlace finds the target of p.
+func (s *Stores) resolvePlace(ctx context.Context, rd *reading, p Place) (resolvedPlace, error) {
 	switch p.Rank {
 	case RankFirst, RankLast:
 		return resolvedPlace{rank: p.Rank}, nil
 	case RankBefore, RankAfter:
-		target, err := s.reference(ctx, p.Target)
+		target, err := s.reference(ctx, rd, p.Target)
 		return resolvedPlace{rank: p.Rank, target: target}, err
 	}
 	return resolvedPlace{}, fmt.Errorf("docstore: unknown rank %d", p.Rank)
@@ -252,7 +253,7 @@ func storeDir(file string) string {
 func (s *Stores) AddAliases(ctx context.Context, in Input, aliases ...string) (Written, error) {
 	return s.writeRow(ctx, in, rowWrite{
 		action: "alias",
-		prepare: func(ctx context.Context, doc Document, _ docformat.Schema, row docformat.Row) (rowEdit, error) {
+		prepare: func(ctx context.Context, rd *reading, doc Document, _ docformat.Schema, row docformat.Row) (rowEdit, error) {
 			if len(aliases) == 0 {
 				return nil, invalidArgument("no alias is given", "give at least one alias")
 			}
@@ -265,7 +266,7 @@ func (s *Stores) AddAliases(ctx context.Context, in Input, aliases ...string) (W
 			added := slices.DeleteFunc(slices.Clone(aliases), func(alias string) bool {
 				return slices.ContainsFunc(held, docformat.StringValue(alias).Equal)
 			})
-			if err := s.checkAliasesFree(ctx, doc, added); err != nil {
+			if err := s.checkAliasesFree(ctx, rd, doc, added); err != nil {
 				return nil, err
 			}
 			return addItems(docformat.FieldAliases, aliases), nil
@@ -276,12 +277,12 @@ func (s *Stores) AddAliases(ctx context.Context, in Input, aliases ...string) (W
 // checkAliasesFree is CONFLICT when one of the aliases names another document
 // than doc, or will once a live checkout on this machine is checked in. The
 // caller holds no lock.
-func (s *Stores) checkAliasesFree(ctx context.Context, doc Document, aliases []string) error {
+func (s *Stores) checkAliasesFree(ctx context.Context, rd *reading, doc Document, aliases []string) error {
 	if len(aliases) == 0 {
 		return nil
 	}
 	var stores []Store
-	err := s.withIndex(ctx, nil, s.pick(), func(ses *session) error {
+	err := s.withIndex(ctx, rd, s.pick(), func(ses *session) error {
 		stores = ses.covered
 		for _, alias := range aliases {
 			named, err := ses.namedBy(ctx, alias)

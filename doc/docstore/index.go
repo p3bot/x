@@ -28,9 +28,9 @@ type session struct {
 // withIndex runs read over an index that serves the stores that cover picks: each
 // hosted one synced first when it is due, and each at its clone's head, or at
 // the commit its index was built at when the head's content cannot be fetched.
-// What rd learns is for the caller, which a write ignores by passing nil. A
-// damaged index is replaced and read runs again, so read starts from nothing
-// each time.
+// rd gathers what each lookup of one operation learns, so that a host found
+// unreachable is asked nothing more; nil is a reading of its own. A damaged
+// index is replaced and read runs again, so read starts from nothing each time.
 func (s *Stores) withIndex(ctx context.Context, rd *reading, cover func(registry) ([]Store, error), read func(*session) error) (err error) {
 	ses, err := s.openSession(ctx, rd, cover)
 	if err != nil {

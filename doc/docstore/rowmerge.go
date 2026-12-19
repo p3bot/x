@@ -234,13 +234,18 @@ func (s *Stores) rowAt(ctx context.Context, st Store, commit, id string) ([]tree
 	if id == "" || commit == "" {
 		return nil, nil
 	}
-	file, err := docformat.RowPath(id)
-	if err != nil {
-		return nil, fmt.Errorf("docstore: %w", err)
-	}
 	t, err := s.repo(st).tree(ctx, commit)
 	if err != nil {
 		return nil, err
+	}
+	return t.row(id)
+}
+
+// row returns the row of the document with id, or none when it has none.
+func (t tree) row(id string) ([]treeFile, error) {
+	file, err := docformat.RowPath(id)
+	if err != nil {
+		return nil, fmt.Errorf("docstore: %w", err)
 	}
 	if f, ok := t[file]; ok {
 		return []treeFile{f}, nil

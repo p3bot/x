@@ -112,6 +112,12 @@ func noticesOf(t *testing.T, err error) []Notice {
 		return r.Notices
 	case LockList:
 		return r.Notices
+	case Written:
+		return r.Notices
+	case Moved:
+		return r.Notices
+	case Deleted:
+		return r.Notices
 	}
 	t.Fatalf("the error carries %T", v)
 	return nil

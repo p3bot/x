@@ -518,7 +518,7 @@ func (c *committer) buildDocument(ctx context.Context, head string) (string, err
 	if len(changes) == 0 {
 		return "", nil
 	}
-	return s.commit(ctx, co.st, head, changes, s.settings.CommitPrefix+"checkin "+portable(co.st, target), c.w.author)
+	return c.w.commit(ctx, head, changes, "checkin "+portable(co.st, target))
 }
 
 // mergeStaged merges the staged row into the row at head, and returns the row to
@@ -663,7 +663,7 @@ func (c *committer) buildConfig(ctx context.Context, head string, locks int) (st
 			fmt.Sprintf("the driver of store %s cannot change while the store has locks, and it has %d", co.st.AddressName, locks),
 			"keep the driver as it is, or check in or discard every checkout of the store on every machine first")
 	}
-	return s.commit(ctx, co.st, head, c.changes(), s.settings.CommitPrefix+"store config checkin "+co.st.Name, c.w.author)
+	return c.w.commit(ctx, head, c.changes(), "store config checkin "+co.st.Name)
 }
 
 func (s *Stores) errBadConfig(problem string) *fault.Error {

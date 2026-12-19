@@ -31,6 +31,8 @@ type branchWriter struct {
 	// branch is the branch on the host as the last head read it, as
 	// refs/heads/<name>.
 	branch string
+	reg    registry
+	// author is the commit identity once signature has read it.
 	author gitcli.Signature
 	// hold is the lock that the write ends, or nil.
 	hold *gitlock.Hold
@@ -42,15 +44,35 @@ type branchWriter struct {
 }
 
 func (s *Stores) newBranchWriter(ctx context.Context, reg registry, st Store, cost *githost.Cost) (*branchWriter, error) {
-	w := &branchWriter{stores: s, st: st, cost: cost}
+	w := &branchWriter{stores: s, st: st, reg: reg, cost: cost}
 	var err error
-	if w.author, err = s.identity(ctx, reg, st); err != nil {
-		return nil, err
-	}
 	if w.host, w.locks, err = s.hostOf(ctx, st); err != nil {
 		return nil, err
 	}
 	return w, nil
+}
+
+// signature returns the commit identity, read on first use, so that a write
+// that is refused or has nothing to change needs none.
+func (w *branchWriter) signature(ctx context.Context) (gitcli.Signature, error) {
+	if w.author == (gitcli.Signature{}) {
+		author, err := w.stores.identity(ctx, w.reg, w.st)
+		if err != nil {
+			return gitcli.Signature{}, err
+		}
+		w.author = author
+	}
+	return w.author, nil
+}
+
+// commit writes a commit of changes on head, with the store's commit prefix on
+// message. No ref names it yet.
+func (w *branchWriter) commit(ctx context.Context, head string, changes []change, message string) (string, error) {
+	author, err := w.signature(ctx)
+	if err != nil {
+		return "", err
+	}
+	return w.stores.commit(ctx, w.st, head, changes, w.stores.settings.CommitPrefix+message, author)
 }
 
 // head brings the head of the branch on the host into the clone, and returns it.
@@ -65,19 +87,24 @@ func (w *branchWriter) head(ctx context.Context) (string, error) {
 }
 
 // loop runs attempt until it reports that it is done, waiting longer after each
-// time. Each attempt runs within the deadline of the hold, if it has one. again
-// is the fix of a write that other writers kept from landing.
+// time. An attempt that took the lock is run again at once, as it lost nothing.
+// Each attempt runs within the deadline of the hold, if it has one. again is the
+// fix of a write that other writers kept from landing.
 func (w *branchWriter) loop(ctx context.Context, again string, attempt func(context.Context) (done bool, err error)) error {
-	for n := 1; ; n++ {
+	for n := 1; ; {
+		unlocked := w.hold == nil
 		if done, err := w.try(ctx, n, again, attempt); done || err != nil {
 			return err
+		}
+		if !unlocked || w.hold == nil {
+			n++
 		}
 	}
 }
 
 func (w *branchWriter) try(caller context.Context, n int, again string, attempt func(context.Context) (bool, error)) (bool, error) {
-	ctx := caller
-	if w.hold != nil {
+	ctx, unlocked := caller, w.hold == nil
+	if !unlocked {
 		var cancel context.CancelFunc
 		ctx, cancel = w.hold.Context(caller)
 		defer cancel()
@@ -104,8 +131,8 @@ func (w *branchWriter) try(caller context.Context, n int, again string, attempt 
 		}
 		return false, err
 	}
-	if done {
-		return true, nil
+	if done || (unlocked && w.hold != nil) {
+		return done, nil
 	}
 	wait := min(retryBase<<(n-1), retryMax)
 	wait += rand.N(wait / 2)

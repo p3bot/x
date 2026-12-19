@@ -498,14 +498,13 @@ func TestHostedWritesStageIntoTheCheckout(t *testing.T) {
 	if !strings.Contains(row, `"accepted"`) || !strings.Contains(row, `aliases: ["old-2"]`) || strings.Contains(row, `"a0"`) {
 		t.Errorf("row = %s", row)
 	}
-	for name, op := range map[string]func() error{
-		"set":   func() error { _, err := s.MetaSet(ctx, doc, "status", "dropped"); return err },
-		"order": func() error { _, err := s.Order(ctx, doc, Place{Rank: RankFirst}); return err },
-		"alias": func() error { _, err := s.AddAliases(ctx, doc, "old-3"); return err },
-	} {
-		if p := wantCode(t, op(), "INVALID_ARGUMENT", 2); !strings.Contains(p.Message, "only through a checkout") {
-			t.Errorf("%s after the checkin: %+v", name, p)
-		}
+	// With the checkout gone, each is one commit.
+	write(t, s, st, WriteCommitted, s.set(t, idA, "status", "dropped"))
+	write(t, s, st, WriteCommitted, func() (Written, error) { return s.Order(ctx, doc, Place{Rank: RankFirst}) })
+	write(t, s, st, WriteCommitted, func() (Written, error) { return s.AddAliases(ctx, doc, "old-3") })
+	row = committed(t, s, st, rowPath(t, idA))
+	if !strings.Contains(row, `"dropped"`) || !strings.Contains(row, `aliases: ["old-2", "old-3"]`) {
+		t.Errorf("row = %s", row)
 	}
 	wantNothingLeft(t, s, st)
 }
@@ -641,9 +640,22 @@ func TestHostedStagedOrderFetchesTheRowsItReads(t *testing.T) {
 	hostCommit(t, b, st, map[string]string{rowPath(t, idB): "order: \"a5\"\n"})
 	co := checkOut(t, s, "team:notes/plan")
 	order := func() (Written, error) { return s.Order(t.Context(), Input{Text: idA}, Place{Rank: RankLast}) }
-	b.down(true)
+	// The host goes down at the fetch of the row, after the head is read.
+	row := b.blobs(t, s, st, rowPath(t, idB))[0]
+	fetched := false
+	s.hook(hooks{fetch: func(ids []string, call func() error) error {
+		if slices.Contains(ids, row) {
+			fetched = true
+			b.down(true)
+		}
+		return call()
+	}})
 	_, err := order()
 	wantCode(t, err, "UPSTREAM_ERROR", 75)
+	if !fetched {
+		t.Error("the row was not fetched")
+	}
+	s.unhook()
 	b.down(false)
 	write(t, s, st, WriteStaged, order)
 	checkIn(t, s, co.Path)

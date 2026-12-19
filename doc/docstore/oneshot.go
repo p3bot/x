@@ -38,7 +38,9 @@ type Written struct {
 	Commit string
 	// Live is the checkout that a staged change waits in, or nil.
 	Live *LiveCheckout
-	Cost githost.Cost
+	// Notices is as in Resolution, for the stores the write's lookups read.
+	Notices []Notice
+	Cost    githost.Cost
 }
 
 // target is the document that a write names.
@@ -61,36 +63,34 @@ func (t target) written() Written {
 func (t target) found() bool { return t.doc.Store.Key != "" }
 
 // target finds the document that in names exactly, and its live checkout. It
-// refuses a document of a hosted store that has none, as only a checkout writes
-// one, and a store that is read-only on this machine. Beside an error it returns
-// the document when that was found, for the caller to attach to the error.
-func (s *Stores) target(ctx context.Context, in Input) (target, error) {
+// refuses a store that is read-only on this machine, and one whose host rd found
+// unreachable. Beside an error it returns the document when that was found, for
+// the caller to attach to the error.
+func (s *Stores) target(ctx context.Context, rd *reading, in Input) (target, error) {
 	var t target
-	err := s.withDocument(ctx, nil, in, AcceptExact, func(ses *session, res Resolution) error {
+	err := s.withDocument(ctx, rd, in, AcceptExact, func(ses *session, res Resolution) error {
 		t = target{reg: ses.reg, doc: *res.Document, isNew: res.New, head: ses.heads[res.Store.Key]}
 		return nil
 	})
 	if err != nil {
 		return t, err
 	}
-	if t.live, err = s.liveRecord(ctx, t.doc); err != nil {
-		return t, err
-	}
-	// Even a write with nothing to change, before it can tell so.
-	if t.doc.Store.hosted() && t.live == nil {
-		return t, errHostedWrite(t.doc.Store)
-	}
 	if s.settings.store(t.reg, t.doc.Store).ReadOnly {
 		return t, s.errReadOnlyMachine(t.doc.Store)
 	}
-	return t, nil
+	// A host that the search could not reach is not waited for again.
+	if err := rd.unreachable(t.doc.Store); err != nil {
+		return t, err
+	}
+	t.live, err = s.liveRecord(ctx, t.doc)
+	return t, err
 }
 
 // reference finds a document that another document's metadata is to name.
-func (s *Stores) reference(ctx context.Context, in Input) (Document, error) {
+func (s *Stores) reference(ctx context.Context, rd *reading, in Input) (Document, error) {
 	var doc Document
 	var isNew bool
-	err := s.withDocument(ctx, nil, in, AcceptExact, func(_ *session, res Resolution) error {
+	err := s.withDocument(ctx, rd, in, AcceptExact, func(_ *session, res Resolution) error {
 		doc, isNew = *res.Document, res.New
 		return nil
 	})
@@ -145,13 +145,37 @@ type site struct {
 	cfg  docformat.Config
 }
 
-// siteAtHead reads the store's head. The caller holds the store's lock.
+// siteAtHead reads the store at the head of its clone, which holds config.cue
+// there. The caller holds the store's lock.
 func (s *Stores) siteAtHead(ctx context.Context, st Store) (site, error) {
 	head, err := s.repo(st).head(ctx)
 	if err != nil {
 		return site{}, fmt.Errorf("store %s: %w", st.AddressName, err)
 	}
 	return s.siteAt(ctx, st, head)
+}
+
+// readSite runs read under the store's lock at head, a commit the clone holds,
+// once the clone also holds the files that reads, when not nil, gives there: a
+// hosted store's clone fetches those it lacks in one batch first, with no lock
+// held. The caller holds no lock.
+func (s *Stores) readSite(ctx context.Context, st Store, head string, reads func(site) ([]treeFile, error), read func(site) error) error {
+	return s.fetching(ctx, nil, func() (l lack, err error) {
+		err = s.withStore(ctx, st.Key, func() error {
+			at, err := s.siteAt(ctx, st, head)
+			if err != nil {
+				return err
+			}
+			if reads != nil {
+				l, err = s.lacking(ctx, st, func() ([]treeFile, error) { return reads(at) })
+				if err != nil || !l.none() {
+					return err
+				}
+			}
+			return read(at)
+		})
+		return l, err
+	})
 }
 
 func (s *Stores) siteAt(ctx context.Context, st Store, head string) (site, error) {
@@ -186,41 +210,35 @@ type writePlan struct {
 	exclusive bool
 }
 
+// shotPlan is what a one-shot write checks at each head it is planned on.
+type shotPlan struct {
+	// reads returns the files at a head whose content plan reads there, beyond
+	// config.cue, so that a hosted store's clone fetches them in one batch first.
+	// Nil is none.
+	reads func(site) ([]treeFile, error)
+	// plan checks the write against a head. The caller holds the store's lock.
+	plan func(context.Context, site) (writePlan, error)
+}
+
 // oneShot writes one commit to a document with no checkout. Under an exclusive
 // policy it holds a command lock meanwhile, which the commit ends.
 type oneShot struct {
 	stores *Stores
 	tgt    target
-	// plan checks the write against a head. The caller holds the store's lock.
-	plan func(context.Context, site) (writePlan, error)
-	w    *branchWriter
-	cost *githost.Cost
+	p      shotPlan
+	w      *branchWriter
+	cost   *githost.Cost
 	// commit is the commit that landed, or empty.
 	commit string
 }
 
-// oneShot runs plan at the head, and again at each newer head until its commit
-// lands. Whatever the first plan refuses is refused before any lock is taken. A
-// refused write leaves no lock behind. It fills in how the write ended.
-func (s *Stores) oneShot(ctx context.Context, tgt target, plan func(context.Context, site) (writePlan, error), out *Written) (err error) {
-	o := &oneShot{stores: s, tgt: tgt, plan: plan, cost: &out.Cost}
-	st := tgt.doc.Store
-	var first writePlan
-	err = s.withStore(ctx, st.Key, func() error {
-		at, err := s.siteAtHead(ctx, st)
-		if err == nil {
-			first, err = plan(ctx, at)
-		}
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	if len(first.changes) == 0 {
-		out.Outcome = WriteUnchanged
-		return nil
-	}
-	if o.w, err = s.newBranchWriter(ctx, tgt.reg, st, o.cost); err != nil {
+// oneShot plans the write at the host's head at each attempt until its commit
+// lands. The first attempt plans before any lock, so whatever it refuses, or
+// finds nothing to change in, costs no lock and no commit identity. A refused
+// write leaves no lock behind. It fills in how the write ended.
+func (s *Stores) oneShot(ctx context.Context, tgt target, p shotPlan, out *Written) (err error) {
+	o := &oneShot{stores: s, tgt: tgt, p: p, cost: &out.Cost}
+	if o.w, err = s.newBranchWriter(ctx, tgt.reg, tgt.doc.Store, o.cost); err != nil {
 		return err
 	}
 	defer func() {
@@ -228,11 +246,6 @@ func (s *Stores) oneShot(ctx context.Context, tgt target, plan func(context.Cont
 			err = join(err, o.release(ctx))
 		}
 	}()
-	if first.exclusive {
-		if err := o.lock(ctx); err != nil {
-			return err
-		}
-	}
 	if err := o.w.loop(ctx, "run the command again", o.attempt); err != nil {
 		return err
 	}
@@ -254,7 +267,11 @@ func (o *oneShot) lock(ctx context.Context) error {
 	if err := s.checkHost(); err != nil {
 		return err
 	}
-	hold, cost, err := s.acquire(ctx, o.w.locks, gitlock.KindCommand, o.w.st, o.tgt.doc.ID, o.label(), o.w.author)
+	author, err := o.w.signature(ctx)
+	if err != nil {
+		return err
+	}
+	hold, cost, err := s.acquire(ctx, o.w.locks, gitlock.KindCommand, o.w.st, o.tgt.doc.ID, o.label(), author)
 	o.cost.Add(cost)
 	o.w.hold = hold
 	return err
@@ -281,31 +298,24 @@ func (o *oneShot) release(ctx context.Context) error {
 	return nil
 }
 
-// attempt plans on the current head and submits the commit. It reports false
-// when the write must be planned again: another writer moved the branch, or the
-// policy there now asks for a lock, which it has then taken.
+// attempt brings the host's head into the clone, plans on it, and submits the
+// commit. It reports false when the write must be planned again: another writer
+// moved the branch, or the policy there asks for a lock, which it has then
+// taken. The head is read before the lock is checked, so a holder's checkin that
+// lands after it moves the branch, and the submit loses.
 func (o *oneShot) attempt(ctx context.Context) (bool, error) {
 	s, w := o.stores, o.w
 	head, err := w.head(ctx)
 	if err != nil {
 		return false, err
 	}
-	if w.hold == nil {
-		if err := w.locks.CheckFree(ctx, o.tgt.doc.ID, o.label()); err != nil {
-			return false, s.withHolderPath(ctx, w.locks, w.st, o.tgt.doc.ID, hostFailure(w.st, err))
-		}
-	}
 	var plan writePlan
 	var commit string
-	err = s.withStore(ctx, w.st.Key, func() error {
-		at, err := s.siteAt(ctx, w.st, head)
-		if err != nil {
+	err = s.readSite(ctx, w.st, head, o.p.reads, func(at site) (err error) {
+		if plan, err = o.p.plan(ctx, at); err != nil || len(plan.changes) == 0 || (plan.exclusive && w.hold == nil) {
 			return err
 		}
-		if plan, err = o.plan(ctx, at); err != nil || len(plan.changes) == 0 || (plan.exclusive && w.hold == nil) {
-			return err
-		}
-		commit, err = s.commit(ctx, w.st, head, plan.changes, s.settings.CommitPrefix+plan.message, w.author)
+		commit, err = w.commit(ctx, head, plan.changes, plan.message)
 		return err
 	})
 	switch {
@@ -315,6 +325,11 @@ func (o *oneShot) attempt(ctx context.Context) (bool, error) {
 		return true, nil
 	case commit == "":
 		return false, o.lock(ctx)
+	}
+	if w.hold == nil {
+		if err := w.locks.CheckFree(ctx, o.tgt.doc.ID, o.label()); err != nil {
+			return false, s.withHolderPath(ctx, w.locks, w.st, o.tgt.doc.ID, hostFailure(w.st, err))
+		}
 	}
 	label := o.label()
 	landed, stored, err := w.submit(ctx, head, commit, "the change to "+label,
@@ -343,10 +358,22 @@ func errUnclean(out Written, err error) error {
 	return fmt.Errorf("the change is committed as %s, but not cleanly: %w", out.Commit, err)
 }
 
-// withResult attaches a write's result to its error.
+// withResult attaches a result to its error.
 func withResult[T any](out T, err error) (T, error) {
 	if err != nil {
 		err = fault.WithResult(err, out)
 	}
 	return out, err
+}
+
+// record returns the Written of a write's result, which Moved and Deleted embed.
+func (w Written) record() Written { return w }
+
+// wrote attaches a write's result to its error once the document was found,
+// and before that when the write has notices.
+func wrote[T interface{ record() Written }](out T, err error) (T, error) {
+	if w := out.record(); w.Store.Key == "" && len(w.Notices) == 0 {
+		return out, err
+	}
+	return withResult(out, err)
 }
