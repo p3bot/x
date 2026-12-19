@@ -484,7 +484,8 @@ func TestReadOfAnIndexedHeadLooksAtNoOtherFile(t *testing.T) {
 	}
 }
 
-// The fix names no checkout for as long as a hosted store refuses one.
+// A hosted document gets its id from a checkin, as a local one does, so the fix
+// names the checkout unless the policy refuses one.
 func TestRelationToAHostedDocumentWithNoID(t *testing.T) {
 	for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyReadonly} {
 		s, _ := metaStore(t, docformat.PolicyExclusive)
@@ -492,8 +493,6 @@ func TestRelationToAHostedDocumentWithNoID(t *testing.T) {
 		s = b.open(t, s.layout, s.settings, nil)
 		b.commit(t, s, b.init(t, s, "team", ""), map[string]string{"loose.md": "loose", docformat.ConfigFile: configWith("team", policy, "")})
 		ctx, doc, loose := t.Context(), Input{Text: idA}, Input{Text: "team:loose"}
-		_, err := s.Checkout(ctx, loose)
-		wantCode(t, err, "INVALID_ARGUMENT", 2)
 		for name, op := range map[string]func() error{
 			"add":    func() error { _, err := s.MetaAdd(ctx, doc, "related", loose.Text); return err },
 			"remove": func() error { _, err := s.MetaRemove(ctx, doc, "related", loose.Text); return err },
@@ -504,8 +503,12 @@ func TestRelationToAHostedDocumentWithNoID(t *testing.T) {
 			"order": func() error { _, err := s.Order(ctx, doc, Place{Rank: RankAfter, Target: loose}); return err },
 		} {
 			p := wantCode(t, op(), "UNREGISTERED", 5)
-			wantHolds(t, name+" fix", p.Fix, "name a document that has an id", "upgrade this tool", "store team")
-			if strings.Contains(p.Fix, "kb ") || strings.Contains(p.Fix, "policy") {
+			if policy == docformat.PolicyReadonly {
+				wantHolds(t, name+" fix", p.Fix, "change the policy")
+			} else {
+				wantHolds(t, name+" fix", p.Fix, "run kb checkout team:loose", "which gives it an id")
+			}
+			if strings.Contains(p.Fix, "upgrade") {
 				t.Errorf("%s under %s: fix = %q", name, policy, p.Fix)
 			}
 		}

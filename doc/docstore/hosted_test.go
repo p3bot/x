@@ -49,6 +49,8 @@ func storesOn(t *testing.T, fake *gittest.FakeGitHub, l Layout, trace githost.Tr
 	}
 	s.gitHub.APIURL, s.gitHub.GitURL = fake.APIURL(), fake.GitURL()
 	s.sleep = func(context.Context, time.Duration) error { return nil }
+	hostDirs.Store(fake.GitURL(), func(string) string { return fake.Dir() })
+	t.Cleanup(func() { hostDirs.Delete(fake.GitURL()) })
 	return s
 }
 
@@ -258,7 +260,7 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 	}
 }
 
-func TestHostedStoreRefusesWrites(t *testing.T) {
+func TestHostedStoreRefusesWritesWithNoCheckout(t *testing.T) {
 	_, s := hostedStores(t, map[string]string{
 		configPath:                      "name: \"team\"\nfields: {status: {type: \"text\"}}\n",
 		".docstore/" + idA + "-plan.md": "plan\n", ".docstore/" + rowPath(t, idA): "order: \"a0\"\naliases: [\"old-1\"]\nstatus: \"draft\"\n",
@@ -269,9 +271,6 @@ func TestHostedStoreRefusesWrites(t *testing.T) {
 	ctx, doc := t.Context(), Input{Text: "team:plan"}
 	check := func(t *testing.T) {
 		for name, op := range map[string]func() error{
-			"config checkout":  func() error { _, err := s.CheckoutConfig(ctx, "team"); return err },
-			"checkout":         func() error { _, err := s.Checkout(ctx, doc); return err },
-			"create":           func() error { _, err := s.Create(ctx, "team:new"); return err },
 			"set":              func() error { _, err := s.MetaSet(ctx, doc, "status", "done"); return err },
 			"set unchanged":    func() error { _, err := s.MetaSet(ctx, doc, "status", "draft"); return err },
 			"set no field":     func() error { _, err := s.MetaSet(ctx, doc, "none", "x"); return err },
@@ -282,13 +281,10 @@ func TestHostedStoreRefusesWrites(t *testing.T) {
 			"move":             func() error { _, err := s.Move(ctx, doc, "team:notes/plan", nil); return err },
 			"move nowhere":     func() error { _, err := s.Move(ctx, doc, "team:plan", nil); return err },
 			"delete":           func() error { _, err := s.Delete(ctx, doc); return err },
-			"lock":             func() error { _, err := s.GetLock(ctx, doc); return err },
-			"lock release":     func() error { _, err := s.ForceRelease(ctx, doc); return err },
-			"locks":            func() error { _, err := s.ListLocks(ctx, "team"); return err },
 		} {
 			p := wantCode(t, op(), "INVALID_ARGUMENT", 2)
-			if p.Message != "store team is hosted on github, which this version cannot write to" ||
-				p.Fix != "upgrade this tool, or name a local store" {
+			if p.Message != "store team is hosted on github, where this version changes a document only through a checkout" ||
+				p.Fix != "upgrade this tool, or name a document of a local store" {
 				t.Errorf("%s: payload = %+v", name, p)
 			}
 		}
@@ -1115,8 +1111,16 @@ func TestDoctorOfAHostedStoreItCannotUse(t *testing.T) {
 			for _, readOnly := range []bool{false, true} {
 				s.settings.Stores = map[string]StoreSettings{"team": {ReadOnly: readOnly}}
 				fix := resultOf(t, doctorOf(t, s), tc.code).Fix
-				wantHolds(t, "fix", fix, "with git or on the host", "then run kb sync team")
-				if strings.Contains(fix, "config checkout") || strings.Contains(fix, "readonly") || strings.Contains(fix, "register") {
+				// Only a config that is there can be checked out and corrected.
+				if tc.code == "STORE_CONFIG_INVALID" {
+					wantHolds(t, "fix", fix, "run kb store config checkout team")
+					if readOnly != strings.Contains(fix, "readonly") {
+						t.Errorf("read-only %v: fix = %q", readOnly, fix)
+					}
+				} else {
+					wantHolds(t, "fix", fix, "with git or on the host", "then run kb sync team")
+				}
+				if (tc.code == "STORE_CONFIG_MISSING" && strings.Contains(fix, "config checkout")) || strings.Contains(fix, "register") {
 					t.Errorf("fix = %q", fix)
 				}
 			}

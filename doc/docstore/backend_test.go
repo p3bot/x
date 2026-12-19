@@ -1,7 +1,10 @@
 package docstore
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -48,8 +51,16 @@ func newHostedBackend(t *testing.T) *backend {
 		if h.down.Load() {
 			panic(http.ErrAbortHandler)
 		}
-		// A git URL starts with the owner, and a REST one with /repos/ and then it.
+		// A git URL starts with the owner, a REST one with /repos/ and then it, and
+		// a GraphQL request names it in its variables.
 		owner, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/"), "/")
+		if r.URL.Path == "/graphql" {
+			var err error
+			if owner, err = graphQLOwner(r); err != nil {
+				t.Error(err)
+				return
+			}
+		}
 		repo := h.repo(owner)
 		if repo == nil {
 			http.NotFound(w, r)
@@ -64,7 +75,50 @@ func newHostedBackend(t *testing.T) *backend {
 	}))
 	t.Cleanup(srv.Close)
 	h.url = srv.URL
+	hostDirs.Store(srv.URL, func(owner string) string { return h.repo(owner).Dir() })
+	t.Cleanup(func() { hostDirs.Delete(srv.URL) })
 	return &backend{host: h}
+}
+
+// hostDirs is the repository of each owner on each fake host, by the host's
+// URL, so that a helper given only the Stores finds the host of a hosted store.
+var hostDirs sync.Map
+
+// hostDir is the repository that holds a store's branch and locks: the local
+// store's own, or a hosted store's on its fake host.
+func hostDir(t *testing.T, s *Stores, st Store) string {
+	t.Helper()
+	if !st.hosted() {
+		return s.layout.repoDir(st.Key)
+	}
+	dir, ok := hostDirs.Load(s.gitHub.GitURL)
+	if !ok {
+		t.Fatalf("store %s has no fake host", st.AddressName)
+	}
+	return dir.(func(string) string)(st.Repo.Owner)
+}
+
+// graphQLOwner reads the owner that a GraphQL request names, by the node id of
+// its repository or by name, and leaves the body to be read again.
+func graphQLOwner(r *http.Request) (string, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return "", err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var req struct {
+		Variables struct {
+			RID   string `json:"rid"`
+			Owner string `json:"owner"`
+		} `json:"variables"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return "", err
+	}
+	if owner, _, ok := strings.Cut(strings.TrimPrefix(req.Variables.RID, "R_fake_"), "/"); ok {
+		return owner, nil
+	}
+	return req.Variables.Owner, nil
 }
 
 func (h *fakeHost) repo(owner string) *gittest.FakeGitHub {
@@ -121,8 +175,8 @@ func (b *backend) repoDir(s *Stores, st Store) string {
 	return b.host.repo(st.Repo.Owner).Dir()
 }
 
-// commit is commitDocs on the backend. A hosted store's clone then has the commit
-// as its head, and none of its new blobs.
+// commit is commitDocs, but a hosted store's clone then has the commit as its
+// head and none of its new blobs, not even config.cue, which a sync fetches.
 func (b *backend) commit(t *testing.T, s *Stores, st Store, files map[string]string) string {
 	t.Helper()
 	full := map[string]string{}
@@ -134,7 +188,8 @@ func (b *backend) commit(t *testing.T, s *Stores, st Store, files map[string]str
 	return head
 }
 
-// follow moves the head of a hosted store's clone to a commit of the host.
+// follow moves the head of a hosted store's clone to a commit of the host, and
+// fetches none of its blobs.
 func (b *backend) follow(t *testing.T, s *Stores, st Store, head string) {
 	t.Helper()
 	if b.host == nil {
@@ -149,6 +204,39 @@ func (b *backend) follow(t *testing.T, s *Stores, st Store, head string) {
 		t.Fatal(err)
 	}
 	gittest.Run(t, dir, "update-ref", "refs/heads/main", head)
+}
+
+// followAsSync moves the head of a hosted store's clone to a commit of the
+// host, as a sync that found it there would: with the commit's config.cue, and
+// no other blob.
+func followAsSync(t *testing.T, s *Stores, st Store, head string) {
+	t.Helper()
+	if !st.hosted() {
+		return
+	}
+	host, err := s.gitHubRepo(t.Context(), st.Repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := s.layout.repoDir(st.Key)
+	if err := host.FetchCommits(t.Context(), dir, []string{head}); err != nil {
+		t.Fatal(err)
+	}
+	if config, err := gittest.RunErr(t, hostDir(t, s, st), "rev-parse", "--verify", "--quiet", head+":"+configPath); err == nil {
+		if err := host.FetchObjects(t.Context(), dir, []string{config}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref := gittest.Run(t, dir, "symbolic-ref", "HEAD")
+	gittest.Run(t, dir, "update-ref", ref, head)
+}
+
+// policyStore makes a store whose documents all have one policy.
+func (b *backend) policyStore(t *testing.T, s *Stores, name string, policy docformat.Policy) Store {
+	t.Helper()
+	st := b.init(t, s, name, "")
+	commitDocs(t, s, st, map[string]string{"config.cue": configWith(name, policy, "")})
+	return st
 }
 
 // blobs returns the ids of files at the store's head, sorted.

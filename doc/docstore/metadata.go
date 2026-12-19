@@ -658,6 +658,10 @@ type rowWrite struct {
 	// document's metadata as it is now, staged changes included. doc has the id
 	// that a checkout minted for an unregistered document.
 	prepare func(ctx context.Context, doc Document, schema docformat.Schema, row docformat.Row) (rowEdit, error)
+	// reads returns the files at a head whose content the edit reads, beyond the
+	// document's own row, so that a hosted store's clone fetches them first. Nil
+	// is none.
+	reads func(at site, d placed) ([]treeFile, error)
 }
 
 // writeRow stages or commits w, as MetaSet says.
@@ -719,14 +723,35 @@ func (s *Stores) stageWrite(ctx context.Context, tgt target, w rowWrite, out *Wr
 		_, err = s.writable(at.cfg, file, documentLabel(tgt.doc))
 		return err
 	}
-	err = s.withStore(ctx, st.Key, func() error {
-		rec, err := current()
-		if err != nil || again {
-			return err
-		}
-		if err = atHead(rec); err != nil {
-			return err
-		}
+	// held runs read under the store's lock at the head, once a hosted store's
+	// clone holds the row at the record's row base and what more reads gives.
+	held := func(more func() ([]treeFile, error), read func(rec *record) error) error {
+		return s.fetching(ctx, nil, func() (l lack, err error) {
+			err = s.withStore(ctx, st.Key, func() error {
+				rec, err := current()
+				if err != nil || again {
+					return err
+				}
+				if err = atHead(rec); err != nil {
+					return err
+				}
+				l, err = s.lacking(ctx, st, func() ([]treeFile, error) {
+					files, err := s.rowAt(ctx, st, rec.RowBase, rec.ID)
+					if err != nil || more == nil {
+						return files, err
+					}
+					extra, err := more()
+					return append(files, extra...), err
+				})
+				if err != nil || !l.none() {
+					return err
+				}
+				return read(rec)
+			})
+			return l, err
+		})
+	}
+	err = held(nil, func(rec *record) (err error) {
 		_, row, err = s.stagedRows(ctx, st, *rec)
 		return err
 	})
@@ -742,14 +767,11 @@ func (s *Stores) stageWrite(ctx context.Context, tgt target, w rowWrite, out *Wr
 	if err != nil {
 		return false, err
 	}
-	err = s.withStore(ctx, st.Key, func() error {
-		rec, err := current()
-		if err != nil || again {
-			return err
-		}
-		if err = atHead(rec); err != nil {
-			return err
-		}
+	var reads func() ([]treeFile, error)
+	if w.reads != nil {
+		reads = func() ([]treeFile, error) { return w.reads(at, d) }
+	}
+	err = held(reads, func(rec *record) error {
 		base, row, err := s.stagedRows(ctx, st, *rec)
 		if err != nil {
 			return err
@@ -867,15 +889,15 @@ func (s *Stores) errGone(label string) error {
 // text or enum field, or one item of a list or relation field.
 type FieldValue struct{ Field, Value string }
 
-// initialRow checks the metadata given to a new document of st, and returns it as
-// a staged row. It writes nothing.
-func (s *Stores) initialRow(ctx context.Context, st Store, fields []FieldValue) (string, error) {
+// initialRow checks the metadata given to a new document of st against the
+// schema at head, and returns it as a staged row. It writes nothing.
+func (s *Stores) initialRow(ctx context.Context, st Store, head string, fields []FieldValue) (string, error) {
 	if len(fields) == 0 {
 		return "", nil
 	}
 	var at site
 	err := s.withStore(ctx, st.Key, func() (err error) {
-		at, err = s.siteAtHead(ctx, st)
+		at, err = s.siteAt(ctx, st, head)
 		return err
 	})
 	if err != nil {

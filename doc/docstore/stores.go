@@ -309,6 +309,9 @@ type StoreDetails struct {
 	ConfigErr error
 	// Commit is the commit config.cue was read at.
 	Commit string
+	// Driver is the driver in effect for a hosted store, also when Config is
+	// nil, and empty for a local store, whose repository is its own host.
+	Driver docformat.Driver
 	// Notices is as in Resolution.
 	Notices []Notice
 }
@@ -341,13 +344,12 @@ func (s *Stores) details(ctx context.Context, store string) (StoreDetails, error
 	if statusErr != nil {
 		return fail(join(err, statusErr))
 	}
-	details := StoreDetails{StoreStatus: status, Commit: file.Commit, Notices: file.Notices}
+	details := StoreDetails{StoreStatus: status, Commit: file.Commit, Notices: file.Notices, Driver: driverFor(file.Store.Backend, "")}
 	var cfg docformat.Config
 	if err == nil {
 		cfg, err = s.decodeConfig(file.Store, file.Source)
 	}
-	if coded, ok := errors.AsType[*fault.Error](err); ok &&
-		(coded.Code() == CodeStoreConfigMissing.String() || coded.Code() == CodeStoreConfigInvalid.String()) {
+	if configUnusable(err) {
 		details.ConfigErr = err
 		return details, nil
 	}
@@ -359,6 +361,7 @@ func (s *Stores) details(ctx context.Context, store string) (StoreDetails, error
 		return fail(err)
 	}
 	details.Config = &StoreConfig{Driver: cfg.Driver, DefaultPolicy: policy, PolicyOverrides: cfg.Policies.Paths}
+	details.Driver = driverFor(file.Store.Backend, cfg.Driver)
 	return details, nil
 }
 

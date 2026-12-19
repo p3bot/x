@@ -303,6 +303,10 @@ func (f *FakeGitHub) RepoPath(parts ...string) string {
 // GitPath is the path of the repository's git URL.
 func (f *FakeGitHub) GitPath() string { return "/" + f.owner + "/" + f.repo + ".git" }
 
+// NodeID is the repository's GraphQL node id, which names its owner and name, so
+// that a proxy in front of several fakes can route a mutation by it.
+func (f *FakeGitHub) NodeID() string { return "R_fake_" + f.owner + "/" + f.repo }
+
 func (f *FakeGitHub) clock() time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -438,7 +442,7 @@ func (f *FakeGitHub) serveREST(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		repo := map[string]any{
-			"node_id": "R_fake", "default_branch": strings.TrimSpace(string(head)), "visibility": "private", "private": true,
+			"node_id": f.NodeID(), "default_branch": strings.TrimSpace(string(head)), "visibility": "private", "private": true,
 			"full_name": f.owner + "/" + f.repo,
 		}
 		f.mu.Lock()
@@ -848,7 +852,7 @@ func (f *FakeGitHub) serveGraphQL(w http.ResponseWriter, r *http.Request) {
 		fault, f.faults = f.faults[0], f.faults[1:]
 	}
 	f.mu.Unlock()
-	if hidden || vars.RepositoryID != "R_fake" {
+	if hidden || vars.RepositoryID != f.NodeID() {
 		gqlErrors(w, map[string]any{"type": "NOT_FOUND", "message": "Could not resolve to a Repository."})
 		return
 	}

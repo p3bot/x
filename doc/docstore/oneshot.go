@@ -61,9 +61,9 @@ func (t target) written() Written {
 func (t target) found() bool { return t.doc.Store.Key != "" }
 
 // target finds the document that in names exactly, and its live checkout. It
-// refuses a hosted store, and one that is read-only on this machine. Beside an
-// error it returns the document when that was found, for the caller to attach to
-// the error.
+// refuses a document of a hosted store that has none, as only a checkout writes
+// one, and a store that is read-only on this machine. Beside an error it returns
+// the document when that was found, for the caller to attach to the error.
 func (s *Stores) target(ctx context.Context, in Input) (target, error) {
 	var t target
 	err := s.withDocument(ctx, nil, in, AcceptExact, func(ses *session, res Resolution) error {
@@ -73,15 +73,17 @@ func (s *Stores) target(ctx context.Context, in Input) (target, error) {
 	if err != nil {
 		return t, err
 	}
-	// Apart from hostOf, which a write with nothing to change never reaches.
-	if t.doc.Store.hosted() {
+	if t.live, err = s.liveRecord(ctx, t.doc); err != nil {
+		return t, err
+	}
+	// Even a write with nothing to change, before it can tell so.
+	if t.doc.Store.hosted() && t.live == nil {
 		return t, errHostedWrite(t.doc.Store)
 	}
 	if s.settings.store(t.reg, t.doc.Store).ReadOnly {
 		return t, s.errReadOnlyMachine(t.doc.Store)
 	}
-	t.live, err = s.liveRecord(ctx, t.doc)
-	return t, err
+	return t, nil
 }
 
 // reference finds a document that another document's metadata is to name.
@@ -116,10 +118,6 @@ func (s *Stores) errUnregistered(ctx context.Context, doc Document, isNew bool) 
 	}
 	message := fmt.Sprintf("%s was added outside the store's tools and has no id yet", label)
 	// Only a checkout gives an id, whatever the policy.
-	if st := doc.Store; st.hosted() {
-		return CodeUnregistered.New(message, fmt.Sprintf("name a document that has an id, or upgrade this tool: "+
-			"this version cannot give an id to a document of store %s, which is hosted on %s", st.AddressName, st.Backend))
-	}
 	var policy docformat.Policy
 	err := s.withStore(ctx, doc.Store.Key, func() error {
 		at, err := s.siteAtHead(ctx, doc.Store)
@@ -243,6 +241,9 @@ func (s *Stores) oneShot(ctx context.Context, tgt target, plan func(context.Cont
 		return nil
 	}
 	out.Outcome, out.Commit = WriteCommitted, o.commit
+	if o.w.unsettled != nil {
+		return errUnclean(*out, o.w.unsettled)
+	}
 	return nil
 }
 
@@ -285,13 +286,13 @@ func (o *oneShot) release(ctx context.Context) error {
 // policy there now asks for a lock, which it has then taken.
 func (o *oneShot) attempt(ctx context.Context) (bool, error) {
 	s, w := o.stores, o.w
-	head, err := s.repo(w.st).head(ctx)
+	head, err := w.head(ctx)
 	if err != nil {
-		return false, fmt.Errorf("store %s: %w", w.st.AddressName, err)
+		return false, err
 	}
 	if w.hold == nil {
 		if err := w.locks.CheckFree(ctx, o.tgt.doc.ID, o.label()); err != nil {
-			return false, s.withHolderPath(ctx, w.locks, w.st, o.tgt.doc.ID, err)
+			return false, s.withHolderPath(ctx, w.locks, w.st, o.tgt.doc.ID, hostFailure(w.st, err))
 		}
 	}
 	var plan writePlan
@@ -316,10 +317,10 @@ func (o *oneShot) attempt(ctx context.Context) (bool, error) {
 		return false, o.lock(ctx)
 	}
 	label := o.label()
-	landed, err := w.submit(ctx, head, commit, "the change to "+label,
+	landed, stored, err := w.submit(ctx, head, commit, "the change to "+label,
 		command(s.settings.Vocabulary.MetaGet, label, "read the metadata of "+label)+" to see whether it did, and run the command again if not")
 	if landed {
-		o.commit = commit
+		o.commit = stored
 	}
 	return landed, err
 }

@@ -1,6 +1,7 @@
 package docstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,12 +28,17 @@ type branchWriter struct {
 	st     Store
 	host   *githost.Host
 	locks  *gitlock.Locks
+	// branch is the branch on the host as the last head read it, as
+	// refs/heads/<name>.
 	branch string
 	author gitcli.Signature
 	// hold is the lock that the write ends, or nil.
 	hold *gitlock.Hold
 	// cost is where every request is counted.
 	cost *githost.Cost
+	// unsettled is why the clone was not brought up to a write that landed. The
+	// write stands whatever it holds.
+	unsettled error
 }
 
 func (s *Stores) newBranchWriter(ctx context.Context, reg registry, st Store, cost *githost.Cost) (*branchWriter, error) {
@@ -41,15 +47,21 @@ func (s *Stores) newBranchWriter(ctx context.Context, reg registry, st Store, co
 	if w.author, err = s.identity(ctx, reg, st); err != nil {
 		return nil, err
 	}
-	if w.host, w.locks, err = s.hostOf(st); err != nil {
+	if w.host, w.locks, err = s.hostOf(ctx, st); err != nil {
 		return nil, err
 	}
-	info, err := w.host.RepoInfo(ctx)
-	if err != nil {
-		return nil, err
-	}
-	w.branch = "refs/heads/" + info.DefaultBranch
 	return w, nil
+}
+
+// head brings the head of the branch on the host into the clone, and returns it.
+// The next submit writes to that branch.
+func (w *branchWriter) head(ctx context.Context) (string, error) {
+	at, err := w.stores.bringHead(ctx, w.st)
+	if err != nil {
+		return "", err
+	}
+	w.branch = at.ref
+	return at.head, nil
 }
 
 // loop runs attempt until it reports that it is done, waiting longer after each
@@ -78,6 +90,10 @@ func (w *branchWriter) try(caller context.Context, n int, again string, attempt 
 		return CodeContended.New(message, again).WithCause(cause)
 	}
 	done, err := attempt(ctx)
+	// Nothing landed, and the same write can once the host allows it.
+	if hasCode(err, fault.CodeUpstreamRejected) && fault.Payload(err).Fix == "" {
+		err = withFix(err, "ask the user to change what on the host refuses the write, such as a branch rule; then "+again)
+	}
 	if err != nil {
 		// Only time ran out: the hold's, or the caller's once another writer had
 		// moved the branch.
@@ -112,19 +128,42 @@ func past(ctx context.Context) bool {
 }
 
 // submit moves the branch from head to commit, and with a hold ends the lock in
-// the same write. It reports whether the write landed. One that cannot be told
-// is an UPSTREAM_ERROR about what, with the fix check.
-func (w *branchWriter) submit(ctx context.Context, head, commit, what, check string) (bool, error) {
+// the same write. It reports whether the write landed, and the id the host
+// stored commit under, which is commit unless the host rewrote it. One that
+// cannot be told is an UPSTREAM_ERROR about what, with the fix check.
+//
+// A hosted store's commit is sent from its clone, and the clone's branch then
+// follows a write that landed, or records one that may have.
+func (w *branchWriter) submit(ctx context.Context, head, commit, what, check string) (landed bool, stored string, err error) {
 	w.cost.BranchAttempts++
 	update := githost.RefUpdate{Name: w.branch, Old: githost.At(head), New: githost.At(commit)}
-	lost, cause, err := w.transact(ctx, update)
+	var send *githost.Send
+	if w.st.hosted() {
+		send = &githost.Send{From: w.stores.layout.repoDir(w.st.Key), Commit: commit}
+	}
+	lost, written, cause, err := w.transact(ctx, update, send)
 	switch {
 	case err != nil:
-		return false, err
+		return false, "", err
 	case cause != nil:
-		return false, errUnresolved(what, check, cause)
+		err = errUnresolved(what, check, cause)
+		return false, "", join(err, w.settle(ctx, hostedWrite{from: head, commit: commit, unresolved: true}))
+	case lost:
+		return false, "", nil
 	}
-	return !lost, nil
+	stored = cmp.Or(written, commit)
+	w.unsettled = w.settle(ctx, hostedWrite{from: head, commit: commit, stored: stored})
+	return true, stored, nil
+}
+
+// settle brings a hosted store's clone up to a write that landed or may have.
+func (w *branchWriter) settle(ctx context.Context, write hostedWrite) error {
+	if !w.st.hosted() {
+		return nil
+	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	return w.stores.settleWrite(ctx, w.st, write)
 }
 
 // errUnresolved is the error of a write of what that may have landed, with the
@@ -134,22 +173,23 @@ func errUnresolved(what, check string, cause error) error {
 		fmt.Sprintf("whether %s landed cannot be told, so it may have: %v", what, cause), check).WithCause(cause)
 }
 
-// transact reports a lost branch, or why the write is unresolved.
-func (w *branchWriter) transact(ctx context.Context, update githost.RefUpdate) (lost bool, unresolved, err error) {
+// transact reports a lost branch, or why the write is unresolved, and the id
+// the host stored a sent commit under.
+func (w *branchWriter) transact(ctx context.Context, update githost.RefUpdate, send *githost.Send) (lost bool, written string, unresolved, err error) {
 	if w.hold != nil {
-		res, err := w.hold.Commit(ctx, gitlock.Write{Branch: &update})
+		res, err := w.hold.Commit(ctx, gitlock.Write{Branch: &update, Send: send})
 		w.cost.Add(res.Cost)
 		if err == nil && res.Outcome == gitlock.Unresolved {
-			return false, causeOf(res.Cause), nil
+			return false, "", causeOf(res.Cause), nil
 		}
-		return res.Outcome == gitlock.BranchLost, nil, err
+		return res.Outcome == gitlock.BranchLost, res.Written, nil, hostFailure(w.st, err)
 	}
-	res, err := w.host.Transact(ctx, githost.Transaction{Updates: []githost.RefUpdate{update}})
+	res, err := w.host.Transact(ctx, githost.Transaction{Send: send, Updates: []githost.RefUpdate{update}})
 	w.cost.Add(res.Cost)
 	if err == nil && res.Outcome == githost.Unresolved {
-		return false, causeOf(res.Cause), nil
+		return false, "", causeOf(res.Cause), nil
 	}
-	return res.Outcome == githost.Lost, nil, err
+	return res.Outcome == githost.Lost, res.Written, nil, hostFailure(w.st, err)
 }
 
 // errNoCause stands in for the cause an unresolved write did not give.
@@ -181,7 +221,7 @@ func (s *Stores) acquire(ctx context.Context, locks *gitlock.Locks, kind gitlock
 		Identity: gitlock.Identity{Name: author.Name, Email: author.Email},
 	})
 	if err != nil {
-		return nil, res.Cost, s.withHolderPath(ctx, locks, st, id, err)
+		return nil, res.Cost, s.withHolderPath(ctx, locks, st, id, hostFailure(st, err))
 	}
 	if res.Outcome != gitlock.Applied {
 		return hold, res.Cost, fault.CodeUpstreamError.New(fmt.Sprintf("whether the lock on %s was taken cannot be told: %v", label, res.Cause),

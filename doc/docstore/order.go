@@ -3,6 +3,7 @@ package docstore
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -46,6 +47,10 @@ func (s *Stores) Order(ctx context.Context, in Input, p Place) (Written, error) 
 			return func(ctx context.Context, at site, d placed, row docformat.Row) error {
 				return s.setOrder(ctx, at, d, r, row)
 			}, nil
+		},
+		reads: func(at site, d placed) ([]treeFile, error) {
+			rows, err := at.tree.rowsIn(d.dir, d.id)
+			return slices.Collect(maps.Values(rows)), err
 		},
 	})
 }
@@ -132,19 +137,9 @@ type orderKeys map[string]string
 // orderKeys reads the keys of the documents in dir, "" for the top, but for the
 // one with the id except. A row that does not decode has none.
 func (r repo) orderKeys(ctx context.Context, t tree, dir, except string) (orderKeys, error) {
-	rows := fileSet{}
-	for p := range t {
-		c := docformat.Classify(p)
-		if c.Class != docformat.ClassDocument || storeDir(p) != dir || c.ID == except {
-			continue
-		}
-		file, err := docformat.RowPath(c.ID)
-		if err != nil {
-			return nil, fmt.Errorf("docstore: %w", err)
-		}
-		if f, ok := t[file]; ok {
-			rows[c.ID] = f
-		}
+	rows, err := t.rowsIn(dir, except)
+	if err != nil {
+		return nil, err
 	}
 	contents, err := r.contents(ctx, rows)
 	if err != nil {
@@ -161,6 +156,26 @@ func (r repo) orderKeys(ctx context.Context, t tree, dir, except string) (orderK
 		}
 	}
 	return keys, nil
+}
+
+// rowsIn returns the rows of the documents in dir, by id, but for the one with
+// the id except.
+func (t tree) rowsIn(dir, except string) (fileSet, error) {
+	rows := fileSet{}
+	for p := range t {
+		c := docformat.Classify(p)
+		if c.Class != docformat.ClassDocument || storeDir(p) != dir || c.ID == except {
+			continue
+		}
+		file, err := docformat.RowPath(c.ID)
+		if err != nil {
+			return nil, fmt.Errorf("docstore: %w", err)
+		}
+		if f, ok := t[file]; ok {
+			rows[c.ID] = f
+		}
+	}
+	return rows, nil
 }
 
 // next is the least key greater than key, or "".

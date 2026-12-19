@@ -246,14 +246,9 @@ func (r repo) lastConfigCommit(ctx context.Context, head string) (string, error)
 func (s *Stores) decodeConfig(st Store, src []byte) (docformat.Config, error) {
 	cfg, err := docformat.DecodeConfig(src)
 	if err != nil {
-		v := s.settings.Vocabulary
-		fix := v.configInvalidFix(st.AddressName)
-		if st.hosted() {
-			fix = "ask the user to correct " + configPath + " in " + st.Repo.String() + " with git or on the host; then " +
-				v.syncFix(st)
-		}
 		return docformat.Config{}, CodeStoreConfigInvalid.New(
-			fmt.Sprintf("the config of store %s is not valid: %v", st.AddressName, err), fix).WithCause(err)
+			fmt.Sprintf("the config of store %s is not valid: %v", st.AddressName, err),
+			s.settings.Vocabulary.configInvalidFix(st.AddressName)).WithCause(err)
 	}
 	return cfg, nil
 }

@@ -227,3 +227,23 @@ func errRowConflict(label, fix string, conflicts []FieldConflict) *fault.Error {
 func touch(row docformat.Row, now time.Time) {
 	row[docformat.FieldChanged] = docformat.StringValue(now.Format(time.RFC3339))
 }
+
+// rowAt returns the row of the document with id at commit, or none when it has
+// no id or no row there.
+func (s *Stores) rowAt(ctx context.Context, st Store, commit, id string) ([]treeFile, error) {
+	if id == "" || commit == "" {
+		return nil, nil
+	}
+	file, err := docformat.RowPath(id)
+	if err != nil {
+		return nil, fmt.Errorf("docstore: %w", err)
+	}
+	t, err := s.repo(st).tree(ctx, commit)
+	if err != nil {
+		return nil, err
+	}
+	if f, ok := t[file]; ok {
+		return []treeFile{f}, nil
+	}
+	return nil, nil
+}

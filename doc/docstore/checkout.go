@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -61,20 +62,37 @@ type Checkout struct {
 	Base string
 	// ByFragment is as in Resolution.
 	ByFragment bool
-	Cost       githost.Cost
+	// Notices is as in Resolution, for the stores searched for the document.
+	Notices []Notice
+	Cost    githost.Cost
 }
 
 // Checkout copies the document that in names, with its attachments, to where
 // an agent can edit it, and under an exclusive policy takes its lock. It is
 // CHECKED_OUT while another checkout on this machine edits the document, and
 // LOCKED while one elsewhere does.
+//
+// The document is found through the index, as a read finds it, and checked
+// out from the head of its store's host. An error carries the Checkout, with its
+// notices, with fault.WithResult when it has any.
 func (s *Stores) Checkout(ctx context.Context, in Input) (Checkout, error) {
+	rd := newReading()
+	out, err := s.checkoutFound(ctx, rd, in)
+	out.Notices = rd.notices
+	return out, carry(err, out, out.Notices)
+}
+
+func (s *Stores) checkoutFound(ctx context.Context, rd *reading, in Input) (Checkout, error) {
 	var res Resolution
-	err := s.withDocument(ctx, nil, in, AcceptFind, func(_ *session, found Resolution) error {
+	err := s.withDocument(ctx, rd, in, AcceptFind, func(_ *session, found Resolution) error {
 		res = found
 		return nil
 	})
 	if err != nil {
+		return Checkout{}, err
+	}
+	// A host that the search could not reach is not waited for again.
+	if err := rd.unreachable(res.Store); err != nil {
 		return Checkout{}, err
 	}
 	doc := *res.Document
@@ -91,7 +109,7 @@ func (s *Stores) Checkout(ctx context.Context, in Input) (Checkout, error) {
 	if doc.ID == "" {
 		kind = kindUnregistered
 	}
-	out, err := s.start(ctx, res.Store, record{Kind: kind, ID: doc.ID, Path: doc.Path}, nil)
+	out, err := s.start(ctx, res.Store, record{Kind: kind, ID: doc.ID, Path: doc.Path}, nil, nil)
 	out.ByFragment = res.ByFragment
 	return out, err
 }
@@ -108,7 +126,7 @@ func (s *Stores) CheckoutConfig(ctx context.Context, store string) (Checkout, er
 	if err != nil {
 		return Checkout{}, err
 	}
-	return s.start(ctx, st, record{Kind: kindConfig, Path: docformat.ConfigFile}, nil)
+	return s.start(ctx, st, record{Kind: kindConfig, Path: docformat.ConfigFile}, nil, nil)
 }
 
 // Create starts a checkout of a document that does not exist yet, at an exact
@@ -149,29 +167,7 @@ func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte
 }
 
 func (s *Stores) createDocument(ctx context.Context, res Resolution, body []byte, meta []FieldValue) (Checkout, error) {
-	staged, err := s.initialRow(ctx, res.Store, meta)
-	if err != nil {
-		return Checkout{}, err
-	}
-	return s.start(ctx, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md", StagedRow: staged}, body)
-}
-
-// hostOf returns a store's repository as the host of its branch and locks.
-func (s *Stores) hostOf(st Store) (*githost.Host, *gitlock.Locks, error) {
-	if st.hosted() {
-		return nil, nil, errHostedWrite(st)
-	}
-	driver, err := githost.NewLocal(s.layout.repoDir(st.Key), githost.LocalOptions{Env: s.env, Trace: s.trace, Now: s.now})
-	if err != nil {
-		return nil, nil, err
-	}
-	host := githost.New(s.wrapDriver(driver))
-	v := s.settings.Vocabulary
-	locks, err := gitlock.New(gitlock.Config{
-		Host: host, Now: s.now, Sleep: s.sleep,
-		Vocabulary: gitlock.Vocabulary{Release: v.LockRelease, Get: v.Get},
-	})
-	return host, locks, err
+	return s.start(ctx, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md"}, body, meta)
 }
 
 // starter starts one checkout.
@@ -182,6 +178,9 @@ type starter struct {
 	author gitcli.Signature
 	hold   *gitlock.Hold
 	cost   githost.Cost
+	// meta is the metadata given to a new document, until the first plan
+	// checks it and stages it in the record.
+	meta []FieldValue
 }
 
 // startPlan is what a checkout starts from at one head.
@@ -189,12 +188,15 @@ type startPlan struct {
 	head   string
 	policy docformat.Policy
 	files  fileSet
+	// row is the document's row at head, or the zero treeFile for none.
+	row treeFile
 }
 
-// start makes a checkout of rec, whose body is body for a new document. Once
-// its record exists, a failure takes back every step, and a process that dies
-// leaves a checkout that Discard ends.
-func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte) (_ Checkout, err error) {
+// start makes a checkout of rec, whose body is body and whose metadata is meta
+// for a new document. A read-only machine is refused before the host is set
+// up. Once its record exists, a failure takes back every step, and a process
+// that dies leaves a checkout that Discard ends.
+func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte, meta []FieldValue) (_ Checkout, err error) {
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
 		return Checkout{}, err
@@ -202,8 +204,11 @@ func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte) (
 	if !reg.has(st.Key) {
 		return Checkout{}, errForgotten(st.Key)
 	}
-	b := &starter{stores: s, checkout: s.checkout(reg, st, rec)}
-	if _, b.locks, err = s.hostOf(st); err != nil {
+	b := &starter{stores: s, checkout: s.checkout(reg, st, rec), meta: meta}
+	if b.settings.ReadOnly {
+		return Checkout{}, s.errReadOnlyMachine(st)
+	}
+	if _, b.locks, err = s.hostOf(ctx, st); err != nil {
 		return Checkout{}, err
 	}
 	plan, err := b.plan(ctx)
@@ -246,18 +251,18 @@ func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte) (
 	return Checkout{CheckoutInfo: b.info(), Policy: plan.policy, Base: plan.head, Cost: b.cost}, nil
 }
 
-// plan reads the head, refuses a checkout it does not allow, and updates the
-// record to it. The first call mints the id of a document that has none.
+// plan brings the host's head into the clone, refuses a checkout it does not
+// allow, and updates the record to it. The first call mints the id of a document
+// that has none, and stages a new document's metadata, checked at its head.
 func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
 	s := b.stores
-	if b.settings.ReadOnly {
-		return startPlan{}, s.errReadOnlyMachine(b.st)
+	at, err := s.bringHead(ctx, b.st)
+	if err != nil {
+		return startPlan{}, err
 	}
+	plan.head = at.head
 	err = s.withStore(ctx, b.st.Key, func() error {
 		r := s.repo(b.st)
-		if plan.head, err = r.head(ctx); err != nil {
-			return fmt.Errorf("store %s: %w", b.st.AddressName, err)
-		}
 		src, err := s.config(ctx, b.st, plan.head)
 		if err != nil {
 			return err
@@ -291,10 +296,25 @@ func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
 		default:
 			b.rec.Path = found.path
 		}
+		if b.rec.Kind != kindNew {
+			row, err := docformat.RowPath(b.rec.ID)
+			if err != nil {
+				return fmt.Errorf("docstore: %w", err)
+			}
+			plan.row = t[row]
+		}
 		plan.policy, err = s.writable(cfg, b.rec.Path, fileAddress(b.st, b.rec.Path).String())
 		return err
 	})
-	return plan, err
+	if err != nil || b.meta == nil {
+		return plan, err
+	}
+	// Outside the store's lock: a relation's target is resolved like a read.
+	if b.rec.StagedRow, err = s.initialRow(ctx, b.st, plan.head, b.meta); err != nil {
+		return plan, err
+	}
+	b.meta = nil
+	return plan, nil
 }
 
 // mintID gives the document an id that the head does not hold, and a new
@@ -358,7 +378,7 @@ func (b *starter) claim(ctx context.Context) error {
 			return err
 		}
 		if blocker.Token != "" {
-			held, err := s.holdsLock(ctx, b.locks, *blocker)
+			held, err := s.holdsLock(ctx, b.st, b.locks, *blocker)
 			if err != nil {
 				return err
 			}
@@ -372,10 +392,10 @@ func (b *starter) claim(ctx context.Context) error {
 }
 
 // holdsLock reports whether the lock a checkout recorded is still its own.
-func (s *Stores) holdsLock(ctx context.Context, locks *gitlock.Locks, rec record) (bool, error) {
+func (s *Stores) holdsLock(ctx context.Context, st Store, locks *gitlock.Locks, rec record) (bool, error) {
 	cur, held, err := locks.Read(ctx, rec.ID)
 	if err != nil {
-		return false, fmt.Errorf("read the lock of %s: %w", rec.ID, err)
+		return false, fmt.Errorf("read the lock of %s: %w", rec.ID, hostFailure(st, err))
 	}
 	return held && cur.Token == rec.Token, nil
 }
@@ -417,38 +437,52 @@ func (s *Stores) withHolderPath(ctx context.Context, locks *gitlock.Locks, st St
 }
 
 // copy writes the checkout's files, the body first, and then records the head
-// as its base, which marks it whole.
+// as its base, which marks it whole. A hosted store's clone first fetches what
+// it lacks of them and of the row, in one batch: a staged row is compared with
+// the row at the base, which must be readable with the host down.
 func (b *starter) copy(ctx context.Context, plan startPlan, body []byte) error {
 	s := b.stores
-	return s.withStore(ctx, b.st.Key, func() error {
-		contents := map[string][]byte{bodyKey: body}
-		if b.rec.Kind != kindNew {
-			var err error
-			if contents, err = s.repo(b.st).contents(ctx, plan.files); err != nil {
-				return fmt.Errorf("read %s: %w", b.label(), err)
+	return s.fetching(ctx, nil, func() (l lack, err error) {
+		err = s.withStore(ctx, b.st.Key, func() error {
+			contents := map[string][]byte{bodyKey: body}
+			if b.rec.Kind != kindNew {
+				l, err = s.lacking(ctx, b.st, func() ([]treeFile, error) {
+					files := slices.Collect(maps.Values(plan.files))
+					if plan.row.path != "" {
+						files = append(files, plan.row)
+					}
+					return files, nil
+				})
+				if err != nil || !l.none() {
+					return err
+				}
+				if contents, err = s.repo(b.st).contents(ctx, plan.files); err != nil {
+					return fmt.Errorf("read %s: %w", b.label(), err)
+				}
 			}
-		}
-		// Discard may have ended this checkout, whose directory must not come back.
-		if _, err := s.readRecord(b.st.Key, b.rec.name()); errors.Is(err, fs.ErrNotExist) {
-			return s.errEnded(b.dir)
-		} else if err != nil {
-			return err
-		}
-		if err := xdg.Ensure(b.dir); err != nil {
-			return fmt.Errorf("docstore: %w", err)
-		}
-		// bodyKey sorts first.
-		for _, key := range sortedKeys(contents) {
-			name := key
-			if key == bodyKey {
-				name = path.Base(b.rec.Path)
+			// Discard may have ended this checkout, whose directory must not come back.
+			if _, err := s.readRecord(b.st.Key, b.rec.name()); errors.Is(err, fs.ErrNotExist) {
+				return s.errEnded(b.dir)
+			} else if err != nil {
+				return err
 			}
-			if err := atomicfile.Write(filepath.Join(b.dir, name), contents[key], 0o600); err != nil {
+			if err := xdg.Ensure(b.dir); err != nil {
 				return fmt.Errorf("docstore: %w", err)
 			}
-		}
-		file := b.rec.Path
-		return s.save(b.checkout, func(rec *record) { rec.Path, rec.Base, rec.RowBase = file, plan.head, plan.head })
+			// bodyKey sorts first.
+			for _, key := range sortedKeys(contents) {
+				name := key
+				if key == bodyKey {
+					name = path.Base(b.rec.Path)
+				}
+				if err := atomicfile.Write(filepath.Join(b.dir, name), contents[key], 0o600); err != nil {
+					return fmt.Errorf("docstore: %w", err)
+				}
+			}
+			file := b.rec.Path
+			return s.save(b.checkout, func(rec *record) { rec.Path, rec.Base, rec.RowBase = file, plan.head, plan.head })
+		})
+		return l, err
 	})
 }
 
@@ -555,11 +589,11 @@ func (s *Stores) stale(ctx context.Context, st Store, rec record) (bool, error) 
 	if err != nil || lost || rec.Token == "" {
 		return lost, err
 	}
-	_, locks, err := s.hostOf(st)
+	_, locks, err := s.hostOf(ctx, st)
 	if err != nil {
 		return false, err
 	}
-	held, err := s.holdsLock(ctx, locks, rec)
+	held, err := s.holdsLock(ctx, st, locks, rec)
 	return !held, err
 }
 
@@ -640,7 +674,7 @@ func (s *Stores) releaseLock(ctx context.Context, co *checkout) (LockEnd, githos
 	if co.rec.Token == "" {
 		return LockNone, githost.Cost{}, nil
 	}
-	_, locks, err := s.hostOf(co.st)
+	_, locks, err := s.hostOf(ctx, co.st)
 	if err != nil {
 		return "", githost.Cost{}, err
 	}
@@ -657,7 +691,7 @@ func (s *Stores) releaseLock(ctx context.Context, co *checkout) (LockEnd, githos
 	case hasCode(err, gitlock.CodeFenced):
 		return LockSkipped, res.Cost, nil
 	case err != nil:
-		return "", res.Cost, err
+		return "", res.Cost, hostFailure(co.st, err)
 	case res.Outcome != gitlock.Applied:
 		return "", res.Cost, fault.CodeUpstreamError.New(
 			fmt.Sprintf("whether the lock on %s was released cannot be told: %v", co.label(), res.Cause), "run the command again").WithCause(res.Cause)
@@ -665,8 +699,9 @@ func (s *Stores) releaseLock(ctx context.Context, co *checkout) (LockEnd, githos
 	return LockReleased, res.Cost, nil
 }
 
-// kept adds to an error that state or a wait can clear what the operation left
-// in place: the checkout, with its staged row and its lock when it has them.
+// kept adds to an error that state, a wait, or a change of the host's rules can
+// clear what the operation left in place: the checkout, with its staged row and
+// its lock when it has them.
 func kept(co *checkout, err error) error {
 	if err == nil {
 		return nil
@@ -674,7 +709,9 @@ func kept(co *checkout, err error) error {
 	switch fault.Payload(err).Exit() {
 	case fault.ExitPermission, fault.ExitConflict, fault.ExitTransient:
 	default:
-		return err
+		if !hasCode(err, fault.CodeUpstreamRejected) {
+			return err
+		}
 	}
 	parts := []string{"checkout"}
 	if co.rec.StagedRow != "" {

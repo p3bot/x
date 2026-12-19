@@ -86,14 +86,18 @@ func commitTo(t *testing.T, dir string, files map[string]string) string {
 	return gittest.Run(t, dir, "rev-parse", "main")
 }
 
-// commitDocs is commitTo with paths relative to .docstore/.
+// commitDocs is commitTo with paths relative to .docstore/, on the host of the
+// store. A hosted store's clone then has the commit as its head, and none of its
+// new blobs.
 func commitDocs(t *testing.T, s *Stores, st Store, files map[string]string) string {
 	t.Helper()
 	full := map[string]string{}
 	for p, content := range files {
 		full[docformat.StoreDir+"/"+p] = content
 	}
-	return commitTo(t, s.layout.repoDir(st.Key), full)
+	head := commitTo(t, hostDir(t, s, st), full)
+	followAsSync(t, s, st, head)
+	return head
 }
 
 func rowPath(t *testing.T, id string) string {

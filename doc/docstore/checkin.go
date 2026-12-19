@@ -73,15 +73,23 @@ func (s *Stores) checkin(ctx context.Context, p string) (CheckedIn, error) {
 	out := CheckedIn{CheckoutInfo: co.info()}
 	var e *edit
 	var finished *Rebase
-	err = s.withStore(ctx, co.st.Key, func() error {
-		if finished, err = s.finishRebase(ctx, co); err != nil || finished != nil {
-			return err
-		}
-		if e, err = s.readEdit(ctx, co); err != nil {
-			return err
-		}
-		return s.checkMarkers(e)
-	})
+	read := func() error {
+		return s.withStore(ctx, co.st.Key, func() (err error) {
+			if finished, err = s.finishRebase(ctx, co); err != nil || finished != nil {
+				return err
+			}
+			if e, err = s.readEdit(ctx, co); err != nil {
+				return err
+			}
+			return s.checkMarkers(e)
+		})
+	}
+	err = read()
+	if raised, capErr := s.raisedCap(ctx, co.st, err); raised {
+		err = read()
+	} else {
+		err = capErr
+	}
 	// An interrupted checkin's rebase is all that this one does.
 	if finished != nil {
 		out.CheckoutInfo, out.Rebase = co.info(), finished
@@ -134,8 +142,9 @@ func (s *Stores) checkin(ctx context.Context, p string) (CheckedIn, error) {
 
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	indexErr := s.refreshIndex(ctx, co.st.Key)
-	left, conflicts, err := s.endCheckin(ctx, e, out.Commit)
+	indexErr := join(c.w.unsettled, s.refreshIndex(ctx, co.st.Key))
+	// The commit made here has the tree of the one the host stored.
+	left, conflicts, err := s.endCheckin(ctx, e, c.commit)
 	if left {
 		out.CheckoutInfo = co.info()
 		// The conflict comes first, as its code is the one to report.
@@ -238,7 +247,11 @@ func (s *Stores) errChangedSince(co *checkout, commit string, conflicts []FieldC
 		WithDetails(conflictDetails(conflicts)...)
 }
 
-// refreshIndex brings a store's index to its head.
+// refreshIndex brings a store's index to its clone's head after a write, and
+// never syncs first: the clone holds the write, or this machine's own-write
+// record makes the next read sync. A hosted store whose head's content cannot be
+// fetched is left to the next read, which brings its index up or serves the
+// commit it was built at, so that the write is not reported as one to repeat.
 func (s *Stores) refreshIndex(ctx context.Context, key string) error {
 	cover := func(reg registry) ([]Store, error) {
 		if !reg.has(key) {
@@ -246,7 +259,27 @@ func (s *Stores) refreshIndex(ctx context.Context, key string) error {
 		}
 		return []Store{reg.byKey(key)}, nil
 	}
-	return s.withIndex(ctx, nil, cover, func(*session) error { return nil })
+	rd := newReading()
+	rd.tried[key] = true
+	err := s.withIndex(ctx, rd, cover, func(*session) error { return nil })
+	if _, unreached := errors.AsType[*fetchError](err); unreached {
+		return nil
+	}
+	return err
+}
+
+// raisedCap reports whether err is the clone's size cap refusing a file of a
+// hosted store, and the host's head, now brought into the clone, may allow it.
+// When the sync fails, the clone's cap stands, and the error it returns for err
+// says why the host's cap was not read.
+func (s *Stores) raisedCap(ctx context.Context, st Store, err error) (bool, error) {
+	if !st.hosted() || !hasCode(err, CodeTooLarge) {
+		return false, err
+	}
+	if _, syncErr := s.syncClone(ctx, st, 0); syncErr != nil {
+		return false, amend(err, [2]string{"host_cap", "not read: " + syncErr.Error()})
+	}
+	return true, err
 }
 
 // committer commits one edit.
@@ -255,6 +288,9 @@ type committer struct {
 	stores *Stores
 	out    *CheckedIn
 	w      *branchWriter
+	// commit is the commit that landed, as made here. out.Commit is the id the
+	// host stored it under, which can differ.
+	commit string
 }
 
 // run commits the edit, and sets out.Commit. It leaves that empty when the head
@@ -279,24 +315,24 @@ func (c *committer) run(ctx context.Context) error {
 	return c.w.loop(ctx, s.settings.Vocabulary.againFix(), c.attempt)
 }
 
-// attempt builds the commit on the current head and submits it. It reports
-// false when another writer moved the branch first.
+// attempt brings the host's head into the clone, builds the commit on it, and
+// submits it. It reports false when another writer moved the branch first.
 //
 // The head is read before the lock. A later holder's checkin lands only after
 // this checkout's lock is gone, so a lock still its own proves that the head
 // read before it holds no such checkin.
 func (c *committer) attempt(ctx context.Context) (bool, error) {
 	s, co := c.stores, c.co
-	head, err := s.repo(co.st).head(ctx)
+	head, err := c.w.head(ctx)
 	if err != nil {
-		return false, fmt.Errorf("store %s: %w", co.st.AddressName, err)
+		return false, err
 	}
 	switch {
 	case c.w.hold != nil:
-		err = c.w.hold.Verify(ctx)
+		err = hostFailure(co.st, c.w.hold.Verify(ctx))
 	case co.rec.Kind != kindConfig:
 		if err = c.w.locks.CheckFree(ctx, co.rec.ID, co.label()); err != nil {
-			err = s.withHolderPath(ctx, c.w.locks, co.st, co.rec.ID, err)
+			err = s.withHolderPath(ctx, c.w.locks, co.st, co.rec.ID, hostFailure(co.st, err))
 		}
 	}
 	if err != nil {
@@ -306,22 +342,29 @@ func (c *committer) attempt(ctx context.Context) (bool, error) {
 	if co.rec.Kind == kindConfig {
 		held, err := c.w.locks.List(ctx)
 		if err != nil {
-			return false, err
+			return false, hostFailure(co.st, err)
 		}
 		lockIDs = len(held)
 	}
 
 	var commit string
-	err = s.withStore(ctx, co.st.Key, func() error {
-		if err := s.unmoved(co); err != nil {
+	err = s.fetching(ctx, nil, func() (l lack, err error) {
+		err = s.withStore(ctx, co.st.Key, func() error {
+			if err := s.unmoved(co); err != nil {
+				return err
+			}
+			l, err = s.lacking(ctx, co.st, func() ([]treeFile, error) { return c.reads(ctx, head) })
+			if err != nil || !l.none() {
+				return err
+			}
+			if co.rec.Kind == kindConfig {
+				commit, err = c.buildConfig(ctx, head, lockIDs)
+			} else {
+				commit, err = c.buildDocument(ctx, head)
+			}
 			return err
-		}
-		if co.rec.Kind == kindConfig {
-			commit, err = c.buildConfig(ctx, head, lockIDs)
-		} else {
-			commit, err = c.buildDocument(ctx, head)
-		}
-		return err
+		})
+		return l, err
 	})
 	if err != nil {
 		return false, err
@@ -330,11 +373,72 @@ func (c *committer) attempt(ctx context.Context) (bool, error) {
 	if commit == "" {
 		return true, nil
 	}
-	landed, err := c.w.submit(ctx, head, commit, "the checkin of "+co.label(), s.settings.Vocabulary.againFix())
+	landed, stored, err := c.w.submit(ctx, head, commit, "the checkin of "+co.label(), s.settings.Vocabulary.againFix())
 	if landed {
-		c.out.Commit = commit
+		c.commit, c.out.Commit = commit, stored
 	}
 	return landed, err
+}
+
+// reads returns the files at head whose content an attempt there reads, beyond
+// those of the checkout's base: every file of the document when it rebases; its
+// row, which a rebase or a staged row reads, as does one staged during the
+// checkin once the commit lands; and for a first checkin the rows its order is
+// placed among. config.cue is in the clone already.
+func (c *committer) reads(ctx context.Context, head string) ([]treeFile, error) {
+	rec := c.co.rec
+	t, err := c.stores.repo(c.co.st).tree(ctx, head)
+	if err != nil {
+		return nil, err
+	}
+	now := t.files(rec)
+	rebases, _ := c.rebasing(now)
+	var files []treeFile
+	if rebases {
+		files = slices.AppendSeq(files, maps.Values(now))
+	}
+	if rec.Kind == kindConfig {
+		return files, nil
+	}
+	if rec.Kind == kindDocument || rebases {
+		row, err := docformat.RowPath(rec.ID)
+		if err != nil {
+			return nil, fmt.Errorf("docstore: %w", err)
+		}
+		if f, ok := t[row]; ok {
+			files = append(files, f)
+		}
+	}
+	if (rec.Kind == kindNew || rec.Kind == kindUnregistered) && !rebases && !stagesOrder(rec) {
+		rows, err := t.rowsIn(storeDir(c.bodyPath()), rec.ID)
+		if err != nil {
+			return nil, err
+		}
+		files = slices.AppendSeq(files, maps.Values(rows))
+	}
+	return files, nil
+}
+
+// stagesOrder reports whether the row staged in rec sets the order.
+func stagesOrder(rec record) bool {
+	if rec.StagedRow == "" {
+		return false
+	}
+	row, err := docformat.DecodeRow([]byte(rec.StagedRow))
+	_, staged := row[docformat.FieldOrder]
+	return err == nil && staged
+}
+
+// rebasing reports whether a checkin at a head that holds now must first rebase
+// onto it, and whether from no base: only an earlier write can have put a minted
+// id at the head, so nothing there was the base of this edit.
+func (c *committer) rebasing(now fileSet) (rebases, fromNothing bool) {
+	rec := c.co.rec
+	if rec.Kind == kindNew || (rec.Kind == kindUnregistered && now[bodyKey].path != rec.Path) {
+		_, held := now[bodyKey]
+		return held, true
+	}
+	return c.moved(now), false
 }
 
 // buildDocument checks the edit against head and returns a commit of it. The
@@ -370,13 +474,10 @@ func (c *committer) buildDocument(ctx context.Context, head string) (string, err
 	if _, err := s.writable(cfg, at.Path, subjectLabel(co.st, at)); err != nil {
 		return "", err
 	}
-	// Only an earlier write can have put a minted id at the head, so nothing
-	// there was the base of this edit.
-	if rec.Kind == kindNew || (rec.Kind == kindUnregistered && now[bodyKey].path != rec.Path) {
-		if _, held := now[bodyKey]; held {
-			return "", s.rebase(ctx, c, head, now, fileSet{}, nil)
-		}
-	} else if c.moved(now) {
+	switch rebases, fromNothing := c.rebasing(now); {
+	case rebases && fromNothing:
+		return "", s.rebase(ctx, c, head, now, fileSet{}, nil)
+	case rebases:
 		return "", s.rebase(ctx, c, head, now, c.base, c.baseData)
 	}
 
@@ -552,9 +653,12 @@ func (c *committer) buildConfig(ctx context.Context, head string, locks int) (st
 	if next.Name != co.st.Name {
 		return "", s.errBadConfig(fmt.Sprintf("name: a store's name never changes, want %q, got %q", co.st.Name, next.Name))
 	}
-	// A config that does not decode names no driver to compare with.
+	// A config that does not decode names no driver, and has the default.
 	was, err := docformat.DecodeConfig(current)
-	if (err == nil || next.Driver != "") && was.Driver != next.Driver && locks > 0 {
+	if err != nil {
+		was = docformat.Config{}
+	}
+	if driverFor(co.st.Backend, was.Driver) != driverFor(co.st.Backend, next.Driver) && locks > 0 {
 		return "", fault.CodeConflict.New(
 			fmt.Sprintf("the driver of store %s cannot change while the store has locks, and it has %d", co.st.AddressName, locks),
 			"keep the driver as it is, or check in or discard every checkout of the store on every machine first")

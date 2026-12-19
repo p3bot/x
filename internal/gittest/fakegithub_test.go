@@ -134,7 +134,7 @@ func TestFakeGitHubGraphQLCompareAndSwap(t *testing.T) {
 	mutate := func(updates ...map[string]any) (int, string) {
 		status, _, body := c.do("POST", "/graphql", map[string]any{
 			"query":     `mutation($rid:ID!,$u:[RefUpdate!]!){updateRefs(input:{repositoryId:$rid,refUpdates:$u}){clientMutationId}}`,
-			"variables": map[string]any{"rid": "R_fake", "u": updates},
+			"variables": map[string]any{"rid": c.fake.NodeID(), "u": updates},
 		})
 		return status, string(body)
 	}
@@ -181,7 +181,7 @@ func TestFakeGitHubFaults(t *testing.T) {
 		c.fake.Inject(tc.fault)
 		status, h, body := c.do("POST", "/graphql", map[string]any{
 			"query":     `mutation($rid:ID!,$u:[RefUpdate!]!){updateRefs(input:{repositoryId:$rid,refUpdates:$u}){clientMutationId}}`,
-			"variables": map[string]any{"rid": "R_fake", "u": []any{}},
+			"variables": map[string]any{"rid": c.fake.NodeID(), "u": []any{}},
 		})
 		if status != tc.status || !strings.Contains(string(body), tc.body) {
 			t.Errorf("fault %v = %d %s", tc.fault.Kind(), status, body)
@@ -262,7 +262,7 @@ func TestFakeGitHubFailsAPushThatIsNotMeasured(t *testing.T) {
 			}
 			status, _, body := c.do("POST", "/graphql", map[string]any{
 				"query": `mutation($rid:ID!,$u:[RefUpdate!]!){updateRefs(input:{repositoryId:$rid,refUpdates:$u}){clientMutationId}}`,
-				"variables": map[string]any{"rid": "R_fake", "u": []map[string]any{
+				"variables": map[string]any{"rid": c.fake.NodeID(), "u": []map[string]any{
 					{"name": "refs/heads/" + Branch, "beforeOid": before, "afterOid": after, "force": true},
 				}},
 			})

@@ -53,19 +53,6 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 	case co.settings.ReadOnly:
 		return Attached{}, s.errReadOnlyMachine(co.st)
 	}
-	head, err := s.repo(co.st).head(ctx)
-	if err != nil {
-		return Attached{}, fmt.Errorf("store %s: %w", co.st.AddressName, err)
-	}
-	src, err := s.config(ctx, co.st, head)
-	if err != nil {
-		return Attached{}, err
-	}
-	cfg, err := s.decodeConfig(co.st, src)
-	if err != nil {
-		return Attached{}, err
-	}
-
 	wanted := name
 	if wanted == "" {
 		wanted = filepath.Base(source)
@@ -79,7 +66,7 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 	if err != nil {
 		return Attached{}, fmt.Errorf("docstore: %w", err)
 	}
-	data, err := readSource(source, cfg.SizeCap)
+	data, err := s.readAttachment(ctx, co.st, source)
 	if err != nil {
 		return Attached{}, err
 	}
@@ -117,6 +104,38 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 		return Attached{}, err
 	}
 	return out, nil
+}
+
+// readAttachment reads a file to attach, within the size cap at the clone's
+// head. A file over it is judged again at the head of a hosted store's host,
+// which the checkin enforces the cap at, as an old clone would refuse it on every
+// try. With the host down, the clone's cap stands.
+func (s *Stores) readAttachment(ctx context.Context, st Store, source string) ([]byte, error) {
+	read := func() ([]byte, error) {
+		var cfg docformat.Config
+		err := s.withStore(ctx, st.Key, func() error {
+			head, err := s.repo(st).head(ctx)
+			if err != nil {
+				return fmt.Errorf("store %s: %w", st.AddressName, err)
+			}
+			src, err := s.config(ctx, st, head)
+			if err == nil {
+				cfg, err = s.decodeConfig(st, src)
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		return readSource(source, cfg.SizeCap)
+	}
+	data, err := read()
+	if raised, capErr := s.raisedCap(ctx, st, err); raised {
+		data, err = read()
+	} else {
+		err = capErr
+	}
+	return data, err
 }
 
 func (v Vocabulary) attachNameFix() string {

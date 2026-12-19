@@ -41,7 +41,7 @@ func (b *backend) metaStore(t *testing.T, policy docformat.Policy) (*Stores, Sto
 	s := b.stores(t)
 	s.settings.Vocabulary = kbVocabulary
 	st := b.init(t, s, "scratch", "")
-	b.commit(t, s, st, map[string]string{
+	commitDocs(t, s, st, map[string]string{
 		"config.cue":                 configWith("scratch", policy, testFields),
 		planFile:                     "plan\n",
 		rowPath(t, idA):              planRow,

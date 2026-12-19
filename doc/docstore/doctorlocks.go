@@ -113,8 +113,8 @@ func (d *doctor) staged(e *exam, f viewFile, commands ...string) string {
 // readLocks lists the store's locks when a check needs them, and reports whether
 // it did.
 func (d *doctor) readLocks(ctx context.Context, e *exam, recs []record) bool {
-	// An unwritable store takes no checkout, and its locks cannot be listed.
-	if e.st.unwritable() {
+	// Doctor does not judge the locks of an unjudged store yet.
+	if e.st.unjudged() {
 		return false
 	}
 	s := d.stores
@@ -122,7 +122,7 @@ func (d *doctor) readLocks(ctx context.Context, e *exam, recs []record) bool {
 	if s.settings.LockAgeWarning <= 0 && !locked {
 		return false
 	}
-	_, locks, err := s.hostOf(e.st)
+	_, locks, err := s.hostOf(ctx, e.st)
 	if err == nil {
 		e.locks, err = locks.List(ctx)
 	}

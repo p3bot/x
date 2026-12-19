@@ -104,6 +104,14 @@ func noticesOf(t *testing.T, err error) []Notice {
 		return r.Notices
 	case Page[Document]:
 		return r.Notices
+	case Checkout:
+		return r.Notices
+	case LockState:
+		return r.Notices
+	case ReleasedLock:
+		return r.Notices
+	case LockList:
+		return r.Notices
 	}
 	t.Fatalf("the error carries %T", v)
 	return nil
@@ -707,7 +715,10 @@ func TestSyncToAnInvalidConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := wantCode(t, d.ConfigErr, "STORE_CONFIG_INVALID", 78)
-	wantHolds(t, "fix", p.Fix, "on the host", "run kb sync team")
+	wantHolds(t, "fix", p.Fix, "run kb store config checkout team")
+	if d.Driver != docformat.DriverGitHubAPI {
+		t.Errorf("driver = %q of a config that does not decode", d.Driver)
+	}
 	if strings.Contains(p.Fix, "register") {
 		t.Errorf("fix = %q", p.Fix)
 	}

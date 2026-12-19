@@ -23,28 +23,39 @@ type Lock struct {
 	gitlock.Info
 }
 
+// LockList is the locks of a store.
+type LockList struct {
+	Locks []Lock
+	// Notices is as in Resolution, for the documents the locks were matched to.
+	Notices []Notice
+}
+
 // ListLocks returns every lock of a store, oldest first. Locks are always read
-// from the host.
-func (s *Stores) ListLocks(ctx context.Context, store string) ([]Lock, error) {
+// from the host, and a lock whose host cannot be reached is an error. Each is
+// matched to its document through the index, as a read finds it. An error after
+// the locks were read carries the LockList with fault.WithResult when it has
+// notices.
+func (s *Stores) ListLocks(ctx context.Context, store string) (LockList, error) {
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
-		return nil, err
+		return LockList{}, err
 	}
 	st, err := s.findStore(reg, store)
 	if err != nil {
-		return nil, err
+		return LockList{}, err
 	}
-	_, locks, err := s.hostOf(st)
+	_, locks, err := s.hostOf(ctx, st)
 	if err != nil {
-		return nil, err
+		return LockList{}, err
 	}
 	held, err := locks.List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list the locks of store %s: %w", st.AddressName, err)
+		return LockList{}, fmt.Errorf("list the locks of store %s: %w", st.AddressName, hostFailure(st, err))
 	}
-	var out []Lock
-	err = s.withIndex(ctx, nil, s.pick(store), func(ses *session) error {
-		out = nil
+	var out LockList
+	rd := newReading()
+	err = s.withIndex(ctx, rd, s.pick(store), func(ses *session) error {
+		out.Locks = nil
 		for _, info := range held {
 			lock := Lock{Store: st, Info: info}
 			docs, err := ses.documents(ses.index.ByID(ctx, ses.keys(), info.ID))
@@ -54,12 +65,13 @@ func (s *Stores) ListLocks(ctx context.Context, store string) ([]Lock, error) {
 			if len(docs) > 0 {
 				lock.Address = docs[0].Address
 			}
-			out = append(out, lock)
+			out.Locks = append(out.Locks, lock)
 		}
 		return nil
 	})
-	slices.SortStableFunc(out, func(a, b Lock) int { return cmp.Or(a.Start.Compare(b.Start), strings.Compare(a.ID, b.ID)) })
-	return out, err
+	slices.SortStableFunc(out.Locks, func(a, b Lock) int { return cmp.Or(a.Start.Compare(b.Start), strings.Compare(a.ID, b.ID)) })
+	out.Notices = rd.notices
+	return out, carry(err, out, out.Notices)
 }
 
 // LockState is whether a document is locked.
@@ -70,13 +82,17 @@ type LockState struct {
 	ByFragment bool
 	// Lock is nil when the document is not locked.
 	Lock *Lock
+	// Notices is as in Resolution, for the stores searched for the document.
+	Notices []Notice
 }
 
-// GetLock reads the lock of the document that in names. A full id that names no
-// document, but a lock in a registered local store, is that lock.
+// GetLock reads the lock of the document that in names, from its store's host.
+// A full id that names no document, but a lock in a registered store, is that
+// lock. An error carries the LockState with fault.WithResult when it has
+// notices.
 func (s *Stores) GetLock(ctx context.Context, in Input) (LockState, error) {
 	found, err := s.findLock(ctx, in, AcceptFind)
-	return found.LockState, err
+	return found.LockState, carry(err, found.LockState, found.Notices)
 }
 
 // ReleasedLock is the result of ForceRelease. Its Lock is the one released, with
@@ -94,7 +110,7 @@ type ReleasedLock struct {
 func (s *Stores) ForceRelease(ctx context.Context, in Input) (ReleasedLock, error) {
 	found, err := s.findLock(ctx, in, AcceptExact)
 	if err != nil {
-		return ReleasedLock{}, err
+		return ReleasedLock{}, carry(err, ReleasedLock{LockState: found.LockState}, found.Notices)
 	}
 	out := ReleasedLock{LockState: found.LockState}
 	if found.settings.ReadOnly {
@@ -108,6 +124,7 @@ func (s *Stores) ForceRelease(ctx context.Context, in Input) (ReleasedLock, erro
 		label = found.Address.String()
 	}
 	res, err := found.locks.ForceRelease(ctx, found.Lock.ID, found.Lock.Token, label)
+	err = hostFailure(found.Store, err)
 	out.Cost = res.Cost
 	if err == nil && res.Outcome != gitlock.Applied {
 		cause := causeOf(res.Cause)
@@ -131,10 +148,13 @@ type foundLock struct {
 	locks    *gitlock.Locks
 }
 
-func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (foundLock, error) {
-	var out foundLock
+// findLock finds the lock that in names. Its LockState holds the notices of the
+// search, also beside an error.
+func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (out foundLock, err error) {
+	rd := newReading()
+	defer func() { out.Notices = rd.notices }()
 	id := ""
-	err := s.withDocument(ctx, nil, in, accept, func(ses *session, res Resolution) error {
+	err = s.withDocument(ctx, rd, in, accept, func(ses *session, res Resolution) error {
 		out = foundLock{
 			LockState: LockState{Store: res.Store, Address: res.Address, ByFragment: res.ByFragment},
 			settings:  s.settings.store(ses.reg, res.Store),
@@ -151,29 +171,34 @@ func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (foundLo
 		return nil
 	})
 	if hasCode(err, fault.CodeNotFound) && docaddress.IsID(in.Text) {
-		return s.lockByID(ctx, in.Text, err)
+		return s.lockByID(ctx, rd, in.Text, err)
 	}
 	if err != nil || id == "" {
+		return out, err
+	}
+	// A host that the search could not reach is not waited for again.
+	if err := rd.unreachable(out.Store); err != nil {
 		return out, err
 	}
 	return out, s.readLock(ctx, &out, id)
 }
 
-// lockByID finds a lock whose id names no document. missing is the error when no
-// store has one. An unwritable store is not asked: this version takes no lock there,
-// and cannot read one.
-func (s *Stores) lockByID(ctx context.Context, id string, missing error) (foundLock, error) {
+// lockByID finds a lock whose id names no document, such as one whose document
+// was deleted, by asking the host of every store. missing is the error when no
+// store has one. A host that rd found unreachable is not asked.
+func (s *Stores) lockByID(ctx context.Context, rd *reading, id string, missing error) (foundLock, error) {
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
 		return foundLock{}, err
 	}
 	var unread error
 	for _, st := range reg.stores {
-		if st.unwritable() {
-			continue
-		}
 		out := foundLock{LockState: LockState{Store: st}, settings: s.settings.store(reg, st)}
-		if err := s.readLock(ctx, &out, id); err != nil {
+		err := rd.unreachable(st)
+		if err == nil {
+			err = s.readLock(ctx, &out, id)
+		}
+		if err != nil {
 			unread = join(unread, fmt.Errorf("store %s: %w", st.AddressName, err))
 		} else if out.Lock != nil {
 			return out, nil
@@ -185,12 +210,12 @@ func (s *Stores) lockByID(ctx context.Context, id string, missing error) (foundL
 
 func (s *Stores) readLock(ctx context.Context, out *foundLock, id string) error {
 	var err error
-	if _, out.locks, err = s.hostOf(out.Store); err != nil {
+	if _, out.locks, err = s.hostOf(ctx, out.Store); err != nil {
 		return err
 	}
 	info, held, err := out.locks.Read(ctx, id)
 	if err != nil {
-		return fmt.Errorf("read the lock of %s: %w", id, err)
+		return fmt.Errorf("read the lock of %s: %w", id, hostFailure(out.Store, err))
 	}
 	if held {
 		out.Lock = &Lock{Store: out.Store, Address: out.Address, Info: info}

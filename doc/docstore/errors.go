@@ -83,11 +83,10 @@ func invalidArgument(message, fix string) *fault.Error {
 	return fault.CodeInvalidArgument.New(message, fix)
 }
 
-// errHostedWrite refuses a checkout, a write, or a lock operation on a hosted
-// store.
+// errHostedWrite refuses a write with no checkout to a hosted store.
 func errHostedWrite(st Store) error {
-	return invalidArgument(fmt.Sprintf("store %s is hosted on %s, which this version cannot write to", st.AddressName, st.Backend),
-		"upgrade this tool, or name a local store")
+	return invalidArgument(fmt.Sprintf("store %s is hosted on %s, where this version changes a document only through a checkout", st.AddressName, st.Backend),
+		"upgrade this tool, or name a document of a local store")
 }
 
 // errForgotten is the error of a store that was forgotten after the

@@ -154,12 +154,12 @@ type doctor struct {
 	noGit bool
 	// exams is the registered stores as they were read, by name.
 	exams []*exam
-	// docs is the documents of every store that could be read and is not unwritable,
+	// docs is the documents of every store that could be read and is not unjudged,
 	// by id. Only these are judged.
 	docs map[string][]located
-	// unwritableIDs is the ids of the documents of unwritable stores, which a relation
+	// unjudgedIDs is the ids of the documents of unjudged stores, which a relation
 	// can name.
-	unwritableIDs map[string]bool
+	unjudgedIDs map[string]bool
 	// unwritable is the paths that already have a result for it.
 	unwritable map[string]bool
 }
@@ -349,7 +349,7 @@ func (d *doctor) examine(ctx context.Context, reg registry) {
 			d.exams = kept
 		}
 	}
-	d.docs, d.unwritableIDs = map[string][]located{}, map[string]bool{}
+	d.docs, d.unjudgedIDs = map[string][]located{}, map[string]bool{}
 	for _, e := range d.exams {
 		if e.view == nil {
 			continue
@@ -357,8 +357,8 @@ func (d *doctor) examine(ctx context.Context, reg registry) {
 		for _, f := range e.view.docs {
 			switch {
 			case f.ID == "":
-			case e.st.unwritable():
-				d.unwritableIDs[f.ID] = true
+			case e.st.unjudged():
+				d.unjudgedIDs[f.ID] = true
 			default:
 				d.docs[f.ID] = append(d.docs[f.ID], located{e, f})
 			}
@@ -433,7 +433,7 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 	if e.configErr != nil {
 		out = append(out, d.badConfig(e))
 	}
-	if e.view != nil && !e.st.unwritable() {
+	if e.view != nil && !e.st.unjudged() {
 		out = append(out, d.checkFiles(e)...)
 		out = append(out, d.checkNames(e)...)
 		out = append(out, d.checkRows(e)...)
@@ -474,7 +474,7 @@ func (d *doctor) badConfig(e *exam) CheckResult {
 		r.Level = LevelWarning
 		// The fix of an invalid config is a checkout, which this machine refuses. A
 		// missing one is restored with git.
-		if hasCode(e.configErr, CodeStoreConfigInvalid) && !e.st.unwritable() {
+		if hasCode(e.configErr, CodeStoreConfigInvalid) {
 			r.Fix = steps(append(d.obstacles(e, ""), r.Fix)...)
 		}
 	}

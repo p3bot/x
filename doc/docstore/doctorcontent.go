@@ -98,8 +98,8 @@ func (d *doctor) readView(ctx context.Context, st Store, head string) (v *view, 
 		case docformat.ClassAttachment, docformat.ClassInvalid, docformat.ClassOwnerless:
 		}
 		v.files = append(v.files, f)
-		// An unwritable store's documents are not judged, and its clone can lack its rows.
-		if f.Class == docformat.ClassDocument && !st.unwritable() {
+		// An unjudged store's documents are not judged, and its clone can lack its rows.
+		if f.Class == docformat.ClassDocument && !st.unjudged() {
 			file, err := docformat.RowPath(f.ID)
 			if err != nil {
 				return nil, nil, fmt.Errorf("docstore: %w", err)
@@ -900,7 +900,7 @@ func (d *doctor) checkRelations(e *exam) (out []CheckResult, unjudged int) {
 			seen := map[string]bool{}
 			for _, item := range e.view.rows[f.ID].row[spec.Name].Items() {
 				id, _ := item.Text()
-				if !docaddress.IsID(id) || seen[id] || len(d.docs[id]) > 0 || d.unwritableIDs[id] {
+				if !docaddress.IsID(id) || seen[id] || len(d.docs[id]) > 0 || d.unjudgedIDs[id] {
 					continue
 				}
 				seen[id] = true

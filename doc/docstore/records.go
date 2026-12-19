@@ -654,11 +654,11 @@ func (s *Stores) stillLive(ctx context.Context, st Store, rec record) (bool, err
 	if rec.Token == "" {
 		return true, nil
 	}
-	_, locks, err := s.hostOf(st)
+	_, locks, err := s.hostOf(ctx, st)
 	if err != nil {
 		return false, err
 	}
-	return s.holdsLock(ctx, locks, rec)
+	return s.holdsLock(ctx, st, locks, rec)
 }
 
 // liveCheckout returns the checkout that a document's claim names, or nil. It
