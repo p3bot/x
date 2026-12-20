@@ -706,19 +706,14 @@ func (s *Stores) releaseLock(ctx context.Context, co *checkout) (LockEnd, githos
 	return LockReleased, res.Cost, nil
 }
 
-// kept adds to an error that state, a wait, or a change of the host's rules can
-// clear what the operation left in place: the checkout, with its staged row and
-// its lock when it has them.
+// kept details, on the error of a checkin or discard that failed once its
+// checkout was open, what the operation left in place: the checkout, with its
+// staged row and its lock when it has them. A usage error is left as it is, since its fix is in
+// the checkout's own files, which it plainly keeps, and so is the error of a
+// checkout that another command ended meanwhile, which left nothing.
 func kept(co *checkout, err error) error {
-	if err == nil {
-		return nil
-	}
-	switch fault.Payload(err).Exit() {
-	case fault.ExitPermission, fault.ExitConflict, fault.ExitTransient:
-	default:
-		if !hasCode(err, fault.CodeUpstreamRejected) {
-			return err
-		}
+	if err == nil || fault.Payload(err).Exit() == fault.ExitUsage || errors.Is(err, errCheckoutEnded) {
+		return err
 	}
 	parts := []string{"checkout"}
 	if co.rec.StagedRow != "" {

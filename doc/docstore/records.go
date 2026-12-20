@@ -378,9 +378,13 @@ func (s *Stores) unmoved(co *checkout) error {
 	return nil
 }
 
+// errCheckoutEnded is the cause of errEnded's error, which kept reads: an
+// ended checkout left nothing in place.
+var errCheckoutEnded = errors.New("the checkout has ended")
+
 func (s *Stores) errEnded(p string) error {
 	return fault.CodeNotFound.New(fmt.Sprintf("there is no checkout at %s", p),
-		command(s.settings.Vocabulary.Checkouts, "", "list the checkouts")+" for the paths of this machine's checkouts")
+		command(s.settings.Vocabulary.Checkouts, "", "list the checkouts")+" for the paths of this machine's checkouts").WithCause(errCheckoutEnded)
 }
 
 // openCheckout finds the checkout that p, any path in its directory, names.

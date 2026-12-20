@@ -147,10 +147,13 @@ func TestReplacedRepository(t *testing.T) {
 		"checkout": func() error { _, err := s.CheckoutConfig(ctx, "team"); return err },
 		"checkin":  func() error { _, err := s.Checkin(ctx, co.Path); return err },
 	} {
-		p := wantCode(t, write(), "REPO_REPLACED", fault.ExitConflict)
+		p := wantCode(t, write(), "REPO_REPLACED", fault.ExitConfig)
 		if !strings.Contains(p.Message, "4242") || !strings.Contains(p.Message, st.Repo.ID) ||
 			!strings.Contains(p.Fix, "kb store register <host>/<owner>/<repo>") || detail(p, "repo_id") != "4242" {
 			t.Errorf("%s: payload = %+v", name, p)
+		}
+		if name == "checkin" && !strings.HasPrefix(detail(p, "kept"), "checkout") {
+			t.Errorf("checkin: kept = %q, want the checkout", detail(p, "kept"))
 		}
 	}
 	out := syncAll(t, s)
@@ -173,6 +176,12 @@ func TestRegisterTheNewAddressOfAMovedStore(t *testing.T) {
 	moved := movedRepo(st)
 	if !got.Existing || got.Store.Key != st.Key || got.Store.Repo != moved || got.Path != s.layout.repoDir(st.Key) {
 		t.Errorf("Register = %+v, want store %s at %s as existing", got, st.Key, moved)
+	}
+	if len(got.Notices) != 1 || got.Notices[0].MovedFrom != st.Repo || got.Notices[0].Store.Repo != moved {
+		t.Errorf("notices = %+v, want one move from %s", got.Notices, st.Repo)
+	}
+	if again := register(t, s, "github.com/people/notes", ""); !again.Existing || len(again.Notices) != 0 {
+		t.Errorf("Register again = %+v, want existing with no notice", again)
 	}
 	if e := entryOf(t, s, st.Key); e.Repo != moved {
 		t.Errorf("entry = %+v, want %+v", e.Repo, moved)

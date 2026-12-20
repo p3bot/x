@@ -150,6 +150,10 @@ type RegisteredStore struct {
 	// Store is then as it was, whatever alias was asked for, but for its address,
 	// which a move changes in its entry and its clone.
 	Existing bool
+	// Notices holds a Notice with MovedFrom when the repository was registered
+	// under an address it has since moved from, and the entry and the clone
+	// followed it, as every operation reports a move it finds.
+	Notices []Notice
 }
 
 // Register adds the store that a hosted repository holds to this machine, with
@@ -168,7 +172,7 @@ type RegisteredStore struct {
 // and carries the RegisteredStore with fault.WithResult.
 func (s *Stores) Register(ctx context.Context, address, alias string) (RegisteredStore, error) {
 	out, err := s.register(ctx, address, alias)
-	if err != nil && out != (RegisteredStore{}) {
+	if err != nil && out.Store != (Store{}) {
 		err = fmt.Errorf("store %s is registered, but not cleanly: %w", out.Store.AddressName, err)
 		err = fault.WithResult(err, out)
 	}
@@ -195,13 +199,18 @@ func (s *Stores) register(ctx context.Context, address, alias string) (_ Registe
 		return RegisteredStore{}, err
 	}
 	if held, ok := reg.byRepo(repo); ok {
+		was := held.Repo
 		if held, err = s.adoptRepo(ctx, held, repo); err == nil {
 			err = s.withStore(ctx, held.Key, func() error { return s.followEntry(ctx, s.repo(held), held) })
 		}
 		if err != nil {
 			return RegisteredStore{}, err
 		}
-		return RegisteredStore{Store: held, Path: s.layout.repoDir(held.Key), Existing: true}, nil
+		out := RegisteredStore{Store: held, Path: s.layout.repoDir(held.Key), Existing: true}
+		if !was.same(held.Repo) {
+			out.Notices = []Notice{{Store: held, MovedFrom: was}}
+		}
+		return out, nil
 	}
 
 	if err := xdg.Ensure(s.layout.reposDir()); err != nil {
