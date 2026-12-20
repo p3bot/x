@@ -674,7 +674,7 @@ func (c *committer) buildConfig(ctx context.Context, head string, locks int) (st
 }
 
 func (s *Stores) errBadConfig(problem string) *fault.Error {
-	return CodeStoreConfigInvalid.New("the checked-out config.cue is not valid: "+problem,
+	return CodeConfigRejected.New("the checked-out config.cue is not valid: "+problem,
 		"correct the file, then "+s.settings.Vocabulary.againFix())
 }
 

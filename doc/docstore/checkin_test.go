@@ -1330,8 +1330,8 @@ func TestConfigCheckout(t *testing.T) {
 				t.Error("the branch moved")
 			}
 		}
-		refuse(broken+"more: 2\n", "STORE_CONFIG_INVALID", 78, "odd")
-		refuse("name: \"other\"\nfields: {}\n", "STORE_CONFIG_INVALID", 78, "never changes")
+		refuse(broken+"more: 2\n", "CONFIG_REJECTED", 2, "odd")
+		refuse("name: \"other\"\nfields: {}\n", "CONFIG_REJECTED", 2, "never changes")
 		// The driver named is the one in effect already, so a lock does not stand
 		// in the way.
 		lockElsewhere(t, s, st, idB)

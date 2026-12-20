@@ -26,6 +26,10 @@ var (
 	// CodeStoreConfigInvalid: the store's config.cue does not decode, or is
 	// newer than this module. Reads are served.
 	CodeStoreConfigInvalid = fault.MustDomain("STORE_CONFIG_INVALID", fault.ExitConfig)
+	// CodeConfigRejected: a checked-out config.cue is not valid, so its checkin
+	// is refused. The store's committed config is unaffected, and the checkout
+	// is kept for its holder to correct and check in again.
+	CodeConfigRejected = fault.MustDomain("CONFIG_REJECTED", fault.ExitUsage)
 	// CodeReadOnly: the document's policy, or this machine's setting for the
 	// store, refuses the write.
 	CodeReadOnly = fault.MustDomain("READONLY", fault.ExitPermission)
