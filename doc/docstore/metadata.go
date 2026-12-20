@@ -730,7 +730,7 @@ func (s *Stores) stageWrite(ctx context.Context, rd *reading, tgt target, w rowW
 	// store's lock at it, once a hosted store's clone holds the row at the
 	// record's row base and what more reads gives.
 	held := func(more func() ([]treeFile, error), read func(rec *record) error) error {
-		brought, err := s.bringHead(ctx, st)
+		brought, err := s.bringHead(ctx, rd, st)
 		if err != nil {
 			return err
 		}
@@ -830,7 +830,7 @@ func (s *Stores) commitWrite(ctx context.Context, rd *reading, tgt target, w row
 		more, err := w.reads(at, placed{id: doc.ID, dir: storeDir(body.path)})
 		return append(files, more...), err
 	}
-	brought, err := s.bringHead(ctx, st)
+	brought, err := s.bringHead(ctx, rd, st)
 	if err != nil {
 		return err
 	}
@@ -885,7 +885,7 @@ func (s *Stores) commitWrite(ctx context.Context, rd *reading, tgt target, w row
 			message: strings.TrimSpace(w.action + " " + portable(st, body.path) + " " + w.detail),
 		}, nil
 	}
-	if err := s.oneShot(ctx, tgt, shotPlan{reads: reads, plan: plan}, out); err != nil {
+	if err := s.oneShot(ctx, rd, tgt, shotPlan{reads: reads, plan: plan}, out); err != nil {
 		return err
 	}
 	return s.committed(ctx, *out)

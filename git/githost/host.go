@@ -130,7 +130,8 @@ func (h *Host) ReadBlob(ctx context.Context, commit, blobPath string) ([]byte, b
 	return f.b, f.ok, err
 }
 
-// RepoInfo reads the default branch and the visibility.
+// RepoInfo reads the repository's id, its current address, its default branch,
+// and its visibility.
 func (h *Host) RepoInfo(ctx context.Context) (RepoInfo, error) {
 	return retryRead(ctx, h, "read repository", func() (RepoInfo, Usage, error) {
 		info, err := h.driver.RepoInfo(ctx)

@@ -87,6 +87,13 @@ func (d *doctor) reachHead(ctx context.Context, e *exam) (head string, hostErr, 
 		d.markHost(st, err)
 		return "", err, nil
 	}
+	// The checks that follow ask the host about the repository where it is now.
+	if at.moved(st) {
+		e.movedTo = at.repo
+		if host, err = s.gitHubRepo(ctx, at.repo); err != nil {
+			return "", err, nil
+		}
+	}
 	held, err := r.heldCommits(ctx, at.head)
 	if err != nil {
 		return "", nil, fmt.Errorf("store %s: %w", st.AddressName, err)
@@ -186,19 +193,37 @@ func (d *doctor) lost(e *exam) bool {
 
 // checkHost checks what a hosted store's host allows: that the token can write,
 // that branch rules allow a direct push, and that a public store's locks show
-// nothing. A host that failed is one result, which stops the rest.
+// nothing, and reports a repository that moved. A host that failed is one
+// result, which stops the rest.
 func (d *doctor) checkHost(ctx context.Context, e *exam) []CheckResult {
+	out := d.checkMoved(e)
 	if e.hostErr != nil {
-		return []CheckResult{d.hostFailed(e)}
+		return append(out, d.hostFailed(e))
 	}
 	if e.host == nil {
-		return nil
+		return out
 	}
-	var out []CheckResult
 	if !e.settings.ReadOnly && !d.lost(e) {
 		out = append(out, d.checkWrites(ctx, e)...)
 	}
 	return append(out, d.checkPublic(e)...)
+}
+
+// checkMoved reports a hosted store whose repository the host has under another
+// address than its entry's. Doctor changes nothing, so the entry keeps the old
+// one until a sync.
+func (d *doctor) checkMoved(e *exam) []CheckResult {
+	if e.movedTo == (Repo{}) {
+		return nil
+	}
+	name := e.st.AddressName
+	return []CheckResult{{
+		Level: LevelWarning, Code: CheckRepoMoved, Subject: name,
+		Problem: fmt.Sprintf("the repository of store %s was renamed or transferred from %s to %s, which the store's entry does not record yet",
+			name, e.st.Repo, e.movedTo),
+		Fix: "nothing is needed: the store's next sync records the new address, and to record it now, " +
+			d.stores.settings.Vocabulary.syncFix(e.st),
+	}}
 }
 
 // hostFailed is the result of a head that could not be read or fetched. The

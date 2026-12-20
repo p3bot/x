@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -345,7 +346,12 @@ func usageOf(err error) Usage { return Usage{Requests: 1, Writes: writes(err)} }
 
 // repoReply is the part of GET /repos/{owner}/{repo} the driver reads.
 type repoReply struct {
-	NodeID        string `json:"node_id"`
+	ID     int64  `json:"id"`
+	NodeID string `json:"node_id"`
+	Name   string `json:"name"`
+	Owner  struct {
+		Login string `json:"login"`
+	} `json:"owner"`
 	DefaultBranch string `json:"default_branch"`
 	Visibility    string `json:"visibility"`
 	Private       bool   `json:"private"`
@@ -361,7 +367,8 @@ func (g *GitHub) fetchRepo(ctx context.Context) (repoReply, error) {
 		return repoReply{}, err
 	}
 	var r repoReply
-	if err := json.Unmarshal(reply.body, &r); err != nil || r.NodeID == "" || r.DefaultBranch == "" {
+	if err := json.Unmarshal(reply.body, &r); err != nil || r.ID <= 0 || r.NodeID == "" || r.DefaultBranch == "" ||
+		r.Owner.Login == "" || r.Name == "" {
 		return repoReply{}, fmt.Errorf("github: the repository reply is not a repository: %w", errors.Join(err, errors.New(reply.message())))
 	}
 	g.mu.Lock()
@@ -376,7 +383,9 @@ func (g *GitHub) RepoInfo(ctx context.Context) (RepoInfo, error) {
 	if err != nil {
 		return RepoInfo{}, err
 	}
-	info := RepoInfo{DefaultBranch: r.DefaultBranch}
+	// The owner and name come from the reply, never from the URL, which is the
+	// one asked for when GitHub followed a rename to the repository.
+	info := RepoInfo{ID: strconv.FormatInt(r.ID, 10), Owner: r.Owner.Login, Name: r.Name, DefaultBranch: r.DefaultBranch}
 	// A known visibility string wins, then the private flag, which covers a
 	// reply that omits the string. Anything else is public, so a caller warns
 	// of exposure rather than hiding it. It is not an error: the default

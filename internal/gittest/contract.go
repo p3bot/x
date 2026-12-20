@@ -183,6 +183,9 @@ var readContract = map[string]func(t *testing.T, c *contract){
 		if err != nil || info.DefaultBranch == "" || info.Visibility.String() == "" || info.Visibility < githost.VisibilityPrivate || info.Visibility > githost.VisibilityPublic {
 			t.Errorf("repository info = %+v, %v; want a default branch and a visibility", info, err)
 		}
+		if (info.ID == "") != (info.Owner == "" || info.Name == "") {
+			t.Errorf("repository info = %+v; want an id with an owner and a name, or none of them", info)
+		}
 		if c.defaultBranch != "" && info.DefaultBranch != c.defaultBranch {
 			t.Errorf("default branch = %q, want %q", info.DefaultBranch, c.defaultBranch)
 		}

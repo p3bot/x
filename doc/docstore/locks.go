@@ -177,7 +177,7 @@ func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (out fou
 		return out, err
 	}
 	// A host that the search could not reach is not waited for again.
-	if err := rd.unreachable(out.Store); err != nil {
+	if err := rd.unavailable(out.Store); err != nil {
 		return out, err
 	}
 	return out, s.readLock(ctx, &out, id)
@@ -194,7 +194,7 @@ func (s *Stores) lockByID(ctx context.Context, rd *reading, id string, missing e
 	var unread error
 	for _, st := range reg.stores {
 		out := foundLock{LockState: LockState{Store: st}, settings: s.settings.store(reg, st)}
-		err := rd.unreachable(st)
+		err := rd.unavailable(st)
 		if err == nil {
 			err = s.readLock(ctx, &out, id)
 		}

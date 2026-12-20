@@ -705,7 +705,7 @@ func TestCancelledFetch(t *testing.T) {
 
 func TestBackendThatCannotBeFetchedFrom(t *testing.T) {
 	s := newStores(t)
-	st := Store{Key: "team-" + idA, Name: "team", AddressName: "team", Backend: BackendGitLab, Repo: Repo{"gitlab.com", "o", "r"}}
+	st := Store{Key: "team-" + idA, Name: "team", AddressName: "team", Backend: BackendGitLab, Repo: Repo{Host: "gitlab.com", Owner: "o", Name: "r"}}
 	err := s.fetch(t.Context(), lack{st: st, files: []treeFile{{path: "a.md", blob: strings.Repeat("1", 40)}}})
 	if p := wantCode(t, err, "INVALID_ARGUMENT", 2); !strings.Contains(p.Message, "gitlab") {
 		t.Errorf("message = %q", p.Message)

@@ -309,7 +309,7 @@ func TestDoctorOfAPublicStore(t *testing.T) {
 			b.commit(t, s, st, map[string]string{docformat.ConfigFile: tc.config})
 			fake := b.host.repo(st.Repo.Owner)
 			fake.ReplyNext("GET "+fake.RepoPath(), gittest.Reply{
-				Status: http.StatusOK, Body: `{"node_id":"` + fake.NodeID() + `","default_branch":"main","visibility":"public","private":false}`,
+				Status: http.StatusOK, Body: `{"id":` + fake.ID() + `,"node_id":"` + fake.NodeID() + `","name":"` + fake.Repo() + `","owner":{"login":"` + fake.Owner() + `"},"default_branch":"main","visibility":"public","private":false}`,
 			})
 			h := doctorOf(t, s)
 			if !tc.warned {

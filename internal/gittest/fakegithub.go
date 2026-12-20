@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,31 +49,40 @@ import (
 //   - a clone or fetch may filter, and may ask for any object by its id
 //   - the contents API serves the file a symlink names, not the link's text
 //     (measured on a public repository)
+//   - a repository keeps its id and node id when Move renames or transfers
+//     it, and its former address answers a REST request with a 301 to
+//     /repositories/<id>, and git as the repository, until another fake
+//     answers there (measured on private repositories); a GraphQL query by
+//     its former owner and name finds nothing, which is assumed, not
+//     measured, so that code relying on GitHub following a rename fails
 //
 // Rate limits and the other failure replies that need no repository state
 // are canned with ReplyNext. It is safe for concurrent use.
 type FakeGitHub struct {
-	t     testing.TB
-	owner string
-	repo  string
-	token string
-	dir   string
-	srv   *httptest.Server
-	env   []string
+	t      testing.TB
+	nodeID string
+	token  string
+	dir    string
+	srv    *httptest.Server
+	env    []string
 	// backend is git's smart HTTP CGI, or "" when git lacks it.
 	backend string
 
-	mu        sync.Mutex
-	now       func() time.Time
-	faults    []githost.Fault
-	replies   []cannedReply
-	delays    []delay
-	differing int
-	corrupt   map[string]int
-	pageSize  int
-	hidden    bool
-	rules     branchRules
-	log       []string
+	mu sync.Mutex
+	// owner and repo are where the repository is, and formerly where it was.
+	owner, repo string
+	formerly    [][2]string
+	id          string
+	now         func() time.Time
+	faults      []githost.Fault
+	replies     []cannedReply
+	delays      []delay
+	differing   int
+	corrupt     map[string]int
+	pageSize    int
+	hidden      bool
+	rules       branchRules
+	log         []string
 }
 
 type cannedReply struct {
@@ -148,6 +158,8 @@ func NewFakeGitHub(t testing.TB, opts FakeGitHubOptions) *FakeGitHub {
 			f.backend = backend
 		}
 	}
+	f.id = strconv.FormatInt(fakeRepoIDs.Add(1), 10)
+	f.nodeID = "R_fake_" + f.id
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -162,11 +174,46 @@ func (f *FakeGitHub) Close() { f.srv.Close() }
 // GitURL is the base of git's HTTPS URLs.
 func (f *FakeGitHub) GitURL() string { return f.srv.URL }
 
+// fakeRepoIDs numbers the repositories of every fake, so that no two share an id.
+var fakeRepoIDs atomic.Int64
+
 // Owner names the repository's owner.
-func (f *FakeGitHub) Owner() string { return f.owner }
+func (f *FakeGitHub) Owner() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.owner
+}
 
 // Repo names the repository.
-func (f *FakeGitHub) Repo() string { return f.repo }
+func (f *FakeGitHub) Repo() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.repo
+}
+
+// ID is the repository's numeric id, as a string.
+func (f *FakeGitHub) ID() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.id
+}
+
+// SetID gives the repository another id, as when another repository takes its
+// address.
+func (f *FakeGitHub) SetID(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.id = id
+}
+
+// Move renames or transfers the repository to owner/repo. It keeps its id and
+// node id, and its former address still answers, as GitHub's does.
+func (f *FakeGitHub) Move(owner, repo string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.formerly = append(f.formerly, [2]string{f.owner, f.repo})
+	f.owner, f.repo = owner, repo
+}
 
 // Token is the credential the fake accepts.
 func (f *FakeGitHub) Token() string { return f.token }
@@ -186,7 +233,7 @@ func FakeGitHubEnv(token string) githost.Env {
 // Driver returns a GitHub driver over the fake, with trace.
 func (f *FakeGitHub) Driver(trace githost.Trace) *githost.GitHub {
 	f.t.Helper()
-	g, err := githost.NewGitHub(context.Background(), f.owner, f.repo, githost.GitHubOptions{
+	g, err := githost.NewGitHub(context.Background(), f.Owner(), f.Repo(), githost.GitHubOptions{
 		Env: f.Env(), Trace: trace, APIURL: f.APIURL(), GitURL: f.GitURL(),
 	})
 	if err != nil {
@@ -297,15 +344,31 @@ func (f *FakeGitHub) Count(route string) int {
 
 // RepoPath is the path of the repository's REST resource.
 func (f *FakeGitHub) RepoPath(parts ...string) string {
-	return strings.Join(append([]string{"/repos", f.owner, f.repo}, parts...), "/")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return restPath(f.owner, f.repo, parts...)
+}
+
+func restPath(owner, repo string, parts ...string) string {
+	return strings.Join(append([]string{"/repos", owner, repo}, parts...), "/")
 }
 
 // GitPath is the path of the repository's git URL.
-func (f *FakeGitHub) GitPath() string { return "/" + f.owner + "/" + f.repo + ".git" }
+func (f *FakeGitHub) GitPath() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return gitPath(f.owner, f.repo)
+}
 
-// NodeID is the repository's GraphQL node id, which names its owner and name, so
-// that a proxy in front of several fakes can route a mutation by it.
-func (f *FakeGitHub) NodeID() string { return "R_fake_" + f.owner + "/" + f.repo }
+func gitPath(owner, repo string) string { return "/" + owner + "/" + repo + ".git" }
+
+// IDPath is the path that GitHub redirects a former address's REST requests to.
+func (f *FakeGitHub) IDPath() string { return "/repositories/" + f.ID() }
+
+// NodeID is the repository's GraphQL node id, which no other fake has and a
+// move keeps, so that a proxy in front of several fakes can route a mutation by
+// it.
+func (f *FakeGitHub) NodeID() string { return f.nodeID }
 
 func (f *FakeGitHub) clock() time.Time {
 	f.mu.Lock()
@@ -349,6 +412,12 @@ func (f *FakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hidden, now := f.hidden, f.now()
+	rest, git := restPath(f.owner, f.repo), gitPath(f.owner, f.repo)
+	idPath := "/repositories/" + f.id
+	var former, formerGit []string
+	for _, a := range f.formerly {
+		former, formerGit = append(former, restPath(a[0], a[1])), append(formerGit, gitPath(a[0], a[1]))
+	}
 	f.mu.Unlock()
 
 	w.Header().Set("Date", now.UTC().Format(http.TimeFormat))
@@ -367,18 +436,41 @@ func (f *FakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, canned.Body)
 		return
 	}
+	under := func(path, prefix string) bool { return path == prefix || strings.HasPrefix(path, prefix+"/") }
 	switch {
-	case strings.HasPrefix(r.URL.Path, f.GitPath()+"/"):
-		f.serveGit(w, r, hidden)
+	case strings.HasPrefix(r.URL.Path, git+"/"):
+		f.serveGit(w, r, git, hidden)
 	case r.URL.Path == "/graphql":
 		f.serveGraphQL(w, r)
-	case strings.HasPrefix(r.URL.Path, f.RepoPath()):
+	case under(r.URL.Path, rest) || under(r.URL.Path, idPath):
 		if hidden {
 			notFound(w)
 			return
 		}
-		f.serveREST(w, r)
+		at := rest
+		if under(r.URL.Path, idPath) {
+			at = idPath
+		}
+		f.serveREST(w, r, strings.TrimPrefix(r.URL.Path, at))
 	default:
+		for i, p := range former {
+			switch {
+			case strings.HasPrefix(r.URL.Path, formerGit[i]+"/"):
+				f.serveGit(w, r, formerGit[i], hidden)
+				return
+			case under(r.URL.Path, p) && !hidden:
+				status := http.StatusMovedPermanently
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					status = http.StatusTemporaryRedirect
+				}
+				to := idPath + strings.TrimPrefix(r.URL.Path, p)
+				if r.URL.RawQuery != "" {
+					to += "?" + r.URL.RawQuery
+				}
+				http.Redirect(w, r, to, status)
+				return
+			}
+		}
 		notFound(w)
 	}
 }
@@ -428,11 +520,12 @@ func (f *FakeGitHub) empty() (bool, error) {
 	return len(refs) == 0, err
 }
 
-func (f *FakeGitHub) serveREST(w http.ResponseWriter, r *http.Request) {
+// serveREST serves a request for rest, the part of the path after the
+// repository's.
+func (f *FakeGitHub) serveREST(w http.ResponseWriter, r *http.Request, rest string) {
 	if !f.authorised(w, r) {
 		return
 	}
-	rest := strings.TrimPrefix(r.URL.Path, f.RepoPath())
 	switch {
 	case rest == "" && r.Method == http.MethodGet:
 		// The default branch is the one HEAD names, so a test renames it there.
@@ -441,11 +534,13 @@ func (f *FakeGitHub) serveREST(w http.ResponseWriter, r *http.Request) {
 			f.failf(w, "read the default branch: %v", err)
 			return
 		}
+		f.mu.Lock()
+		id, _ := strconv.ParseInt(f.id, 10, 64)
 		repo := map[string]any{
-			"node_id": f.NodeID(), "default_branch": strings.TrimSpace(string(head)), "visibility": "private", "private": true,
+			"id": id, "node_id": f.nodeID, "name": f.repo, "owner": map[string]any{"login": f.owner},
+			"default_branch": strings.TrimSpace(string(head)), "visibility": "private", "private": true,
 			"full_name": f.owner + "/" + f.repo,
 		}
-		f.mu.Lock()
 		if p := f.rules.permissions; p != nil {
 			repo["permissions"] = p
 		}
@@ -1021,8 +1116,9 @@ func (f *FakeGitHub) refuse(w http.ResponseWriter, err error) {
 	}
 }
 
-// serveGit serves the repository over smart HTTP through git http-backend.
-func (f *FakeGitHub) serveGit(w http.ResponseWriter, r *http.Request, hidden bool) {
+// serveGit serves the repository over smart HTTP through git http-backend, at
+// root, the git path of one of its addresses.
+func (f *FakeGitHub) serveGit(w http.ResponseWriter, r *http.Request, root string, hidden bool) {
 	if hidden {
 		notFound(w)
 		return
@@ -1048,7 +1144,7 @@ func (f *FakeGitHub) serveGit(w http.ResponseWriter, r *http.Request, hidden boo
 	}
 	h := &cgi.Handler{
 		Path: f.backend,
-		Root: f.GitPath(),
+		Root: root,
 		Dir:  f.dir,
 		Env: []string{
 			"GIT_PROJECT_ROOT=" + f.dir,

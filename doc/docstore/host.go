@@ -107,10 +107,12 @@ type branchHead struct {
 // the clone: a hosted store's clone is synced without its index, and a local
 // store's repository is its own host, so its branch is read. A write builds on
 // the head returned, even when another process moved the clone's branch
-// meanwhile. The caller holds no lock.
-func (s *Stores) bringHead(ctx context.Context, st Store) (branchHead, error) {
+// meanwhile. A move of the store's repository is noted in rd. The caller holds
+// no lock.
+func (s *Stores) bringHead(ctx context.Context, rd *reading, st Store) (branchHead, error) {
 	if st.hosted() {
 		synced, err := s.syncClone(ctx, st, 0)
+		rd.moved(synced.Store, synced.MovedFrom)
 		return branchHead{ref: synced.Branch, head: synced.Head}, err
 	}
 	r := s.repo(st)

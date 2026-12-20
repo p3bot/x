@@ -802,14 +802,14 @@ func TestStateOfVersionOneIsMovedOn(t *testing.T) {
 	if got := body(t, s, idA); got != "plan\n" {
 		t.Errorf("body = %q", got)
 	}
-	if v, err := s.stateVersion(); err != nil || v != 2 {
+	if v, err := s.stateVersion(); err != nil || v != 3 {
 		t.Errorf("state version = %d, %v", v, err)
 	}
 	old := b.open(t, s.layout, s.settings, nil)
 	old.migrations = nil
 	_, err := old.Get(t.Context(), Input{Text: idA})
 	p := wantCode(t, err, "UPGRADE_REQUIRED", 78)
-	if detail(p, "state_version") != "2" || detail(p, "supported_version") != "1" {
+	if detail(p, "state_version") != "3" || detail(p, "supported_version") != "1" {
 		t.Errorf("details = %v", p.Details)
 	}
 	if rec := lastSync(t, s, st); !rec.Synced.Equal(syncedAt) {
@@ -843,9 +843,12 @@ func TestReadWaitsOnceForAHostThatHangs(t *testing.T) {
 	// The index of crew is then behind its clone's head, which a read would fetch.
 	b.commit(t, s, crew, map[string]string{idC + "-more.md": "more\n"})
 	s.headWait = 200 * time.Millisecond
+	// Each register asked for its repository.
+	asked := 0
 	for _, st := range []Store{team, crew} {
 		fake := b.host.repo(st.Repo.Owner)
 		fake.Delay("GET "+fake.RepoPath(), time.Minute)
+		asked -= fake.Count("GET " + fake.RepoPath())
 	}
 	fetches := recordFetches(s, nil)
 	clock.add(DefaultSyncTTL)
@@ -866,7 +869,6 @@ func TestReadWaitsOnceForAHostThatHangs(t *testing.T) {
 			t.Errorf("cause of %s = %+v", n.Store.Name, p)
 		}
 	}
-	asked := 0
 	for _, st := range []Store{team, crew} {
 		fake := b.host.repo(st.Repo.Owner)
 		asked += fake.Count("GET " + fake.RepoPath())

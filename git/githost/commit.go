@@ -64,6 +64,14 @@ func (s CommitSpec) validate() error {
 
 // RepoInfo is what the host says about the repository.
 type RepoInfo struct {
+	// ID is the host's opaque id of the repository, which a rename or a transfer
+	// keeps and another repository never has. It is empty for a host that has
+	// no such id, such as a repository on this machine.
+	ID string
+	// Owner and Name are where the repository is now, as the host spells them,
+	// which differ from the driver's when it was renamed or transferred. They
+	// are empty for a host that has no such address.
+	Owner, Name string
 	// DefaultBranch is the branch name, such as "main", without refs/heads/.
 	DefaultBranch string
 	// Visibility is who can read the repository. A value the host reports

@@ -39,7 +39,10 @@ type CheckedIn struct {
 	Added, Replaced, Removed []string
 	// Rebase is set when the error is REBASED or CONFLICTED.
 	Rebase *Rebase
-	Cost   githost.Cost
+	// Notices holds the notice of the store's move, when the checkin found its
+	// repository renamed or transferred.
+	Notices []Notice
+	Cost    githost.Cost
 }
 
 // Checkin commits the checkout that p, any path in its directory, names, and
@@ -57,15 +60,18 @@ type CheckedIn struct {
 // An error carries the CheckedIn with fault.WithResult. Its Commit is set when
 // the edit was committed and only what follows failed.
 func (s *Stores) Checkin(ctx context.Context, p string) (CheckedIn, error) {
-	out, err := s.checkin(ctx, p)
+	rd := newReading()
+	out, err := s.checkin(ctx, rd, p)
+	out.Notices = rd.notices
 	if err != nil && out.Ckid != "" {
 		err = fault.WithResult(err, out)
 	}
 	return out, err
 }
 
-// checkin is Checkin without the result on its error.
-func (s *Stores) checkin(ctx context.Context, p string) (CheckedIn, error) {
+// checkin is Checkin without the result on its error, or its notices, which it
+// gives rd.
+func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn, error) {
 	co, err := s.openCheckout(ctx, p)
 	if err != nil {
 		return CheckedIn{}, err
@@ -85,7 +91,7 @@ func (s *Stores) checkin(ctx context.Context, p string) (CheckedIn, error) {
 		})
 	}
 	err = read()
-	if raised, capErr := s.raisedCap(ctx, co.st, err); raised {
+	if raised, capErr := s.raisedCap(ctx, rd, co.st, err); raised {
 		err = read()
 	} else {
 		err = capErr
@@ -98,7 +104,7 @@ func (s *Stores) checkin(ctx context.Context, p string) (CheckedIn, error) {
 	if err != nil {
 		return out, kept(co, err)
 	}
-	c := &committer{stores: s, edit: e, out: &out}
+	c := &committer{stores: s, rd: rd, edit: e, out: &out}
 	if !e.unchanged() {
 		if err := c.run(ctx); err != nil {
 			return out, kept(co, err)
@@ -272,11 +278,11 @@ func (s *Stores) refreshIndex(ctx context.Context, key string) error {
 // hosted store, and the host's head, now brought into the clone, may allow it.
 // When the sync fails, the clone's cap stands, and the error it returns for err
 // says why the host's cap was not read.
-func (s *Stores) raisedCap(ctx context.Context, st Store, err error) (bool, error) {
+func (s *Stores) raisedCap(ctx context.Context, rd *reading, st Store, err error) (bool, error) {
 	if !st.hosted() || !hasCode(err, CodeTooLarge) {
 		return false, err
 	}
-	if _, syncErr := s.syncClone(ctx, st, 0); syncErr != nil {
+	if _, syncErr := s.bringHead(ctx, rd, st); syncErr != nil {
 		return false, amend(err, [2]string{"host_cap", "not read: " + syncErr.Error()})
 	}
 	return true, err
@@ -286,6 +292,7 @@ func (s *Stores) raisedCap(ctx context.Context, st Store, err error) (bool, erro
 type committer struct {
 	*edit
 	stores *Stores
+	rd     *reading
 	out    *CheckedIn
 	w      *branchWriter
 	// commit is the commit that landed, as made here. out.Commit is the id the
@@ -304,7 +311,7 @@ func (c *committer) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if c.w, err = s.newBranchWriter(ctx, reg, co.st, &c.out.Cost); err != nil {
+	if c.w, err = s.newBranchWriter(ctx, c.rd, reg, co.st, &c.out.Cost); err != nil {
 		return err
 	}
 	if co.rec.Token != "" {

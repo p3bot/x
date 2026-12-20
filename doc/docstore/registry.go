@@ -26,22 +26,37 @@ const (
 	BackendGitLab Backend = "gitlab"
 )
 
-// Repo is the coordinates of a hosted repository.
+// Repo is a hosted repository: its host's id of it, which is its identity, and
+// its address on the host, which is only where it was last found.
 type Repo struct {
 	Host  string
 	Owner string
 	Name  string
+	// ID is the host's id of the repository, which a rename or a transfer keeps.
+	// It is empty only in an entry written before ids were recorded, until the
+	// store's next sync records the id of the repository that answers.
+	ID string
 }
 
-// String returns host/owner/name, or "" for the zero Repo.
+// String returns the address, host/owner/name, or "" for the zero Repo.
 func (r Repo) String() string {
-	if r == (Repo{}) {
+	if r.Host == "" {
 		return ""
 	}
 	return r.Host + "/" + r.Owner + "/" + r.Name
 }
 
-// same reports whether r and o are one repository.
+// sameID reports whether r and o are one repository by its host's id. A repo
+// with no id is none.
+func (r Repo) sameID(o Repo) bool {
+	return r.ID != "" && r.ID == o.ID && strings.EqualFold(r.Host, o.Host)
+}
+
+// address returns r without its id.
+func (r Repo) address() Repo { return Repo{Host: r.Host, Owner: r.Owner, Name: r.Name} }
+
+// same reports whether r and o have one address. GitHub compares owner and
+// repository names without case.
 func (r Repo) same(o Repo) bool {
 	return strings.EqualFold(r.Host, o.Host) && strings.EqualFold(r.Owner, o.Owner) && strings.EqualFold(r.Name, o.Name)
 }
@@ -182,9 +197,38 @@ func (r registry) aliasOwner(alias string) (Store, bool) {
 	return r.stores[i], true
 }
 
-// byRepo returns the store of a hosted repository, of which there is at most one.
+// byRepo returns the store of a hosted repository, of which there is at most
+// one: the store whose entry has its id, or else its address.
 func (r registry) byRepo(repo Repo) (Store, bool) {
-	i := slices.IndexFunc(r.stores, func(s Store) bool { return s.Backend != BackendLocal && s.Repo.same(repo) })
+	if st, ok := r.byRepoID(repo); ok {
+		return st, true
+	}
+	i := slices.IndexFunc(r.stores, func(s Store) bool { return s.hosted() && s.Repo.same(repo) })
+	if i < 0 {
+		return Store{}, false
+	}
+	return r.stores[i], true
+}
+
+// otherOf returns a hosted store other than key's whose entry has the id of repo
+// or its address.
+func (r registry) otherOf(key string, repo Repo) (Store, bool) {
+	i := slices.IndexFunc(r.stores, func(s Store) bool {
+		if s.Key == key || !s.hosted() {
+			return false
+		}
+		return s.Repo.sameID(repo) || s.Repo.same(repo)
+	})
+	if i < 0 {
+		return Store{}, false
+	}
+	return r.stores[i], true
+}
+
+// byRepoID returns the store whose entry has the id of repo on its host. A repo
+// with no id has none.
+func (r registry) byRepoID(repo Repo) (Store, bool) {
+	i := slices.IndexFunc(r.stores, func(s Store) bool { return s.hosted() && s.Repo.sameID(repo) })
 	if i < 0 {
 		return Store{}, false
 	}
@@ -275,7 +319,7 @@ func registryOf(entries map[string]registryEntry) (registry, error) {
 	for key, e := range entries {
 		s := Store{Key: key, Name: e.Name, Alias: e.Alias, Backend: Backend(e.Backend)}
 		if e.Repo != nil {
-			s.Repo = Repo{Host: e.Repo.Host, Owner: e.Repo.Owner, Name: e.Repo.Name}
+			s.Repo = Repo{Host: e.Repo.Host, Owner: e.Repo.Owner, Name: e.Repo.Name, ID: e.Repo.ID}
 		}
 		stores = append(stores, s)
 	}
@@ -295,6 +339,9 @@ func registryOf(entries map[string]registryEntry) (registry, error) {
 		if local := s.Backend == BackendLocal; local != (s.Repo == Repo{}) ||
 			!local && (s.Repo.Host == "" || s.Repo.Owner == "" || s.Repo.Name == "") {
 			return registry{}, fmt.Errorf("store %q: a hosted store needs a repo host, owner, and name, and a local store has none", s.Key)
+		}
+		if other, ok := reg.byRepoID(s.Repo); ok && other.Key != s.Key {
+			return registry{}, fmt.Errorf("stores %q and %q are one repository, of id %s", other.Key, s.Key, s.Repo.ID)
 		}
 		if s.Alias == "" {
 			continue
@@ -322,7 +369,7 @@ func (s *Stores) writeRegistry(reg registry) error {
 	for i, st := range reg.stores {
 		e := registryEntry{Name: st.Name, Alias: st.Alias, Backend: string(st.Backend)}
 		if st.Repo != (Repo{}) {
-			e.Repo = &registryRepo{Host: st.Repo.Host, Owner: st.Repo.Owner, Name: st.Repo.Name}
+			e.Repo = &registryRepo{Host: st.Repo.Host, Owner: st.Repo.Owner, Name: st.Repo.Name, ID: st.Repo.ID}
 		}
 		keys[i], entries[st.Key] = st.Key, e
 	}

@@ -97,7 +97,12 @@ func (s *Stores) writeSync(key string, rec syncRecord) error {
 
 // SyncOutcome is how the sync of one store ended.
 type SyncOutcome struct {
+	// Store is the store as the sync left it: with its new address when the sync
+	// found its repository renamed or transferred.
 	Store Store
+	// MovedFrom is the address the store's repository had before the sync found
+	// it renamed or transferred, or the zero Repo.
+	MovedFrom Repo
 	// LastSync is when the store's clone last synced, as Sync left it. It is
 	// zero for a local store.
 	LastSync time.Time
@@ -130,7 +135,12 @@ func (s *Stores) Sync(ctx context.Context, stores ...string) (outcomes []SyncOut
 	for _, st := range ses.covered {
 		out := SyncOutcome{Store: st}
 		if st.hosted() {
-			if _, out.Err = s.syncClone(ctx, st, 0); out.Err == nil {
+			var synced syncedHead
+			synced, out.Err = s.syncClone(ctx, st, 0)
+			if synced.Store.Key != "" {
+				out.Store, out.MovedFrom = synced.Store, synced.MovedFrom
+			}
+			if out.Err == nil {
 				out.Err = ses.recovering(ctx, func() error { return ses.update(ctx, st) })
 			}
 			if ctx.Err() != nil && errors.Is(out.Err, ctx.Err()) {
@@ -153,6 +163,12 @@ type syncedHead struct {
 	// Moved reports that the clone's branch is at Head. It is false when another
 	// process moved the branch during the sync, which then left it there.
 	Moved bool
+	// Store is the store as the sync left its entry, once the host has said
+	// which repository it is, with or without an error after that.
+	Store Store
+	// MovedFrom is the store's address before the sync found its repository
+	// renamed or transferred, or the zero Repo.
+	MovedFrom Repo
 }
 
 // syncClone brings the clone of a hosted store to the head of its host's default
@@ -162,15 +178,20 @@ type syncedHead struct {
 // default branch was renamed. A head whose config.cue is missing or invalid is
 // synced like any other.
 //
+// A repository that the host has under another address, with the id the
+// store's entry records, moves the entry and the clone's origin there before
+// anything is fetched. One with another id is CodeRepoReplaced, and nothing is
+// fetched from it. An entry with no id records the id of the one that answers.
+//
 // headWait, when not zero, bounds the reads of the host's branch and head,
 // retries included. The error is githost's, or the clone's.
-func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration) (syncedHead, error) {
+func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration) (out syncedHead, err error) {
 	started := s.now()
 	r := s.repo(st)
 	var fromRef string
 	var from githost.RefValue
 	var own *ownWrite
-	err := s.withStore(ctx, st.Key, func() error {
+	err = s.withStore(ctx, st.Key, func() error {
 		var err error
 		if fromRef, from, err = r.branch(ctx); err != nil {
 			return r.unreadable(err)
@@ -190,21 +211,40 @@ func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration
 	if err != nil {
 		return syncedHead{}, fmt.Errorf("sync store %s: %w", st.AddressName, err)
 	}
+	if at.repo != st.Repo {
+		was := st
+		if st, err = s.adoptRepo(ctx, st, at.repo); err != nil {
+			return syncedHead{}, fmt.Errorf("sync store %s: %w", was.AddressName, err)
+		}
+		if !st.Repo.same(was.Repo) {
+			out.MovedFrom = was.Repo
+		}
+		if host, err = s.hostedRepo(ctx, st); err != nil {
+			return out, fmt.Errorf("sync store %s: %w", st.AddressName, err)
+		}
+	}
+	out.Store = st
 	branch, head := at.ref, at.head
-	out := syncedHead{Branch: branch, Head: head}
+	out.Branch, out.Head = branch, head
 
 	var held bool
 	err = s.withStore(ctx, st.Key, func() error {
+		// Before the first fetch, and whether or not this sync moved the entry, as
+		// a process that died between moving the entry and the origin left them
+		// apart.
+		if err := s.followEntry(ctx, r, st); err != nil {
+			return err
+		}
 		commits, err := r.heldCommits(ctx, head)
 		held = commits[head]
 		return err
 	})
 	if err != nil {
-		return syncedHead{}, err
+		return out, err
 	}
 	if !held {
 		if err := host.FetchCommits(ctx, r.dir, []string{head}); err != nil {
-			return syncedHead{}, fmt.Errorf("sync store %s: %w", st.AddressName, s.hostError(st, err))
+			return out, fmt.Errorf("sync store %s: %w", st.AddressName, s.hostError(st, err))
 		}
 	}
 	// What moves the branch fetches its config.cue first, as a clone always holds it.
@@ -216,7 +256,7 @@ func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration
 		return lacked, err
 	})
 	if err != nil {
-		return syncedHead{}, err
+		return out, err
 	}
 
 	err = s.withStore(ctx, st.Key, func() error {
@@ -250,7 +290,7 @@ func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration
 		return s.writeSync(st.Key, rec)
 	})
 	if err != nil {
-		return syncedHead{}, err
+		return out, err
 	}
 	return out, nil
 }
@@ -259,13 +299,23 @@ func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration
 // default branch, and that branch's head.
 type hostState struct {
 	info githost.RepoInfo
+	// repo is the store's repository as the host has it now: its id, and its
+	// current address. It differs from the entry's when the entry has no id yet,
+	// or the repository was renamed or transferred.
+	repo Repo
 	// ref is the default branch, as refs/heads/<name>.
 	ref, head string
 }
 
+// moved reports whether the host has the store's repository under another
+// address than the entry's.
+func (h hostState) moved(st Store) bool { return !h.repo.same(st.Repo) }
+
 // hostHead reads the host's default branch and its head, within wait when it is
-// not zero. A branch with no commit is NOT_FOUND. The caller names its own
-// operation in the error.
+// not zero. A branch with no commit is NOT_FOUND, and a repository whose id is
+// not the entry's is CodeRepoReplaced, found before its refs are read. The
+// caller names its own operation in the error, and acts on a repository that
+// moved.
 func (s *Stores) hostHead(ctx context.Context, st Store, host *githost.Host, wait time.Duration) (hostState, error) {
 	caller := ctx
 	if wait > 0 {
@@ -284,6 +334,13 @@ func (s *Stores) hostHead(ctx context.Context, st Store, host *githost.Host, wai
 	if err != nil {
 		return fail(err)
 	}
+	repo := st.Repo
+	if info.ID != "" {
+		if st.Repo.ID != "" && info.ID != st.Repo.ID {
+			return hostState{}, s.errReplaced(st, info.ID)
+		}
+		repo = Repo{Host: st.Repo.Host, Owner: info.Owner, Name: info.Name, ID: info.ID}
+	}
 	branch := "refs/heads/" + info.DefaultBranch
 	refs, err := host.ReadRefs(ctx, branch)
 	if err != nil {
@@ -295,7 +352,42 @@ func (s *Stores) hostHead(ctx context.Context, st Store, host *githost.Host, wai
 			fmt.Sprintf("the default branch %s of %s, which holds store %s, has no commit", info.DefaultBranch, st.Repo, st.AddressName),
 			"ask the user whether the repository's default branch on the host is the one that holds the store")
 	}
-	return hostState{info: info, ref: branch, head: head.ID()}, nil
+	return hostState{info: info, repo: repo, ref: branch, head: head.ID()}, nil
+}
+
+// errReplaced is the error of a store whose address on its host now holds the
+// repository of id, another one.
+func (s *Stores) errReplaced(st Store, id string) error {
+	return CodeRepoReplaced.New(
+		fmt.Sprintf("%s is no longer the repository of store %s: its id on the host is %s, and the store's is %s, so the store's repository was renamed, transferred, or deleted, and another took its address",
+			st.Repo, st.AddressName, id, st.Repo.ID),
+		"ask the user where the repository of store "+st.AddressName+" is now, then "+
+			command(s.settings.Vocabulary.StoreRegister, "<host>/<owner>/<repo>", "register that address"),
+	).WithDetails([2]string{"repo", st.Repo.String()}, [2]string{"repo_id", id}, [2]string{"store_repo_id", st.Repo.ID})
+}
+
+// followEntry points the clone r of a GitHub store's repository, from whose
+// origin git fetches, at the address of st, its entry. The caller holds the
+// store's lock.
+func (s *Stores) followEntry(ctx context.Context, r repo, st Store) error {
+	if st.Backend != BackendGitHub {
+		return nil
+	}
+	urls, err := s.gitHub.URLs(st.Repo.Owner, st.Repo.Name)
+	if err != nil {
+		return fmt.Errorf("docstore: the address of %s: %w", st.Repo, err)
+	}
+	return r.setOrigin(ctx, urls[0])
+}
+
+// setOrigin sets the URL of the clone's origin remote, unless it is that already.
+func (r repo) setOrigin(ctx context.Context, url string) error {
+	out, err := r.read(ctx, nil, "config", "--get", "remote.origin.url")
+	if err != nil || strings.TrimSpace(string(out)) == url {
+		return err
+	}
+	_, err = r.read(ctx, nil, "config", "remote.origin.url", url)
+	return err
 }
 
 // hostedRepo returns the host of a hosted store. It reaches no host.
@@ -499,13 +591,23 @@ func (s *Stores) syncDue(ctx context.Context, reg registry, st Store) (due bool,
 	return due, err
 }
 
-// Notice says that a read served a hosted store's clone without bringing it to
-// its host's head, and why.
+// Notice says what an operation found of a hosted store that its caller is to
+// tell the user: that it served the store's clone without bringing it to its
+// host's head, and why, or that the store's repository was renamed or
+// transferred, or both.
 type Notice struct {
+	// Store is the store, with its new address when its repository moved.
 	Store Store
+	// MovedFrom is the address the store's repository had until the operation
+	// found it renamed or transferred, and moved the store's entry to
+	// Store.Repo, or the zero Repo. A write that found it finishes through the
+	// host's redirect from the old address, and its result keeps the store as
+	// it found it; the next operation uses the new address.
+	MovedFrom Repo
 	// LastSync is when the clone last synced, or zero for never.
 	LastSync time.Time
-	// Cause is why the sync, or the fetch of the head's content, failed.
+	// Cause is why the sync, or the fetch of the head's content, failed, or nil
+	// when the operation was not served stale.
 	Cause error
 	// Commit is what the store was read at, or "" when the read could not reach
 	// one.
@@ -536,34 +638,63 @@ type reading struct {
 	// unreached is why each host could not be reached, by name. The read asks
 	// it nothing more, so that it waits for each such host once.
 	unreached map[string]error
-	notices   []Notice
+	// replaced is the error of each store, by key, whose address holds another
+	// repository, from which the read fetches nothing.
+	replaced map[string]error
+	notices  []Notice
 }
 
 func newReading() *reading {
 	return &reading{
 		tried: map[string]bool{}, causes: map[string]error{},
-		spared: map[string]map[string]bool{}, unreached: map[string]error{},
+		spared: map[string]map[string]bool{}, unreached: map[string]error{}, replaced: map[string]error{},
 	}
 }
 
-// mark records the host of st as unreachable when cause says so. A failure of
-// one repository or token, such as NOT_FOUND, says nothing of the others.
+// mark records the host of st as unreachable when cause says so, and the store
+// as replaced. A failure of one repository or token, such as NOT_FOUND, says
+// nothing of the others.
 func (rd *reading) mark(st Store, cause error) {
-	if _, ok := rd.unreached[st.Repo.Host]; !ok && st.hosted() && hasCode(cause, fault.CodeUpstreamError) {
+	if !st.hosted() {
+		return
+	}
+	if _, ok := rd.unreached[st.Repo.Host]; !ok && hasCode(cause, fault.CodeUpstreamError) {
 		rd.unreached[st.Repo.Host] = cause
 	}
+	if _, ok := rd.replaced[st.Key]; !ok && hasCode(cause, CodeRepoReplaced) {
+		rd.replaced[st.Key] = cause
+	}
 }
 
-// unreachable returns a *fetchError when the read found the host of st
-// unreachable. A nil reading found none.
-func (rd *reading) unreachable(st Store) error {
+// unavailable returns a *fetchError when the read found the host of st
+// unreachable, or another repository at its address. A nil reading found
+// neither.
+func (rd *reading) unavailable(st Store) error {
 	if rd == nil {
 		return nil
+	}
+	if cause, ok := rd.replaced[st.Key]; ok {
+		return &fetchError{cause}
 	}
 	if cause, ok := rd.unreached[st.Repo.Host]; ok {
 		return &fetchError{cause}
 	}
 	return nil
+}
+
+// moved adds the notice of a store whose repository moved from the address from,
+// or adds the move to the store's notice.
+func (rd *reading) moved(st Store, from Repo) {
+	if rd == nil || from == (Repo{}) {
+		return
+	}
+	for i := range rd.notices {
+		if n := &rd.notices[i]; n.Store.Key == st.Key {
+			n.Store, n.MovedFrom = st, from
+			return
+		}
+	}
+	rd.notices = append(rd.notices, Notice{Store: st, MovedFrom: from})
 }
 
 // fail records why a store was not brought to its host's head. The first cause
@@ -599,7 +730,8 @@ func (rd *reading) syncFirst(ctx context.Context, s *Stores, reg registry, st St
 		rd.fail(st.Key, cause)
 		return nil
 	}
-	_, cause := s.syncClone(ctx, st, s.headWait)
+	synced, cause := s.syncClone(ctx, st, s.headWait)
+	rd.moved(synced.Store, synced.MovedFrom)
 	if cause != nil && ctx.Err() != nil {
 		return cause
 	}
@@ -608,19 +740,26 @@ func (rd *reading) syncFirst(ctx context.Context, s *Stores, reg registry, st St
 	return nil
 }
 
-// notice adds the notice of a store read at commit, when it has a cause and none
-// yet.
+// notice adds the notice of a store read at commit, when it has a cause and no
+// notice with one yet. A notice of the store's move takes the cause.
 func (rd *reading) notice(ctx context.Context, s *Stores, st Store, commit string) error {
 	cause, ok := rd.causes[st.Key]
 	if !ok {
 		return nil
 	}
-	for _, n := range rd.notices {
+	at := -1
+	for i, n := range rd.notices {
 		if n.Store.Key == st.Key {
-			return nil
+			if n.Cause != nil {
+				return nil
+			}
+			at, st = i, n.Store
 		}
 	}
 	n := Notice{Store: st, Cause: cause, Commit: commit}
+	if at >= 0 {
+		n.MovedFrom = rd.notices[at].MovedFrom
+	}
 	err := s.withStore(ctx, st.Key, func() error {
 		rec, err := s.readSync(st.Key)
 		if err != nil {
@@ -649,6 +788,10 @@ func (rd *reading) notice(ctx context.Context, s *Stores, st Store, commit strin
 	})
 	if err != nil {
 		return err
+	}
+	if at >= 0 {
+		rd.notices[at] = n
+		return nil
 	}
 	rd.notices = append(rd.notices, n)
 	return nil

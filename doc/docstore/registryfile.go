@@ -28,6 +28,8 @@ type registryRepo struct {
 	Host  string
 	Owner string
 	Name  string
+	// ID is optional, as an entry written at state version 2 has none.
+	ID string
 }
 
 func decodeRegistryFile(path string, src []byte) (map[string]registryEntry, error) {
@@ -67,8 +69,11 @@ func decodeRegistryFile(path string, src []byte) (map[string]registryEntry, erro
 				repo.text("host", &e.Repo.Host),
 				repo.text("owner", &e.Repo.Owner),
 				repo.text("name", &e.Repo.Name),
-				repo.unknown(),
 			)
+			if repo.has("id") {
+				err = cmp.Or(err, repo.text("id", &e.Repo.ID))
+			}
+			err = cmp.Or(err, repo.unknown())
 		}
 		if err := cmp.Or(err, fields.unknown()); err != nil {
 			return nil, err
@@ -166,11 +171,15 @@ func encodeRegistryFile(keys []string, entries map[string]registryEntry) ([]byte
 		}
 		entry.Elts = append(entry.Elts, field("backend", ast.NewString(e.Backend)))
 		if e.Repo != nil {
-			entry.Elts = append(entry.Elts, field("repo", &ast.StructLit{Elts: []ast.Decl{
+			repo := &ast.StructLit{Elts: []ast.Decl{
 				field("host", ast.NewString(e.Repo.Host)),
 				field("owner", ast.NewString(e.Repo.Owner)),
 				field("name", ast.NewString(e.Repo.Name)),
-			}}))
+			}}
+			if e.Repo.ID != "" {
+				repo.Elts = append(repo.Elts, field("id", ast.NewString(e.Repo.ID)))
+			}
+			entry.Elts = append(entry.Elts, field("repo", repo))
 		}
 		stores.Elts = append(stores.Elts, &ast.Field{Label: ast.NewString(key), Value: entry})
 	}

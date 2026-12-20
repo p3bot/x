@@ -72,6 +72,27 @@ func (s *Stores) gitHubRepo(ctx context.Context, repo Repo) (*githost.Host, erro
 	return githost.New(s.wrapDriver(driver)), nil
 }
 
+// identify asks the host which repository is at repo's address, and returns it
+// with its id and the address the host has it under now, which differs when it
+// was renamed or transferred, with the host of that address and the host's info.
+func (s *Stores) identify(ctx context.Context, repo Repo) (Repo, githost.RepoInfo, *githost.Host, error) {
+	host, err := s.gitHubRepo(ctx, repo)
+	if err != nil {
+		return Repo{}, githost.RepoInfo{}, nil, err
+	}
+	info, err := host.RepoInfo(ctx)
+	if err != nil {
+		return Repo{}, githost.RepoInfo{}, nil, repoError(repo, err)
+	}
+	now := Repo{Host: repo.Host, Owner: info.Owner, Name: info.Name, ID: info.ID}
+	if now.address() != repo.address() {
+		if host, err = s.gitHubRepo(ctx, now); err != nil {
+			return Repo{}, githost.RepoInfo{}, nil, err
+		}
+	}
+	return now, info, host, nil
+}
+
 // repoError is a host's error about repo. githost does not know how the user
 // named the repository, so the fix of one not found is given here.
 func repoError(repo Repo, err error) error {
@@ -115,8 +136,10 @@ type RegisteredStore struct {
 	Store Store
 	// Path is its clone.
 	Path string
-	// Existing reports that the repository was already registered, so nothing
-	// changed. Store is then as it was, whatever alias was asked for.
+	// Existing reports that the repository was already registered, under the
+	// address given or, as its id on the host showed, under one it moved from.
+	// Store is then as it was, whatever alias was asked for, but for its address,
+	// which a move changes in its entry and its clone.
 	Existing bool
 }
 
@@ -124,6 +147,12 @@ type RegisteredStore struct {
 // a blobless clone of the repository. address is host/owner/repo or an HTTPS
 // URL. alias may be empty, and is required when a registered store already has
 // the store's name.
+//
+// An address that a registered store has is that store, and no host is asked.
+// Otherwise the host says which repository is there: one that a registered
+// store has under another address, as after a rename or a transfer, is that
+// store, whose entry and clone then take the address the host has it under now.
+// A new store is registered under that address too.
 //
 // A repository that holds no store is NO_STORE. A failure leaves neither entry
 // nor clone, unless it came after the store was registered, which leaves both
@@ -152,9 +181,18 @@ func (s *Stores) register(ctx context.Context, address, alias string) (_ Registe
 	if held, ok := reg.byRepo(repo); ok {
 		return RegisteredStore{Store: held, Path: s.layout.repoDir(held.Key), Existing: true}, nil
 	}
-	host, err := s.gitHubRepo(ctx, repo)
+	repo, _, host, err := s.identify(ctx, repo)
 	if err != nil {
 		return RegisteredStore{}, err
+	}
+	if held, ok := reg.byRepo(repo); ok {
+		if held, err = s.adoptRepo(ctx, held, repo); err == nil {
+			err = s.withStore(ctx, held.Key, func() error { return s.followEntry(ctx, s.repo(held), held) })
+		}
+		if err != nil {
+			return RegisteredStore{}, err
+		}
+		return RegisteredStore{Store: held, Path: s.layout.repoDir(held.Key), Existing: true}, nil
 	}
 
 	if err := xdg.Ensure(s.layout.reposDir()); err != nil {
@@ -266,8 +304,9 @@ func (s *Stores) discardClone(key string) error {
 
 // addHosted adds st to the registry, unless check refuses it. It returns the
 // store registered for the repository, with an error or without: that is
-// another one when another process registered the repository first, which is
-// looked for before check runs, as that store has the same name.
+// another one when another process registered the repository first, under its
+// id or its address, which is looked for before check runs, as that store has
+// the same name.
 func (s *Stores) addHosted(ctx context.Context, st Store, check func(registry) error) (Store, error) {
 	reg, err := s.updateRegistry(ctx, func(reg registry) (registry, error) {
 		if _, ok := reg.byRepo(st.Repo); ok {
@@ -280,6 +319,46 @@ func (s *Stores) addHosted(ctx context.Context, st Store, check func(registry) e
 	})
 	held, _ := reg.byRepo(st.Repo)
 	return held, err
+}
+
+// adoptRepo records repo, the repository that the host has at a hosted store's
+// address or followed it from there, in the store's entry: an id where it has
+// none, and the address the host has it under now. The caller holds no lock and
+// has asked the host, so repo has an id. It returns the store as its entry is
+// left. Another process may have recorded the same meanwhile; an id that now
+// differs is CodeRepoReplaced, and an entry with no store is gone.
+func (s *Stores) adoptRepo(ctx context.Context, st Store, repo Repo) (Store, error) {
+	reg, err := s.updateRegistry(ctx, func(reg registry) (registry, error) {
+		if !reg.has(st.Key) {
+			return registry{}, errForgotten(st.Key)
+		}
+		cur := reg.byKey(st.Key)
+		switch {
+		case cur.Repo.ID != "" && cur.Repo.ID != repo.ID:
+			return registry{}, s.errReplaced(cur, repo.ID)
+		case cur.Repo == repo:
+			return registry{}, errKeepRegistry
+		}
+		if other, ok := reg.otherOf(st.Key, repo); ok {
+			return registry{}, s.errSameRepo(cur, other, repo)
+		}
+		cur.Repo = repo
+		return reg.without(cur.Key).with(cur), nil
+	})
+	if err != nil {
+		return Store{}, err
+	}
+	return reg.byKey(st.Key), nil
+}
+
+// errSameRepo is the error of two entries that would name one repository, which
+// a registry never holds.
+func (s *Stores) errSameRepo(st, other Store, repo Repo) error {
+	v := s.settings.Vocabulary
+	return fault.CodeConflict.New(
+		fmt.Sprintf("stores %s and %s are both %s, the repository of id %s", st.AddressName, other.AddressName, repo, repo.ID),
+		"ask the user which of stores "+st.AddressName+" and "+other.AddressName+" to keep, then "+
+			command(v.StoreForget, "<the other store>", "forget the other store on this machine"))
 }
 
 // NewHostedStore is a store to create in a hosted repository.
@@ -299,7 +378,8 @@ type NewHostedStore struct {
 // InitHosted creates a store in an existing hosted repository, with one commit
 // on its default branch, and registers it. Every other file there stays. All
 // that can be refused on this machine is refused before the push, which cannot
-// be taken back.
+// be taken back: a repository that a registered store has, at its address or,
+// as the host's id of it shows, at another, is CONFLICT.
 //
 // A failure leaves neither entry nor clone, unless it came after the store was
 // registered, which leaves both and carries the CreatedStore with
@@ -332,9 +412,7 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 		return CreatedStore{}, err
 	}
 	if held, ok := reg.byRepo(repo); ok {
-		return CreatedStore{}, fault.CodeConflict.New(
-			fmt.Sprintf("%s is already registered on this machine as store %s", repo, held.AddressName),
-			"use store "+held.AddressName+"; to start a new store in the repository, ask the user whether to forget that one first")
+		return CreatedStore{}, errRegisteredRepo(repo, held)
 	}
 	v := s.settings.Vocabulary
 	aliasFix := v.aliasNewFix(v.StoreInitHosted, repo.String())
@@ -348,14 +426,14 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 	if err != nil {
 		return CreatedStore{}, err
 	}
-	host, err := s.gitHubRepo(ctx, repo)
+	repo, info, host, err := s.identify(ctx, repo)
 	if err != nil {
 		return CreatedStore{}, err
 	}
-	info, err := host.RepoInfo(ctx)
-	if err != nil {
-		return CreatedStore{}, repoError(repo, err)
+	if held, ok := reg.byRepo(repo); ok {
+		return CreatedStore{}, errRegisteredRepo(repo, held)
 	}
+	st.Repo = repo
 
 	if st.Key, err = s.makeRepoDir(reg, name); err != nil {
 		return CreatedStore{}, err
@@ -398,6 +476,14 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 		err = s.recordClone(ctx, st, started)
 	}
 	return out, err
+}
+
+// errRegisteredRepo is the error of an init in the repository of a registered
+// store.
+func errRegisteredRepo(repo Repo, held Store) error {
+	return fault.CodeConflict.New(
+		fmt.Sprintf("%s is already registered on this machine as store %s", repo, held.AddressName),
+		"use store "+held.AddressName+"; to start a new store in the repository, ask the user whether to forget that one first")
 }
 
 // errPushed is the error of an init that failed with err after its push landed.

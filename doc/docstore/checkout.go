@@ -92,7 +92,7 @@ func (s *Stores) checkoutFound(ctx context.Context, rd *reading, in Input) (Chec
 		return Checkout{}, err
 	}
 	// A host that the search could not reach is not waited for again.
-	if err := rd.unreachable(res.Store); err != nil {
+	if err := rd.unavailable(res.Store); err != nil {
 		return Checkout{}, err
 	}
 	doc := *res.Document
@@ -109,7 +109,7 @@ func (s *Stores) checkoutFound(ctx context.Context, rd *reading, in Input) (Chec
 	if doc.ID == "" {
 		kind = kindUnregistered
 	}
-	out, err := s.start(ctx, res.Store, record{Kind: kind, ID: doc.ID, Path: doc.Path}, nil, nil)
+	out, err := s.start(ctx, rd, res.Store, record{Kind: kind, ID: doc.ID, Path: doc.Path}, nil, nil)
 	out.ByFragment = res.ByFragment
 	return out, err
 }
@@ -126,7 +126,7 @@ func (s *Stores) CheckoutConfig(ctx context.Context, store string) (Checkout, er
 	if err != nil {
 		return Checkout{}, err
 	}
-	return s.start(ctx, st, record{Kind: kindConfig, Path: docformat.ConfigFile}, nil, nil)
+	return s.start(ctx, nil, st, record{Kind: kindConfig, Path: docformat.ConfigFile}, nil, nil)
 }
 
 // Create starts a checkout of a document that does not exist yet, at an exact
@@ -155,7 +155,9 @@ func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte
 	if err != nil {
 		return CheckedIn{}, err
 	}
-	out, err := s.checkin(ctx, co.Path)
+	rd := newReading()
+	out, err := s.checkin(ctx, rd, co.Path)
+	out.Notices = slices.Concat(co.Notices, rd.notices)
 	out.Cost.Add(co.Cost)
 	if out.Ckid == "" {
 		out.CheckoutInfo = co.CheckoutInfo
@@ -167,13 +169,14 @@ func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte
 }
 
 func (s *Stores) createDocument(ctx context.Context, res Resolution, body []byte, meta []FieldValue) (Checkout, error) {
-	return s.start(ctx, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md"}, body, meta)
+	return s.start(ctx, nil, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md"}, body, meta)
 }
 
 // starter starts one checkout.
 type starter struct {
 	*checkout
 	stores *Stores
+	rd     *reading
 	locks  *gitlock.Locks
 	author gitcli.Signature
 	hold   *gitlock.Hold
@@ -195,8 +198,12 @@ type startPlan struct {
 // start makes a checkout of rec, whose body is body and whose metadata is meta
 // for a new document. A read-only machine is refused before the host is set
 // up. Once its record exists, a failure takes back every step, and a process
-// that dies leaves a checkout that Discard ends.
-func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte, meta []FieldValue) (_ Checkout, err error) {
+// that dies leaves a checkout that Discard ends. The checkout's notices are
+// rd's, or those of its own reading when rd is nil.
+func (s *Stores) start(ctx context.Context, rd *reading, st Store, rec record, body []byte, meta []FieldValue) (_ Checkout, err error) {
+	if rd == nil {
+		rd = newReading()
+	}
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
 		return Checkout{}, err
@@ -204,7 +211,7 @@ func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte, m
 	if !reg.has(st.Key) {
 		return Checkout{}, errForgotten(st.Key)
 	}
-	b := &starter{stores: s, checkout: s.checkout(reg, st, rec), meta: meta}
+	b := &starter{stores: s, rd: rd, checkout: s.checkout(reg, st, rec), meta: meta}
 	if b.settings.ReadOnly {
 		return Checkout{}, s.errReadOnlyMachine(st)
 	}
@@ -248,7 +255,7 @@ func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte, m
 	if err := b.copy(ctx, plan, body); err != nil {
 		return Checkout{}, err
 	}
-	return Checkout{CheckoutInfo: b.info(), Policy: plan.policy, Base: plan.head, Cost: b.cost}, nil
+	return Checkout{CheckoutInfo: b.info(), Policy: plan.policy, Base: plan.head, Notices: rd.notices, Cost: b.cost}, nil
 }
 
 // plan brings the host's head into the clone, refuses a checkout it does not
@@ -256,7 +263,7 @@ func (s *Stores) start(ctx context.Context, st Store, rec record, body []byte, m
 // that has none, and stages a new document's metadata, checked at its head.
 func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
 	s := b.stores
-	at, err := s.bringHead(ctx, b.st)
+	at, err := s.bringHead(ctx, b.rd, b.st)
 	if err != nil {
 		return startPlan{}, err
 	}

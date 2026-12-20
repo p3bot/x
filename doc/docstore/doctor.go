@@ -81,6 +81,9 @@ const (
 	// CheckLeftoverClone: a register that did not finish left the directory it
 	// cloned into.
 	CheckLeftoverClone = "LEFTOVER_CLONE"
+	// CheckRepoMoved: the host has a hosted store's repository under another
+	// address than the store's entry, as after a rename or a transfer.
+	CheckRepoMoved = "REPO_MOVED"
 )
 
 // CheckResult is one problem that a check found.
@@ -407,6 +410,9 @@ type exam struct {
 	// what it read.
 	host   *githost.Host
 	atHost hostState
+	// movedTo is the address the host has a hosted store's repository under,
+	// when that is not its entry's, or the zero Repo.
+	movedTo Repo
 	// hostErr is why a hosted store's content was judged at its clone's head,
 	// and failedAt the step that stopped.
 	hostErr  error

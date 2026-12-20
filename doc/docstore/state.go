@@ -30,6 +30,11 @@ func stateMigrations() []migration {
 		// Version 2 adds each hosted store's sync record, which a binary of
 		// version 1 would ignore, and so hide this machine's own writes.
 		func(context.Context, Layout) error { return nil },
+		// Version 3 adds the host's id of a hosted store's repository to its
+		// registry entry, which a binary of version 2 refuses as an unknown field.
+		// An entry with none takes the id at the store's next sync, since a
+		// migration holds the Layout lock and so cannot ask the host.
+		func(context.Context, Layout) error { return nil },
 	}
 }
 

@@ -130,7 +130,7 @@ func (s *Stores) readAttachment(ctx context.Context, st Store, source string) ([
 		return readSource(source, cfg.SizeCap)
 	}
 	data, err := read()
-	if raised, capErr := s.raisedCap(ctx, st, err); raised {
+	if raised, capErr := s.raisedCap(ctx, nil, st, err); raised {
 		data, err = read()
 	} else {
 		err = capErr

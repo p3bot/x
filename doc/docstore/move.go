@@ -138,7 +138,7 @@ func (s *Stores) move(ctx context.Context, rd *reading, tgt target, dest Resolut
 		p.changes = append(p.changes, write)
 		return p, err
 	}
-	if err := s.oneShot(ctx, tgt, shotPlan{reads: reads, plan: plan}, &out.Written); err != nil {
+	if err := s.oneShot(ctx, rd, tgt, shotPlan{reads: reads, plan: plan}, &out.Written); err != nil {
 		return err
 	}
 	if out.Commit != "" {
@@ -256,7 +256,7 @@ func (s *Stores) delete(ctx context.Context, rd *reading, tgt target, out *Delet
 		}
 		return p, nil
 	}
-	if err := s.oneShot(ctx, tgt, shotPlan{plan: plan}, &out.Written); err != nil {
+	if err := s.oneShot(ctx, rd, tgt, shotPlan{plan: plan}, &out.Written); err != nil {
 		return err
 	}
 

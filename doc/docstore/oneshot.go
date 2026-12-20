@@ -79,7 +79,7 @@ func (s *Stores) target(ctx context.Context, rd *reading, in Input) (target, err
 		return t, s.errReadOnlyMachine(t.doc.Store)
 	}
 	// A host that the search could not reach is not waited for again.
-	if err := rd.unreachable(t.doc.Store); err != nil {
+	if err := rd.unavailable(t.doc.Store); err != nil {
 		return t, err
 	}
 	t.live, err = s.liveRecord(ctx, t.doc)
@@ -236,9 +236,9 @@ type oneShot struct {
 // lands. The first attempt plans before any lock, so whatever it refuses, or
 // finds nothing to change in, costs no lock and no commit identity. A refused
 // write leaves no lock behind. It fills in how the write ended.
-func (s *Stores) oneShot(ctx context.Context, tgt target, p shotPlan, out *Written) (err error) {
+func (s *Stores) oneShot(ctx context.Context, rd *reading, tgt target, p shotPlan, out *Written) (err error) {
 	o := &oneShot{stores: s, tgt: tgt, p: p, cost: &out.Cost}
-	if o.w, err = s.newBranchWriter(ctx, tgt.reg, tgt.doc.Store, o.cost); err != nil {
+	if o.w, err = s.newBranchWriter(ctx, rd, tgt.reg, tgt.doc.Store, o.cost); err != nil {
 		return err
 	}
 	defer func() {

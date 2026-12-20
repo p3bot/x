@@ -112,14 +112,14 @@ func wantOnly(t *testing.T, s *Stores, names ...string) {
 
 func TestParseRepo(t *testing.T) {
 	for address, want := range map[string]Repo{
-		"github.com/Owner/repo.js":            {gitHubHost, "Owner", "repo.js"},
-		"GitHub.com/o/r":                      {gitHubHost, "o", "r"},
-		"https://github.com/owner/repo":       {gitHubHost, "owner", "repo"},
-		"https://github.com/owner/repo.git":   {gitHubHost, "owner", "repo"},
-		"HTTPS://GITHUB.COM/owner/repo.git/":  {gitHubHost, "owner", "repo"},
-		"https://github.com:443/owner/repo":   {gitHubHost, "owner", "repo"},
-		"https://github.com/a-b/.github":      {gitHubHost, "a-b", ".github"},
-		"https://github.com/a_b/under_score/": {gitHubHost, "a_b", "under_score"},
+		"github.com/Owner/repo.js":            {Host: gitHubHost, Owner: "Owner", Name: "repo.js"},
+		"GitHub.com/o/r":                      {Host: gitHubHost, Owner: "o", Name: "r"},
+		"https://github.com/owner/repo":       {Host: gitHubHost, Owner: "owner", Name: "repo"},
+		"https://github.com/owner/repo.git":   {Host: gitHubHost, Owner: "owner", Name: "repo"},
+		"HTTPS://GITHUB.COM/owner/repo.git/":  {Host: gitHubHost, Owner: "owner", Name: "repo"},
+		"https://github.com:443/owner/repo":   {Host: gitHubHost, Owner: "owner", Name: "repo"},
+		"https://github.com/a-b/.github":      {Host: gitHubHost, Owner: "a-b", Name: ".github"},
+		"https://github.com/a_b/under_score/": {Host: gitHubHost, Owner: "a_b", Name: "under_score"},
 	} {
 		if got, err := parseRepo(address); err != nil || got != want {
 			t.Errorf("parseRepo(%s) = %+v, %v; want %+v", address, got, err, want)
@@ -165,7 +165,7 @@ func TestRegister(t *testing.T) {
 	got := register(t, s, hostedAddress, "t")
 	want := Store{
 		Key: got.Store.Key, Name: "team", Alias: "t", Backend: BackendGitHub, AddressName: "team",
-		Repo: Repo{gitHubHost, "owner", "repo"},
+		Repo: Repo{Host: gitHubHost, Owner: "owner", Name: "repo", ID: fake.ID()},
 	}
 	if got.Existing || got.Store != want || got.Path != s.layout.repoDir(want.Key) {
 		t.Errorf("registered %+v, want %+v", got, want)
@@ -623,7 +623,7 @@ func TestInitHosted(t *testing.T) {
 func TestInitHostedReportsAPublicRepository(t *testing.T) {
 	fake, s := hostedStores(t, nil)
 	fake.ReplyNext("GET "+fake.RepoPath(), gittest.Reply{
-		Status: 200, Body: `{"node_id":"R_fake","default_branch":"main","visibility":"public","private":false}`,
+		Status: 200, Body: `{"id":7,"node_id":"R_fake","name":"repo","owner":{"login":"owner"},"default_branch":"main","visibility":"public","private":false}`,
 	})
 	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
 	if err != nil || created.Visibility != githost.VisibilityPublic {

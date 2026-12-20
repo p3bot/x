@@ -25,9 +25,11 @@ const (
 // branchWriter writes commits to a store's content branch.
 type branchWriter struct {
 	stores *Stores
-	st     Store
-	host   *githost.Host
-	locks  *gitlock.Locks
+	// rd notes what the write finds of the store's repository, or is nil.
+	rd    *reading
+	st    Store
+	host  *githost.Host
+	locks *gitlock.Locks
 	// branch is the branch on the host as the last head read it, as
 	// refs/heads/<name>.
 	branch string
@@ -43,8 +45,8 @@ type branchWriter struct {
 	unsettled error
 }
 
-func (s *Stores) newBranchWriter(ctx context.Context, reg registry, st Store, cost *githost.Cost) (*branchWriter, error) {
-	w := &branchWriter{stores: s, st: st, reg: reg, cost: cost}
+func (s *Stores) newBranchWriter(ctx context.Context, rd *reading, reg registry, st Store, cost *githost.Cost) (*branchWriter, error) {
+	w := &branchWriter{stores: s, rd: rd, st: st, reg: reg, cost: cost}
 	var err error
 	if w.host, w.locks, err = s.hostOf(ctx, st); err != nil {
 		return nil, err
@@ -78,7 +80,7 @@ func (w *branchWriter) commit(ctx context.Context, head string, changes []change
 // head brings the head of the branch on the host into the clone, and returns it.
 // The next submit writes to that branch.
 func (w *branchWriter) head(ctx context.Context) (string, error) {
-	at, err := w.stores.bringHead(ctx, w.st)
+	at, err := w.stores.bringHead(ctx, w.rd, w.st)
 	if err != nil {
 		return "", err
 	}

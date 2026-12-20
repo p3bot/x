@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -395,7 +396,10 @@ func TestGitHubReportsVisibility(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake, drv := newFake(t)
-			body := map[string]any{"node_id": "R", "default_branch": "main", "private": tc.private}
+			body := map[string]any{
+				"id": 7, "node_id": "R", "name": "repo", "owner": map[string]any{"login": "owner"},
+				"default_branch": "main", "private": tc.private,
+			}
 			if !tc.omit {
 				body["visibility"] = tc.visibility
 			}
@@ -407,6 +411,46 @@ func TestGitHubReportsVisibility(t *testing.T) {
 			info, err := drv.RepoInfo(t.Context())
 			if err != nil || info.Visibility != tc.want || info.DefaultBranch != "main" {
 				t.Errorf("info = %+v, %v; want %s and branch main", info, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestGitHubRepoIdentity(t *testing.T) {
+	fake, drv := newFake(t)
+	info, err := drv.RepoInfo(t.Context())
+	if err != nil || info.ID != fake.ID() || info.Owner != "owner" || info.Name != "repo" {
+		t.Fatalf("info = %+v, %v; want id %s at owner/repo", info, err, fake.ID())
+	}
+
+	// A driver at the former address is redirected to the repository by id, and
+	// reads its new address from the reply.
+	fake.Move("Team", "notes")
+	moved, err := drv.RepoInfo(t.Context())
+	if err != nil || moved.ID != info.ID || moved.Owner != "Team" || moved.Name != "notes" {
+		t.Errorf("info after a move = %+v, %v; want id %s at Team/notes", moved, err, info.ID)
+	}
+	if got := fake.Count("GET " + fake.IDPath()); got != 1 {
+		t.Errorf("requests by id = %d, want the one the redirect asked for", got)
+	}
+}
+
+func TestGitHubRepoReplyNotARepository(t *testing.T) {
+	whole := map[string]any{
+		"id": 7, "node_id": "R", "name": "repo", "owner": map[string]any{"login": "owner"}, "default_branch": "main",
+	}
+	for _, missing := range []string{"id", "node_id", "name", "owner", "default_branch"} {
+		t.Run(missing, func(t *testing.T) {
+			fake, drv := newFake(t)
+			body := maps.Clone(whole)
+			delete(body, missing)
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake.ReplyNext("GET "+fake.RepoPath(), gittest.Reply{Status: http.StatusOK, Body: string(raw)})
+			if info, err := drv.RepoInfo(t.Context()); err == nil || !strings.Contains(err.Error(), "not a repository") {
+				t.Errorf("info of a reply with no %s = %+v, %v; want not a repository", missing, info, err)
 			}
 		})
 	}

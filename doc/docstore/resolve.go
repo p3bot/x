@@ -80,7 +80,7 @@ type Resolution struct {
 	// alias, but only part of its path, so a caller shows what it matched.
 	ByFragment bool
 	// Notices is a notice for each hosted store that the read served without
-	// bringing it to its host's head.
+	// bringing it to its host's head, or found renamed or transferred.
 	Notices []Notice
 }
 

@@ -750,7 +750,7 @@ func TestForgetStopsAtANewerState(t *testing.T) {
 	}
 	writeNewerState(t, s)
 	lock, err = s.removeStore(t.Context(), ses, st.Key, lock)
-	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "3" || detail(p, "supported_version") != "2" {
+	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "4" || detail(p, "supported_version") != "3" {
 		t.Errorf("details = %v", p.Details)
 	}
 	if lock != nil {

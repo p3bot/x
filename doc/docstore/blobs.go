@@ -45,7 +45,7 @@ func (s *Stores) fetching(ctx context.Context, rd *reading, read func() (lack, e
 			}
 			fetched[b] = true
 		}
-		err = rd.unreachable(l.st)
+		err = rd.unavailable(l.st)
 		if err == nil {
 			err = s.fetch(ctx, l)
 		}

@@ -110,7 +110,7 @@ func (f *FakeGitHub) refUpdateRule(w http.ResponseWriter, variables json.RawMess
 		f.failf(w, "GraphQL reads of refs outside refs/heads are unsupported (F3): %q", in.Ref)
 		return
 	}
-	if hidden || in.Owner != f.owner || in.Name != f.repo {
+	if hidden || in.Owner != f.Owner() || in.Name != f.Repo() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"data":   map[string]any{"repository": nil},
 			"errors": []map[string]any{{"type": "NOT_FOUND", "path": []string{"repository"}, "message": "Could not resolve to a Repository."}},
@@ -183,7 +183,7 @@ func (f *FakeGitHub) source(r Ruleset) (kind, name string) {
 	if r.Organisation != "" {
 		return "Organization", r.Organisation
 	}
-	return "Repository", f.owner + "/" + f.repo
+	return "Repository", f.Owner() + "/" + f.Repo()
 }
 
 // getBranchRules lists the ruleset rules that match branch's name, whether or

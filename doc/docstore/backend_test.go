@@ -33,7 +33,8 @@ func onEachBackend(t *testing.T, test func(t *testing.T, b *backend)) {
 	t.Run("github", func(t *testing.T) { test(t, newHostedBackend(t)) })
 }
 
-// fakeHost is github.com with a repository for each owner.
+// fakeHost is github.com with a repository for each owner. A moved repository
+// answers at its former owner too, until another takes that owner.
 type fakeHost struct {
 	url string
 	// down drops every request, as a host that cannot be reached.
@@ -56,17 +57,26 @@ func newHostedBackend(t *testing.T) *backend {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/blobs") {
 			h.blobUploads.Add(1)
 		}
-		// A git URL starts with the owner, a REST one with /repos/ and then it, and
-		// a GraphQL request names it in its variables.
+		// A git URL starts with the owner, a REST one with /repos/ and then it, or
+		// with /repositories/ and the repository's id, and a GraphQL request names
+		// the repository's node id or its owner in its variables.
 		owner, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/"), "/")
+		repo := h.repo(owner)
+		if id, ok := strings.CutPrefix(r.URL.Path, "/repositories/"); ok {
+			id, _, _ = strings.Cut(id, "/")
+			repo = h.find(func(f *gittest.FakeGitHub) bool { return f.ID() == id })
+		}
 		if r.URL.Path == "/graphql" {
-			var err error
-			if owner, err = graphQLOwner(r); err != nil {
+			rid, owner, err := graphQLRepo(r)
+			if err != nil {
 				t.Error(err)
 				return
 			}
+			repo = h.repo(owner)
+			if rid != "" {
+				repo = h.find(func(f *gittest.FakeGitHub) bool { return f.NodeID() == rid })
+			}
 		}
-		repo := h.repo(owner)
 		if repo == nil {
 			http.NotFound(w, r)
 			return
@@ -103,12 +113,12 @@ func hostDir(t *testing.T, s *Stores, st Store) string {
 	return dir.(func(string) string)(st.Repo.Owner)
 }
 
-// graphQLOwner reads the owner that a GraphQL request names, by the node id of
-// its repository or by name, and leaves the body to be read again.
-func graphQLOwner(r *http.Request) (string, error) {
+// graphQLRepo reads the repository that a GraphQL request names, by its node id
+// or by its owner, and leaves the body to be read again.
+func graphQLRepo(r *http.Request) (rid, owner string, err error) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	var req struct {
@@ -118,18 +128,48 @@ func graphQLOwner(r *http.Request) (string, error) {
 		} `json:"variables"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
-		return "", err
+		return "", "", err
 	}
-	if owner, _, ok := strings.Cut(strings.TrimPrefix(req.Variables.RID, "R_fake_"), "/"); ok {
-		return owner, nil
-	}
-	return req.Variables.Owner, nil
+	return req.Variables.RID, req.Variables.Owner, nil
 }
 
 func (h *fakeHost) repo(owner string) *gittest.FakeGitHub {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.repos[owner]
+}
+
+// find returns the repository that match picks, or nil.
+func (h *fakeHost) find(match func(*gittest.FakeGitHub) bool) *gittest.FakeGitHub {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, f := range h.repos {
+		if match(f) {
+			return f
+		}
+	}
+	return nil
+}
+
+// move renames or transfers the repository of st to the address of to. Its
+// former owner still reaches it.
+func (h *fakeHost) move(st Store, to Repo) *gittest.FakeGitHub {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f := h.repos[st.Repo.Owner]
+	f.Move(to.Owner, to.Name)
+	h.repos[to.Owner] = f
+	return f
+}
+
+// add makes another repository of files, named repo, the one of owner.
+func (h *fakeHost) add(t *testing.T, owner, repo string, files map[string]string) *gittest.FakeGitHub {
+	t.Helper()
+	f := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{Owner: owner, Repo: repo, Files: files})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.repos[owner] = f
+	return f
 }
 
 // stores is newStores on the backend.

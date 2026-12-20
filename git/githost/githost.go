@@ -58,7 +58,8 @@ type Driver interface {
 	// regular file's content is defined: for a symlink a host may answer the
 	// link's own text or the content of the file it names.
 	ReadBlob(ctx context.Context, commit, path string) ([]byte, bool, error)
-	// RepoInfo reads the default branch and the visibility.
+	// RepoInfo reads the repository's id, its current address, its default
+	// branch, and its visibility.
 	RepoInfo(ctx context.Context) (RepoInfo, error)
 	// PushRule reads whether the host's rules let this token push directly to
 	// the branch ref, a full name under refs/heads/. It writes nothing.

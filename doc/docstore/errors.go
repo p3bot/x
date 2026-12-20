@@ -59,6 +59,10 @@ var (
 	CodeUnregistered = fault.MustDomain("UNREGISTERED", fault.ExitConflict)
 	// CodeTooLarge: an attachment is over the store's size cap.
 	CodeTooLarge = fault.MustDomain("TOO_LARGE", fault.ExitUsage)
+	// CodeRepoReplaced: a hosted store's address on its host holds another
+	// repository than the one the store was registered from. Its reads are served
+	// from the clone, and nothing is fetched from or written to that repository.
+	CodeRepoReplaced = fault.MustDomain("REPO_REPLACED", fault.ExitConflict)
 	// CodeUnhealthy: at least one check of Doctor, or of its caller, is an error.
 	CodeUnhealthy = fault.MustDomain("UNHEALTHY", fault.ExitFailure)
 )
