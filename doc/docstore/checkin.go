@@ -99,15 +99,15 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 	// An interrupted checkin's rebase is all that this one does.
 	if finished != nil {
 		out.CheckoutInfo, out.Rebase = co.info(), finished
-		return out, kept(co, join(s.errRebased(co, *finished), err))
+		return out, s.kept(co, false, join(s.errRebased(co, *finished), err))
 	}
 	if err != nil {
-		return out, kept(co, err)
+		return out, s.kept(co, false, err)
 	}
 	c := &committer{stores: s, rd: rd, edit: e, out: &out}
 	if !e.unchanged() {
 		if err := c.run(ctx); err != nil {
-			return out, kept(co, err)
+			return out, s.kept(co, false, err)
 		}
 	}
 	if out.Commit == "" {
@@ -115,15 +115,15 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 		out.Lock, cost, err = s.releaseLock(ctx, co)
 		out.Cost.Add(cost)
 		if err != nil {
-			return out, kept(co, err)
+			return out, s.kept(co, false, err)
 		}
 		left, conflicts, err := s.endCheckin(ctx, e, "")
 		if left {
 			out.CheckoutInfo = co.info()
-			return out, kept(co, join(s.errChangedSince(co, "", conflicts), err))
+			return out, s.kept(co, true, join(s.errChangedSince(co, "", conflicts), err))
 		}
 		out.Unchanged = err == nil
-		return out, kept(co, err)
+		return out, s.kept(co, true, err)
 	}
 	out.Address, out.New, out.Lock = fileAddress(co.st, e.bodyPath()), false, LockNone
 	if co.rec.Kind == kindConfig {
@@ -154,7 +154,7 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 	if left {
 		out.CheckoutInfo = co.info()
 		// The conflict comes first, as its code is the one to report.
-		return out, kept(co, join(s.errChangedSince(co, out.Commit, conflicts), join(err, indexErr)))
+		return out, s.kept(co, true, join(s.errChangedSince(co, out.Commit, conflicts), join(err, indexErr)))
 	}
 	if err := join(indexErr, err); err != nil {
 		return out, fmt.Errorf("%s is checked in as %s, but not cleanly: %w", co.label(), out.Commit, err)

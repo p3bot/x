@@ -671,10 +671,10 @@ func (s *Stores) Discard(ctx context.Context, p string) (Discarded, error) {
 // endUncommitted releases the checkout's lock, then removes the checkout.
 func (s *Stores) endUncommitted(ctx context.Context, co *checkout) (LockEnd, githost.Cost, error) {
 	end, cost, err := s.releaseLock(ctx, co)
-	if err == nil {
-		err = s.end(ctx, co)
+	if err != nil {
+		return end, cost, s.kept(co, false, err)
 	}
-	return end, cost, kept(co, err)
+	return end, cost, s.kept(co, true, s.end(ctx, co))
 }
 
 func (s *Stores) releaseLock(ctx context.Context, co *checkout) (LockEnd, githost.Cost, error) {
@@ -707,19 +707,36 @@ func (s *Stores) releaseLock(ctx context.Context, co *checkout) (LockEnd, githos
 }
 
 // kept details, on the error of a checkin or discard that failed once its
-// checkout was open, what the operation left in place: the checkout, with its
-// staged row and its lock when it has them. A usage error is left as it is, since its fix is in
-// the checkout's own files, which it plainly keeps, and so is the error of a
-// checkout that another command ended meanwhile, which left nothing.
-func kept(co *checkout, err error) error {
+// checkout was open, what the operation left in place. Before the lock is
+// settled the checkout is whole: its copy, its staged row, and its lock when it
+// has them. After the lock is settled, by a release or by the commit that
+// carried it, no lock is left, and the checkout is left only as far as its
+// record still is, since ending it removes the record last.
+//
+// A usage error is left as it is, since its fix is in the checkout's own files,
+// which it plainly keeps, and so is the error of a checkout that another command
+// ended meanwhile, which left nothing.
+func (s *Stores) kept(co *checkout, settled bool, err error) error {
 	if err == nil || fault.Payload(err).Exit() == fault.ExitUsage || errors.Is(err, errCheckoutEnded) {
 		return err
 	}
+	rec := co.rec
+	if settled {
+		// Read without the store's lock: it reports what is left, and decides
+		// nothing.
+		var readErr error
+		if rec, readErr = s.readRecord(co.st.Key, co.rec.name()); errors.Is(readErr, fs.ErrNotExist) {
+			return err
+		} else if readErr != nil {
+			rec = record{}
+		}
+		rec.Token = ""
+	}
 	parts := []string{"checkout"}
-	if co.rec.StagedRow != "" {
+	if rec.StagedRow != "" {
 		parts = append(parts, "staged row")
 	}
-	if co.rec.Token != "" && !hasCode(err, gitlock.CodeFenced) {
+	if rec.Token != "" && !hasCode(err, gitlock.CodeFenced) {
 		parts = append(parts, "lock")
 	}
 	return amend(err, [2]string{"kept", strings.Join(parts, ", ")})

@@ -1777,3 +1777,42 @@ func writeTemp(t *testing.T, content string) string {
 	writeFile(t, p, content)
 	return p
 }
+
+// An end that fails after the lock is released keeps only what its record still
+// holds, and never reports the lock as kept.
+func TestKeptAfterTheLockIsSettled(t *testing.T) {
+	ends := map[string]func(context.Context, *Stores, string) error{
+		"discard": func(ctx context.Context, s *Stores, p string) error { _, err := s.Discard(ctx, p); return err },
+		"checkin": func(ctx context.Context, s *Stores, p string) error { _, err := s.Checkin(ctx, p); return err },
+	}
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		for name, end := range ends {
+			t.Run(name, func(t *testing.T) {
+				s := b.stores(t)
+				st := b.init(t, s, "scratch", "")
+				commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan\n"})
+				// A checkin with nothing to commit releases the lock, then ends.
+				co := checkOut(t, s, "plan")
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				s.hook(hooks{transact: func(_ githost.Transaction, call func() (string, githost.Usage, error)) (string, githost.Usage, error) {
+					id, usage, err := call()
+					cancel(fault.CodeUpstreamError.New("cut off after the release", "run the command again"))
+					return id, usage, err
+				}})
+				p := wantCode(t, end(ctx, s, co.Path), "UPSTREAM_ERROR", 75)
+				s.unhook()
+				if got := detail(p, "kept"); got != "checkout" {
+					t.Errorf("kept = %q, want only the checkout", got)
+				}
+				if left := locksOf(t, s, st); len(left) > 0 {
+					t.Errorf("locks = %v, want the lock released", left)
+				}
+				if err := end(t.Context(), s, co.Path); err != nil {
+					t.Fatalf("%s again: %v", name, err)
+				}
+				wantNothingLeft(t, s, st)
+			})
+		}
+	})
+}
