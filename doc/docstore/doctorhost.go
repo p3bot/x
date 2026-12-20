@@ -14,6 +14,7 @@ import (
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/doc/internal/access"
 	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/git/githost"
 )
@@ -24,17 +25,17 @@ const leftoverCloneAge = 24 * time.Hour
 
 // hostedHead returns the commit whose content Doctor judges in a hosted store:
 // the head of its host's default branch, or the clone's head when the host
-// fails, which is then e.hostErr. Doctor adds only objects to the clone, by id,
-// with no lock: it reads one fixed commit, and objects are addressed by content.
+// fails or the clone cannot take the head's content. Doctor adds only objects
+// to the clone, by id, with no lock: it reads one fixed commit, and objects are
+// addressed by content.
 func (d *doctor) hostedHead(ctx context.Context, e *exam) (string, error) {
-	head, hostErr, err := d.reachHead(ctx, e)
-	if err != nil || hostErr == nil {
+	head, missed, err := d.reachHead(ctx, e)
+	if err != nil || !missed {
 		return head, err
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	e.hostErr = hostErr
 	st, r := e.st, d.stores.repo(e.st)
 	if head, err = r.head(ctx); err != nil {
 		return "", fmt.Errorf("store %s: %w", st.AddressName, err)
@@ -69,41 +70,52 @@ const (
 
 // reachHead reads the head of a hosted store's default branch from its host, and
 // gives the clone the commit, its config.cue, and its rows, in one fetch each.
-// hostErr is why the host could not give the head or its content, and err a
-// failure of the clone.
-func (d *doctor) reachHead(ctx context.Context, e *exam) (head string, hostErr, err error) {
+// missed reports that it did not, and records why: e.hostErr when the host
+// could not give the head or its content, or e.cloneErr when the clone could not
+// take that content. err is a failure to read the clone.
+func (d *doctor) reachHead(ctx context.Context, e *exam) (head string, missed bool, err error) {
 	s, st := d.stores, e.st
 	r := s.repo(st)
 	if cause, ok := d.unreached[st.Repo.Host]; ok {
-		e.failedAt = stepSkipped
-		return "", cause, nil
+		e.failedAt, e.hostErr = stepSkipped, cause
+		return "", true, nil
 	}
 	host, err := s.hostedRepo(ctx, st)
 	if err != nil {
-		return "", err, nil
+		e.failedAt, e.hostErr = stepHead, err
+		return "", true, nil
 	}
 	at, err := s.hostHead(ctx, st, host, s.headWait)
 	if err != nil {
 		d.markHost(st, err)
-		return "", err, nil
+		e.failedAt, e.hostErr = stepHead, err
+		return "", true, nil
 	}
 	// The checks that follow ask the host about the repository where it is now.
 	if at.moved(st) {
 		e.movedTo = at.repo
 		if host, err = s.gitHubRepo(ctx, at.repo); err != nil {
-			return "", err, nil
+			e.failedAt, e.hostErr = stepHead, err
+			return "", true, nil
 		}
+	}
+	fetchFailed := func(err error) {
+		if hasCode(err, githost.CodeCloneUnwritable) {
+			// The host answered, so its own checks still run.
+			e.cloneErr, e.host, e.atHost = err, host, at
+			return
+		}
+		d.markHost(st, err)
+		e.failedAt, e.hostErr = stepFetch, err
 	}
 	held, err := r.heldCommits(ctx, at.head)
 	if err != nil {
-		return "", nil, fmt.Errorf("store %s: %w", st.AddressName, err)
+		return "", false, fmt.Errorf("store %s: %w", st.AddressName, err)
 	}
 	if !held[at.head] {
 		if err := host.FetchCommits(ctx, r.dir, []string{at.head}); err != nil {
-			// A fetch writes into the clone, so its failure says nothing of the
-			// host's other stores.
-			e.failedAt = stepFetch
-			return "", s.hostError(st, err), nil
+			fetchFailed(s.hostError(st, err))
+			return "", true, nil
 		}
 	}
 	err = s.fetching(ctx, nil, func() (lack, error) {
@@ -114,14 +126,14 @@ func (d *doctor) reachHead(ctx context.Context, e *exam) (head string, hostErr, 
 		return lack{st: st, files: files}, err
 	})
 	if failed, ok := errors.AsType[*fetchError](err); ok {
-		e.failedAt = stepFetch
-		return "", failed.err, nil
+		fetchFailed(failed.err)
+		return "", true, nil
 	}
 	if err != nil {
-		return "", nil, err
+		return "", false, err
 	}
 	e.host, e.atHost = host, at
-	return at.head, nil, nil
+	return at.head, false, nil
 }
 
 // judgedFiles returns the files at head whose content Doctor reads: config.cue,
@@ -226,17 +238,15 @@ func (d *doctor) checkMoved(e *exam) []CheckResult {
 	}}
 }
 
-// hostFailed is the result of a head that could not be read or fetched. The
-// store's content was then judged at its clone's head.
+// hostFailed is the result of a head that the host could not give, or whose
+// content it could not give. The store's content was then judged at its clone's
+// head.
 func (d *doctor) hostFailed(e *exam) CheckResult {
 	name := e.st.AddressName
 	if !hostIncomplete(e.hostErr) {
 		return fromError(name, e.hostErr)
 	}
-	judged := "so the store was judged at its clone's head"
-	if e.partial {
-		judged = "and the store's documents were not judged, as its clone lacks some of their content"
-	}
+	judged := e.judgedAtClone()
 	synced := "the clone has never been synced"
 	if !e.synced.IsZero() {
 		synced = "the clone last synced at " + e.synced.UTC().Format(time.RFC3339)
@@ -512,4 +522,29 @@ func (d *doctor) checkLeftoverClones() []CheckResult {
 		}
 	}
 	return out
+}
+
+// checkCloneFetch is the result of a fetch of the host's head that git could not
+// write into a hosted store's clone, unless the check of the clone's directories
+// already reported objects/pack, the directory such a fetch writes.
+func (d *doctor) checkCloneFetch(e *exam) []CheckResult {
+	if e.cloneErr == nil {
+		return nil
+	}
+	pack := filepath.Join(d.stores.layout.repoDir(e.st.Key), "objects", "pack")
+	if d.unwritable[access.Existing(pack)] {
+		return nil
+	}
+	r := fromError(e.st.AddressName, e.cloneErr)
+	r.Problem += "; " + e.judgedAtClone()
+	return []CheckResult{r}
+}
+
+// judgedAtClone says what was judged of a hosted store whose clone was not
+// brought to its host's head.
+func (e *exam) judgedAtClone() string {
+	if e.partial {
+		return "and the store's documents were not judged, as its clone lacks some of their content"
+	}
+	return "so the store was judged at its clone's head"
 }

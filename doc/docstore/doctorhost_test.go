@@ -490,20 +490,111 @@ func TestDoctorAsksAnUnreachableHostNothingMore(t *testing.T) {
 }
 
 // A fetch writes into one store's clone, so its failure leaves the host asked
-// for the others.
+// for the others, and the clone's directory is the one result for it, which says
+// what the run judged instead.
 func TestDoctorOfACloneThatCannotTakeAFetch(t *testing.T) {
+	for name, judged := range map[string]string{
+		"whole":   "so the store was judged at its clone's head",
+		"partial": "the store's documents were not judged, as its clone lacks some of their content",
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newHostedBackend(t)
+			s := b.stores(t)
+			one := b.init(t, s, "one", "")
+			b.init(t, s, "two", "")
+			clone := s.layout.repoDir(one.Key)
+			if name == "partial" {
+				// A blobless clone lacks the row's content until a read fetches it.
+				b.commit(t, s, one, map[string]string{planFile: "plan\n", rowPath(t, idA): "order: \"a0\"\n"})
+			}
+			hostCommit(t, b, one, map[string]string{planFile: "later\n"})
+			pack := filepath.Join(clone, "objects", "pack")
+			chmod(t, pack, 0o555)
+			h := doctorOf(t, s)
+			wantCodes(t, h, CheckStoreUnwritable)
+			wantHolds(t, "problem", resultOf(t, h, CheckStoreUnwritable).Problem, pack, "every sync needs",
+				"this run's fetch of the host's head failed on it", judged)
+			if two := h.Stores[1]; two.Store.Name != "two" || len(two.Results) != 0 {
+				t.Errorf("store two = %+v, want it judged at the host's head with no results", two)
+			}
+		})
+	}
+}
+
+// A fetch that git could not write is its own result when the directory check
+// found another cause, which is not what the fetch writes.
+func TestDoctorOfAFetchTheCloneCannotTakeBesideAnotherDirectory(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	st := b.init(t, s, "team", "")
+	hostCommit(t, b, st, map[string]string{planFile: "plan\n"})
+	clone := s.layout.repoDir(st.Key)
+	locks := filepath.Join(clone, "refs", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, locks, 0o555)
+	s.hook(hooks{fetchCommits: func() error {
+		return githost.CodeCloneUnwritable.New("git could not write the repository on this machine: No space left on device", "")
+	}})
+	h := doctorOf(t, s)
+	wantCodes(t, h, CheckStoreUnwritable, githost.CodeCloneUnwritable.String())
+	wantHolds(t, "problem", resultOf(t, h, CheckStoreUnwritable).Problem, locks)
+	r := resultOf(t, h, githost.CodeCloneUnwritable.String())
+	if r.Level != LevelError || r.Subject != "team" {
+		t.Errorf("result = %+v", r)
+	}
+	wantHolds(t, "fix", r.Fix, clone, "free space")
+	wantHolds(t, "problem", r.Problem, "No space left on device", "so the store was judged at its clone's head")
+	if p := resultOf(t, h, CheckStoreUnwritable).Problem; strings.Contains(p, "fetch") {
+		t.Errorf("the check of %s blames it for the fetch: %s", locks, p)
+	}
+}
+
+// A fetch of the head's content that git could not write is the clone's result,
+// not the host's, which is still asked for the other store.
+func TestDoctorOfACloneThatCannotTakeTheHeadsContent(t *testing.T) {
+	b := newHostedBackend(t)
+	s := b.stores(t)
+	one := b.init(t, s, "one", "")
+	b.init(t, s, "two", "")
+	fetchCommit(t, s, one, hostCommit(t, b, one, map[string]string{planFile: "plan\n", rowPath(t, idA): "order: \"a0\"\n"}))
+	asked, probed := 0, 0
+	s.hook(hooks{
+		repoInfo:   func() error { asked++; return nil },
+		probeWrite: func() error { probed++; return nil },
+		fetch: func([]string, func() error) error {
+			return githost.CodeCloneUnwritable.New("git could not write the repository on this machine: No space left on device", "")
+		},
+	})
+	h := doctorOf(t, s)
+	wantCodes(t, h, githost.CodeCloneUnwritable.String())
+	wantHolds(t, "fix", resultOf(t, h, githost.CodeCloneUnwritable.String()).Fix, s.layout.repoDir(one.Key))
+	if asked != 2 || probed != 2 {
+		t.Errorf("the host was asked for %d heads and %d write probes, want both for each store", asked, probed)
+	}
+}
+
+// A fetch that the host could not answer stops the host being asked for the
+// other stores, as a head it could not give does.
+func TestDoctorAsksAHostWhoseFetchFailedNothingMore(t *testing.T) {
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	one := b.init(t, s, "one", "")
 	b.init(t, s, "two", "")
 	hostCommit(t, b, one, map[string]string{planFile: "plan\n"})
-	objects := filepath.Join(s.layout.repoDir(one.Key), "objects")
-	chmod(t, objects, 0o500)
-	chmod(t, filepath.Join(objects, "pack"), 0o500)
+	asked := 0
+	s.hook(hooks{
+		repoInfo: func() error { asked++; return nil },
+		fetchCommits: func() error {
+			return fault.CodeUpstreamError.New("the host is down", "run the command again")
+		},
+	})
 	h := doctorOf(t, s)
-	wantCodes(t, h, CheckStoreUnwritable, CheckIncomplete)
-	wantHolds(t, "problem", resultOf(t, h, CheckIncomplete).Problem, "could not be fetched into the clone")
-	if two := h.Stores[1]; two.Store.Name != "two" || len(two.Results) != 0 {
-		t.Errorf("store two = %+v, want it judged at the host's head with no results", two)
+	wantCodes(t, h, CheckIncomplete, CheckIncomplete)
+	if asked != 1 {
+		t.Errorf("the host was asked for a head %d times, want once", asked)
 	}
+	wantHolds(t, "problem", h.Stores[0].Results[0].Problem, "could not be fetched into the clone", "the host is down")
+	wantHolds(t, "problem", h.Stores[1].Results[0].Problem, "was not asked", "the host is down")
 }

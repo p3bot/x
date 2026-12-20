@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/git/githost"
 	"github.com/p3bot/x/internal/gittest"
 )
@@ -98,4 +99,52 @@ func TestGitHubCancelledCloneAndFetchLeaveNoProcess(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFetchIntoAnUnwritableCloneIsCloneUnwritable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a directory whatever its mode")
+	}
+	eachRemote(t, gittest.ContractFiles, func(t *testing.T, r remote) {
+		dir := mustClone(t, r.host)
+		first := gittest.Run(t, r.dir, "rev-parse", "main")
+		head := extend(t, r.dir, first, "main", "docs/new.md", "new\n")
+		pack := filepath.Join(dir, "objects", "pack")
+		if err := os.Chmod(pack, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(pack, 0o755) })
+		before := len(r.trace.names())
+
+		err := r.host.FetchCommits(t.Context(), dir, []string{head})
+		wantCode(t, err, "CLONE_UNWRITABLE")
+		p := fault.Payload(err)
+		if p.RetryAfter != "" || !strings.Contains(p.Message, pack) || fault.ExitCode(err) != fault.ExitConfig {
+			t.Errorf("payload = %+v, exit %d; want git's message naming %s, exit %d, and no retry", p, fault.ExitCode(err), pack, fault.ExitConfig)
+		}
+		if runs := r.trace.names()[before:]; len(runs) != 1 {
+			t.Errorf("git runs = %v, want one", runs)
+		}
+	})
+}
+
+func TestCloneIntoAnUnwritableDirectoryIsCloneUnwritable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a directory whatever its mode")
+	}
+	eachRemote(t, gittest.ContractFiles, func(t *testing.T, r remote) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		err := r.host.Clone(t.Context(), dir)
+		wantCode(t, err, "CLONE_UNWRITABLE")
+		if p := fault.Payload(err); p.RetryAfter != "" {
+			t.Errorf("payload = %+v, want no retry", p)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Errorf("the clone directory holds %v, %v; want it empty", entries, err)
+		}
+	})
 }

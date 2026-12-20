@@ -1025,6 +1025,39 @@ func (failingClone) Clone(_ context.Context, dir string) error {
 	return errors.Join(errors.New("cut off"), os.WriteFile(filepath.Join(dir, "partial"), nil, 0o600))
 }
 
+// A clone that git could not write names the directory of the stores' clones,
+// as its own is gone once the command fails, and the init pushes nothing.
+func TestRegisterAndInitOfACloneThatCannotBeWritten(t *testing.T) {
+	for name, run := range map[string]func(*Stores) error{
+		"register": func(s *Stores) error { _, err := s.Register(t.Context(), hostedAddress, ""); return err },
+		"init": func(s *Stores) error {
+			_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"main.go": "x"}
+			if name == "register" {
+				files = map[string]string{configPath: teamConfig}
+			}
+			fake, s := hostedStores(t, files)
+			head, before := hostHead(t, fake), hostedSnapshot(t, s.layout)
+			s.wrapDriver = func(d githost.Driver) githost.Driver { return unwritableClone{d} }
+			p := wantCode(t, run(s), "CLONE_UNWRITABLE", 78)
+			wantHolds(t, "fix", p.Fix, s.layout.reposDir(), "free space")
+			if hostHead(t, fake) != head || !reflect.DeepEqual(before, hostedSnapshot(t, s.layout)) {
+				t.Error("the failed command pushed or changed the Layout")
+			}
+		})
+	}
+}
+
+type unwritableClone struct{ githost.Driver }
+
+func (unwritableClone) Clone(context.Context, string) error {
+	return githost.CodeCloneUnwritable.New("git could not write the repository on this machine: No space left on device", "")
+}
+
 func TestHostedFixesWithoutAVocabulary(t *testing.T) {
 	fake, s := hostedStores(t, map[string]string{"main.go": "x"})
 	s.settings.Vocabulary = Vocabulary{}

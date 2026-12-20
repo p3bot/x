@@ -26,6 +26,8 @@ type dirCheck struct {
 // one purpose.
 type storeArea struct {
 	code, root, need string
+	// cost is what this run lost to a directory it could not write, or "".
+	cost string
 }
 
 // checkStoreDirs checks the directories that only commands on this store write.
@@ -38,23 +40,23 @@ func (d *doctor) checkStoreDirs(e *exam) (machine, store []CheckResult) {
 	switch {
 	case e.st.hosted():
 		// Every sync writes the clone, so a store that is read-only here needs it.
-		c.repository(storeArea{CheckStoreUnwritable, l.repoDir(key), "every sync needs"})
+		c.repository(storeArea{code: CheckStoreUnwritable, root: l.repoDir(key), need: "every sync needs"})
 	case !e.settings.ReadOnly:
-		c.repository(storeArea{CheckStoreUnwritable, l.repoDir(key), edits})
+		c.repository(storeArea{code: CheckStoreUnwritable, root: l.repoDir(key), need: edits})
 	}
 	if !e.settings.ReadOnly {
-		records := storeArea{CheckStoreUnwritable, l.recordsDir(key), edits}
+		records := storeArea{code: CheckStoreUnwritable, root: l.recordsDir(key), need: edits}
 		for _, dir := range []string{l.recordsDir(key), l.checkoutsDir(key), l.claimsDir(key)} {
 			c.judge(records, dir)
 		}
 		c.tree(records, filepath.Join(l.recordsDir(key), "staged"), 1)
 		c.tree(records, l.scratchDir(key), 1)
 		copies := filepath.Join(l.copiesRoot(), key)
-		c.tree(storeArea{CheckAgentRootUnwritable, copies, "checkouts need"}, copies, 2)
+		c.tree(storeArea{code: CheckAgentRootUnwritable, root: copies, need: "checkouts need"}, copies, 2)
 	}
 	// A read copies an attachment out, so a store that is read-only here needs it.
 	reads := l.readsDir(key)
-	c.tree(storeArea{CheckAgentRootUnwritable, reads, "copies made for reading need"}, reads, 1)
+	c.tree(storeArea{code: CheckAgentRootUnwritable, root: reads, need: "copies made for reading need"}, reads, 1)
 	return c.machine, c.store
 }
 
@@ -72,6 +74,12 @@ func (c *dirCheck) repository(a storeArea) {
 			c.judge(a, filepath.Join(objects, name))
 		}
 	}
+	// A fetch into a partial clone writes a pack, and no loose object.
+	pack := a
+	if c.e.cloneErr != nil {
+		pack.cost = "this run's fetch of the host's head failed on it, " + c.e.judgedAtClone()
+	}
+	c.judge(pack, filepath.Join(objects, "pack"))
 	for _, ref := range []string{"refs", "refs/heads", "refs/locks"} {
 		c.judge(a, filepath.Join(a.root, filepath.FromSlash(ref)))
 	}
@@ -125,6 +133,9 @@ func (c *dirCheck) judge(a storeArea, dir string) bool {
 		Level: LevelError, Code: a.code, Subject: c.e.st.AddressName,
 		Problem: fmt.Sprintf("this user cannot write files in %s, which %s: %v", at, a.need, err),
 		Fix:     "ask the user to make " + at + " writable",
+	}
+	if a.cost != "" {
+		r.Problem += "; " + a.cost
 	}
 	// at is dir or a parent of it, so one outside the store's root is above it.
 	if rel, err := filepath.Rel(a.root, at); err != nil || !filepath.IsLocal(rel) {

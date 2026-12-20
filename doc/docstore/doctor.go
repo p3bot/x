@@ -413,10 +413,14 @@ type exam struct {
 	// movedTo is the address the host has a hosted store's repository under,
 	// when that is not its entry's, or the zero Repo.
 	movedTo Repo
-	// hostErr is why a hosted store's content was judged at its clone's head,
-	// and failedAt the step that stopped.
+	// hostErr is why a hosted store's content was judged at its clone's head
+	// when its host failed, and failedAt the step that stopped.
 	hostErr  error
 	failedAt hostStep
+	// cloneErr is CLONE_UNWRITABLE when the host's head was read but its clone
+	// could not take the head's content, which was then judged at its clone's
+	// head.
+	cloneErr error
 	// hostLost is why a hosted store's host stopped answering after it gave the
 	// head, which stops every later check that asks it.
 	hostLost error
@@ -429,7 +433,7 @@ type exam struct {
 }
 
 func (e *exam) failed() bool {
-	return e.unread != nil || e.hostErr != nil || e.locksErr != nil || len(e.records) > 0
+	return e.unread != nil || e.hostErr != nil || e.cloneErr != nil || e.locksErr != nil || len(e.records) > 0
 }
 
 // read reads a store once. Its checkouts come before its locks, so that a
@@ -480,6 +484,7 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 		out = append(out, d.checkIdentity(ctx, e.settings.Identity, name)...)
 	}
 	out = append(out, d.checkHost(ctx, e)...)
+	out = append(out, d.checkCloneFetch(e)...)
 	if e.hostLost != nil {
 		out = append(out, CheckResult{
 			Level: LevelWarning, Code: CheckIncomplete, Subject: name,

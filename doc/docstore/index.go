@@ -85,7 +85,7 @@ func (ses *session) serve(ctx context.Context, st Store) error {
 // never indexed has nothing to serve.
 func (ses *session) refresh(ctx context.Context, st Store) error {
 	err := ses.update(ctx, st)
-	if _, unreached := errors.AsType[*fetchError](err); !unreached || ctx.Err() != nil {
+	if _, failed := errors.AsType[*fetchError](err); !failed || ctx.Err() != nil {
 		return err
 	}
 	built, builtErr := ses.index.Built(ctx, st.Key)

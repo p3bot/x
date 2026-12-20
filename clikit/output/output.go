@@ -50,12 +50,12 @@ func New(stdout, stderr io.Writer, m mode.Modes) *Output {
 }
 
 // Data writes a successful result. In text mode v is a Page or *Page, a
-// TextRenderer, a []string written one per line, or nil for no output, and
-// each warning follows on stderr unless quiet. With JSON on, v and the
-// warnings form one envelope on stdout. It returns rendering and write
-// failures, so a lost result never exits 0.
+// Record or *Record, any other TextRenderer, a []string written one per line,
+// or nil for no output, and each warning follows on stderr unless quiet. With
+// JSON on, v and the warnings form one envelope on stdout. It returns
+// rendering and write failures, so a lost result never exits 0.
 func (o *Output) Data(v any, warnings ...fault.WarningPayload) error {
-	v = derefPage(v)
+	v = deref(v)
 	if o.modes.JSON() {
 		return o.writeEnvelope(okEnvelope(v, warnings))
 	}
@@ -68,10 +68,16 @@ func (o *Output) Data(v any, warnings ...fault.WarningPayload) error {
 	return nil
 }
 
-// derefPage turns a *Page into the Page it points to, or nil, so the
-// renderers see one form.
-func derefPage(v any) any {
-	if p, ok := v.(*Page); ok {
+// deref turns a *Page or *Record into the value it points to, or nil, so the
+// renderers see one form and a pointer never bypasses their special cases.
+func deref(v any) any {
+	switch p := v.(type) {
+	case *Page:
+		if p == nil {
+			return nil
+		}
+		return *p
+	case *Record:
 		if p == nil {
 			return nil
 		}
@@ -86,6 +92,8 @@ func (o *Output) renderText(v any) error {
 		return nil
 	case Page:
 		return o.renderPage(t)
+	case Record:
+		return o.renderRecord(t)
 	case TextRenderer:
 		return t.RenderText(o.stdout)
 	case []string:
@@ -119,6 +127,19 @@ func (o *Output) renderPage(p Page) error {
 	return err
 }
 
+// renderRecord writes the record, and with named fields its response flags
+// to stderr, so the TSV stays pure. Like a page's indicator they are part of
+// the result: they ignore quiet and their write error is returned.
+func (o *Output) renderRecord(r Record) error {
+	if err := r.RenderText(o.stdout); err != nil {
+		return err
+	}
+	if !r.Fields.Explicit() {
+		return nil
+	}
+	return writeAligned(o.stderr, r.flagRows(), 1)
+}
+
 // Err writes err's payload and returns an error that wraps err, fixes the
 // exit code at fault.ExitCode(err), and is marked printed. An exit code
 // already fixed in err's chain, such as 128+signum, stands; otherwise the
@@ -144,7 +165,7 @@ func (o *Output) Err(err error) error {
 	}
 	p := fault.Payload(err)
 	v, warnings, _ := fault.Result(err)
-	v = derefPage(v)
+	v = deref(v)
 	if o.modes.JSON() {
 		written, encodedDetail, writeErr := o.writeErrorEnvelope(p, v, warnings)
 		if !written {

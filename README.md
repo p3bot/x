@@ -19,7 +19,7 @@ clikit packages:
 | --- | --- |
 | `clikit/fault` | Exit code constants, the error and warning payloads with their details, `ErrorPayload.Warning` to report an error as a warning, the canonical error-code table, the coded-error interfaces, `fault.Ambiguous` for an input that matches more than one item, `fault.Rollup` to roll a multi-item command's failures into one error, `fault.WithResult` to carry a partial result on an error, and `fault.ExitCode(err)` for `main` |
 | `clikit/mode` | Detection of interactive, decorated, animated, and debug modes from flags and the environment, and the colour switch for `fatih/color` |
-| `clikit/output` | An `Output` value per invocation that writes results, errors, warnings, notices, hints, and progress in text or JSON, and an error together with the result it carries |
+| `clikit/output` | An `Output` value per invocation that writes results, errors, warnings, notices, hints, and progress in text or JSON, and an error together with the result it carries; a `Record` result can carry response flags such as `existing: true` or `dry_run: true`, which are never fields, stay out of the `--fields` selection, and go to stderr when fields are named |
 | `clikit/interrupt` | `interrupt.Run` for `main`: a context cancelled by SIGINT or SIGTERM, a second signal that kills, and the 128+signum exit code; `interrupt.Outcome` so an interrupted run reports `INTERRUPTED` |
 | `clikit/duration` | Parse and format the duration grammar (`30s`, `1h30m`, `7d`, `0`), and a flag value for cobra/pflag |
 | `clikit/version` | The reported version from a CLI's ldflags value or the module build info, plus the VCS revision and time for diagnostics |

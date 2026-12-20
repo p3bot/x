@@ -17,10 +17,10 @@ import (
 type lack struct {
 	st    Store
 	files []treeFile
-	// wanted is files the read can do without when the host cannot give them.
+	// wanted is files the read can do without when they cannot be fetched.
 	wanted []treeFile
-	// spare is told why, when a fetch of wanted alone fails for want of the
-	// host, and the read then runs again without them.
+	// spare is told why, when a fetch of wanted alone fails as a *fetchError,
+	// and the read then runs again without them.
 	spare func(cause error)
 }
 
@@ -49,7 +49,7 @@ func (s *Stores) fetching(ctx context.Context, rd *reading, read func() (lack, e
 		if err == nil {
 			err = s.fetch(ctx, l)
 		}
-		if _, unreached := errors.AsType[*fetchError](err); unreached && len(l.files) == 0 && l.spare != nil && ctx.Err() == nil {
+		if _, failed := errors.AsType[*fetchError](err); failed && len(l.files) == 0 && l.spare != nil && ctx.Err() == nil {
 			l.spare(err)
 			continue
 		}
@@ -109,8 +109,8 @@ func (r repo) lacking(ctx context.Context, files []treeFile) ([]treeFile, error)
 }
 
 // fetch fetches what l lacks in one batch. The caller holds no lock. A failure
-// for want of the host is a *fetchError, which a read can serve an older commit
-// despite.
+// of the host or of the clone is a *fetchError, which a read can serve an older
+// commit despite.
 func (s *Stores) fetch(ctx context.Context, l lack) error {
 	st := l.st
 	host, err := s.hostedRepo(ctx, st)
@@ -133,10 +133,11 @@ func (s *Stores) fetch(ctx context.Context, l lack) error {
 	if missing, ok := errors.AsType[*githost.MissingObjectError](err); ok {
 		return s.errLostBlob(st, files, missing)
 	}
-	return &fetchError{fmt.Errorf("fetch the content of store %s: %w", st.AddressName, repoError(st.Repo, err))}
+	return &fetchError{fmt.Errorf("fetch the content of store %s: %w", st.AddressName, cloneError(st.Repo, s.layout.repoDir(st.Key), err))}
 }
 
-// fetchError is a fetch that failed for want of the host.
+// fetchError is a failed fetch that a read can serve older content despite: the
+// host could not give the content, or the clone could not take it.
 type fetchError struct{ err error }
 
 func (e *fetchError) Error() string { return e.err.Error() }

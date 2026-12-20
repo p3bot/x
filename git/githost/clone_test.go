@@ -280,6 +280,77 @@ func TestLocalCloneOfAMissingRepository(t *testing.T) {
 	wantCode(t, h.Clone(t.Context(), t.TempDir()), "NOT_FOUND")
 }
 
+func TestFailureToWriteTheCloneIsCloneUnwritable(t *testing.T) {
+	classifiers := map[string]func(error) error{"github": githost.ClassifyFetch, "local": githost.ClassifyLocal}
+	exit := func(stderr string) *gitcli.ExitError {
+		return &gitcli.ExitError{Args: []string{"fetch"}, ExitCode: 128, Stderr: stderr}
+	}
+	// Each stderr, and the line of it the message keeps.
+	for stderr, line := range map[string]string{
+		"fatal: Unable to create temporary file '/c/objects/pack/tmp_pack_XXXXXX': Permission denied\nfatal: index-pack failed": "fatal: Unable to create temporary file '/c/objects/pack/tmp_pack_XXXXXX': Permission denied",
+		"error: insufficient permission for adding an object to repository database ./objects":                                  "error: insufficient permission for adding an object to repository database ./objects",
+		"fatal: cannot copy '/usr/share/git-core/templates/description' to '/c/description': Permission denied":                 "fatal: cannot copy '/usr/share/git-core/templates/description' to '/c/description': Permission denied",
+		"fatal: write error: No space left on device":                                                                           "fatal: write error: No space left on device",
+		"error: unable to write file: Read-only file system":                                                                    "error: unable to write file: Read-only file system",
+		"fatal: sha1 file '/c/objects/pack/tmp_idx' write error: Disk quota exceeded":                                           "fatal: sha1 file '/c/objects/pack/tmp_idx' write error: Disk quota exceeded",
+		"remote: Enumerating objects: 3, done.\n  fatal: Unable to create temporary file '/c/x': Permission denied":             "fatal: Unable to create temporary file '/c/x': Permission denied",
+	} {
+		for name, classify := range classifiers {
+			want := exit(stderr)
+			err := classify(want)
+			wantCode(t, err, "CLONE_UNWRITABLE")
+			if got, ok := errors.AsType[*gitcli.ExitError](err); !ok || got != want {
+				t.Errorf("%s: %v does not wrap git's exit", name, err)
+			}
+			p := fault.Payload(err)
+			if !strings.HasSuffix(p.Message, ": "+line) || p.RetryAfter != "" || !strings.Contains(p.Fix, "writable") {
+				t.Errorf("%s: payload = %+v, want git's %q and no retry", name, p, line)
+			}
+			if code := fault.ExitCode(err); code != fault.ExitConfig {
+				t.Errorf("%s: exit code = %d, want %d", name, code, fault.ExitConfig)
+			}
+		}
+	}
+	// The host's own failure to write, and failures that are not one to write.
+	for _, stderr := range []string{
+		"remote: fatal: Unable to create temporary file '/srv/r.git/objects/x': No space left on device\nfatal: the remote end hung up unexpectedly",
+		"fatal: remote error: upload-pack: write error: No space left on device",
+		"remote: error: insufficient permission for adding an object to repository database ./objects",
+		"fatal: the remote end hung up unexpectedly",
+		"fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com",
+	} {
+		for name, classify := range classifiers {
+			if err := classify(exit(stderr)); codeOf(err) == "CLONE_UNWRITABLE" {
+				t.Errorf("%s: %q = %v", name, stderr, err)
+			}
+		}
+	}
+	// A push writes nothing in the repository it pushes from.
+	push := &gitcli.ExitError{Args: []string{"push"}, ExitCode: 1, Stderr: "fatal: write error: No space left on device"}
+	if err := githost.ClassifyPush(push); codeOf(err) == "CLONE_UNWRITABLE" {
+		t.Errorf("push = %v", err)
+	}
+}
+
+// A clone that git cannot write fails a retry too, so its own line wins over a
+// rate limit or a refusal in the same stderr.
+func TestCloneUnwritableComesBeforeTheHostsFailures(t *testing.T) {
+	for _, host := range []string{
+		"fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 429",
+		"fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403",
+	} {
+		stderr := "fatal: write error: No space left on device\n" + host
+		err := githost.ClassifyFetch(&gitcli.ExitError{Args: []string{"fetch"}, ExitCode: 128, Stderr: stderr})
+		wantCode(t, err, "CLONE_UNWRITABLE")
+	}
+	missing := strings.Repeat("1", 40)
+	err := githost.ClassifyFetch(&gitcli.ExitError{Args: []string{"fetch"}, ExitCode: 128,
+		Stderr: "fatal: remote error: upload-pack: not our ref " + missing + "\nfatal: write error: No space left on device"})
+	if _, ok := errors.AsType[*githost.MissingObjectError](err); !ok {
+		t.Errorf("%v does not name the missing id, which comes first", err)
+	}
+}
+
 func TestGitHubCloneAndFetchFailures(t *testing.T) {
 	// A wait of a minute is past this deadline, so a rate limit returns at once.
 	const deadline = 30 * time.Second

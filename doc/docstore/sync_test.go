@@ -3,6 +3,7 @@ package docstore
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/git/githost"
 	"github.com/p3bot/x/internal/gittest"
 )
 
@@ -249,6 +251,68 @@ func TestSyncOfLocalAndHostedStores(t *testing.T) {
 	b.host.down.Store(true)
 	if got := body(t, s, "crew:crew"); got != "crew\n" {
 		t.Errorf("crew body = %q", got)
+	}
+}
+
+// A clone that git cannot write fails its own store's sync, not its host's: the
+// other store on that host still syncs in the same read, after it.
+func TestReadOfACloneThatCannotTakeAFetch(t *testing.T) {
+	b, s, team, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
+	crew := b.init(t, s, "crew", "")
+	listAll(t, s)
+	hostCommit(t, b, crew, map[string]string{idB + "-crew.md": "crew\n"})
+	hostCommit(t, b, team, map[string]string{idC + "-fresh.md": "fresh\n"})
+	clone := s.layout.repoDir(crew.Key)
+	chmod(t, filepath.Join(clone, "objects", "pack"), 0o555)
+	clock.add(DefaultSyncTTL)
+	page, err := s.Search(t.Context(), SearchRequest{Terms: "fresh"})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Store != team {
+		t.Fatalf("Search = %+v, %v; want team's new document", page, err)
+	}
+	if rec := lastSync(t, s, team); !rec.Synced.Equal(clock.now()) {
+		t.Errorf("team last synced at %v, want %v", rec.Synced, clock.now())
+	}
+	n := wantNotice(t, page.Notices, crew, syncedAt, "")
+	p := wantCode(t, n.Cause, "CLONE_UNWRITABLE", 78)
+	wantHolds(t, "fix", p.Fix, clone, "free space")
+	if n.Commit != headOf(t, s, crew) {
+		t.Errorf("notice = %+v, want crew served at its clone's head", n)
+	}
+}
+
+// A clone that cannot take the content of the head it synced to serves the
+// commit its index was built at, and leaves the host asked for its other store.
+func TestReadOfACloneThatCannotTakeTheHeadsContent(t *testing.T) {
+	b, s, team, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
+	crew := b.init(t, s, "crew", "")
+	b.commit(t, s, crew, map[string]string{idB + "-crew.md": "crew\n"})
+	listAll(t, s)
+	indexed := headOf(t, s, crew)
+	hostCommit(t, b, crew, map[string]string{idB + "-crew.md": "changed\n"})
+	hostCommit(t, b, team, map[string]string{idC + "-fresh.md": "fresh\n"})
+	lost := b.blobs(t, s, crew, idB+"-crew.md")
+	s.hook(hooks{fetch: func(ids []string, call func() error) error {
+		if slices.Contains(ids, lost[0]) {
+			return githost.CodeCloneUnwritable.New("git could not write the repository on this machine: No space left on device", "")
+		}
+		return call()
+	}})
+	clock.add(DefaultSyncTTL)
+	page, err := s.Search(t.Context(), SearchRequest{Terms: "fresh"})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Store != team {
+		t.Fatalf("Search = %+v, %v; want team's new document", page, err)
+	}
+	if rec := lastSync(t, s, team); !rec.Synced.Equal(clock.now()) {
+		t.Errorf("team last synced at %v, want %v", rec.Synced, clock.now())
+	}
+	if len(page.Notices) != 1 {
+		t.Fatalf("notices = %+v, want one of crew", page.Notices)
+	}
+	n := page.Notices[0]
+	p := wantCode(t, n.Cause, "CLONE_UNWRITABLE", 78)
+	wantHolds(t, "fix", p.Fix, s.layout.repoDir(crew.Key), "free space")
+	if n.Store.Key != crew.Key || n.Commit != indexed {
+		t.Errorf("notice = %+v, want crew served at %s, where its index was built", n, indexed)
 	}
 }
 

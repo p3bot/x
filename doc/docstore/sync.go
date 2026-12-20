@@ -399,13 +399,14 @@ func (s *Stores) hostedRepo(ctx context.Context, st Store) (*githost.Host, error
 	return s.gitHubRepo(ctx, st.Repo)
 }
 
-// hostError is a host's error about a hosted store. With no lock held, the
-// store can be forgotten under the request.
+// hostError is a host's error about a hosted store, with the fixes of a
+// repository not found and of a clone that git could not write. With no lock
+// held, the store can be forgotten under the request.
 func (s *Stores) hostError(st Store, err error) error {
 	if reg, regErr := s.readRegistry(); regErr == nil && !reg.has(st.Key) {
 		return errForgotten(st.Key).WithCause(err)
 	}
-	return repoError(st.Repo, err)
+	return cloneError(st.Repo, s.layout.repoDir(st.Key), err)
 }
 
 // moveBranch moves the clone's branch ref from where it was to head, as branch.

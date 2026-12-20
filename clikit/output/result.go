@@ -134,11 +134,25 @@ func (t Table) MarshalJSON() ([]byte, error) {
 }
 
 // Record is a single resource. Both text and JSON output show only its
-// selected fields. Text output is aligned "label: value" lines, or one TSV
-// line when the fields were named; values render as Table's do.
+// selected fields, plus the response flags attached with WithFlag. Text
+// output is aligned "label: value" lines, the flags after the fields, or one
+// TSV line when the fields were named; values render as Table's do.
+//
+// A response flag, such as existing or dry_run, describes the response rather
+// than the resource, so it is never a field: --fields cannot name it, and it
+// stays in the output whatever the selection. With named fields its text form
+// would break the TSV line, so RenderText, which has only one writer, leaves
+// the flags out, and Output.Data and Output.Err write them to stderr as
+// aligned "label: value" lines, regardless of quiet, as part of the result.
 type Record struct {
 	Fields Selection
 	Values map[string]any
+	flags  []responseFlag
+}
+
+type responseFlag struct {
+	name  string
+	value any
 }
 
 // NewRecord builds a Record from item's values.
@@ -146,31 +160,72 @@ func NewRecord[T any](fields Selection, item T, values func(T) map[string]any) R
 	return Record{Fields: fields, Values: values(item)}
 }
 
-// RenderText writes one aligned "label: value" line per field, or one TSV line
-// when the fields were named. It fails when Fields was not built by
-// SelectFields.
+// WithFlag returns a copy of r with the response flag name set to value,
+// after any flags already attached. It leaves r unchanged. A name that is
+// empty, repeats another flag's, or is a selected field or a key of Values
+// makes RenderText and MarshalJSON fail.
+func (r Record) WithFlag(name string, value any) Record {
+	r.flags = append(slices.Clip(r.flags), responseFlag{name: name, value: value})
+	return r
+}
+
+// RenderText writes one aligned "label: value" line per field and then per
+// response flag, or, when the fields were named, one TSV line of the fields
+// alone. It fails, writing nothing, when Fields was not built by SelectFields
+// or a flag name is not valid.
 func (r Record) RenderText(w io.Writer) error {
-	if err := r.Fields.validate(); err != nil {
+	if err := r.validate(); err != nil {
 		return err
 	}
 	values := rowCells(r.Values, r.Fields.names)
 	if r.Fields.explicit {
 		return writeTSV(w, [][]string{values})
 	}
-	rows := make([][]string, len(values))
+	rows := make([][]string, len(values), len(values)+len(r.flags))
 	for i, f := range r.Fields.names {
 		rows[i] = []string{f + ":", values[i]}
 	}
-	return writeAligned(w, rows, 1)
+	return writeAligned(w, append(rows, r.flagRows()...), 1)
 }
 
-// MarshalJSON emits the selected values alone. It fails when Fields was not
-// built by SelectFields.
+// MarshalJSON emits the selected values and the response flags as one object.
+// It fails when Fields was not built by SelectFields or a flag name is not
+// valid.
 func (r Record) MarshalJSON() ([]byte, error) {
-	if err := r.Fields.validate(); err != nil {
+	if err := r.validate(); err != nil {
 		return nil, err
 	}
-	return json.Marshal(pick(r.Values, r.Fields.names))
+	out := pick(r.Values, r.Fields.names)
+	for _, f := range r.flags {
+		out[f.name] = f.value
+	}
+	return json.Marshal(out)
+}
+
+func (r Record) validate() error {
+	if err := r.Fields.validate(); err != nil {
+		return err
+	}
+	for i, f := range r.flags {
+		_, inValues := r.Values[f.name]
+		switch {
+		case f.name == "":
+			return errors.New("output: response flag name is empty")
+		case slices.ContainsFunc(r.flags[:i], func(g responseFlag) bool { return g.name == f.name }):
+			return fmt.Errorf("output: response flag %q is attached twice", f.name)
+		case inValues || slices.Contains(r.Fields.names, f.name):
+			return fmt.Errorf("output: response flag %q shadows a field", f.name)
+		}
+	}
+	return nil
+}
+
+func (r Record) flagRows() [][]string {
+	rows := make([][]string, len(r.flags))
+	for i, f := range r.flags {
+		rows[i] = []string{f.name + ":", cleanText(textValue(f.value))}
+	}
+	return rows
 }
 
 // Page is one page of a list result. Output.Data renders it: the table, then

@@ -13,6 +13,11 @@ import (
 	"github.com/p3bot/x/git/gitcli"
 )
 
+// CodeCloneUnwritable is the error code of a clone or fetch that git could not
+// write on this machine, such as into a directory this user cannot write or
+// onto a full disk. The host is not at fault, and a retry cannot help.
+var CodeCloneUnwritable = fault.MustDomain("CLONE_UNWRITABLE", fault.ExitConfig)
+
 // Clone makes a blobless bare clone of the repository's default branch, with
 // no tags, in the existing empty directory dir: every commit and tree of the
 // branch, and no blob. HEAD names the default branch, in a repository with no
@@ -144,4 +149,38 @@ func missingObjectRefusal(exit *gitcli.ExitError) error {
 	}
 	missing := &MissingObjectError{ID: m[1], Err: exit}
 	return &RefusedError{Err: fault.CodeNotFound.New(missing.Error(), "").WithCause(missing)}
+}
+
+// localWriteFailures are what git's own lines say, lower-cased, when it cannot
+// write the repository on this machine.
+var localWriteFailures = []string{
+	"unable to create temporary file",
+	"insufficient permission for adding an object to repository database",
+	"cannot copy",
+	"no space left on device",
+	"read-only file system",
+	"disk quota exceeded",
+}
+
+// unwritableRefusal returns CLONE_UNWRITABLE for a clone or fetch that git
+// could not write on this machine, or nil when exit is another failure. Lines
+// that relay the host's words are skipped, so its own write failure is not taken
+// for one here: its stderr, and an error its upload-pack sent.
+func unwritableRefusal(exit *gitcli.ExitError) error {
+	for line := range strings.Lines(exit.Stderr) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "remote:") || strings.Contains(line, "remote error:") {
+			continue
+		}
+		lower := strings.ToLower(line)
+		for _, failure := range localWriteFailures {
+			if strings.Contains(lower, failure) {
+				return &RefusedError{Err: CodeCloneUnwritable.New(
+					"git could not write the repository on this machine: "+line,
+					"Make the repository directory writable by this user, or free space on its disk; a retry cannot help",
+				).WithCause(exit)}
+			}
+		}
+	}
+	return nil
 }

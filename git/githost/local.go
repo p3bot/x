@@ -396,6 +396,9 @@ func classifyLocal(err error) error {
 	if missing := missingObjectRefusal(exit); missing != nil {
 		return missing
 	}
+	if unwritable := unwritableRefusal(exit); unwritable != nil {
+		return unwritable
+	}
 	if strings.Contains(exit.Stderr, "does not appear to be a git repository") {
 		return &RefusedError{Err: fault.CodeNotFound.New("the repository was not found: "+exit.Error(), "").WithCause(err)}
 	}

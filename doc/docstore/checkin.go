@@ -268,7 +268,7 @@ func (s *Stores) refreshIndex(ctx context.Context, key string) error {
 	rd := newReading()
 	rd.tried[key] = true
 	err := s.withIndex(ctx, rd, cover, func(*session) error { return nil })
-	if _, unreached := errors.AsType[*fetchError](err); unreached {
+	if _, failed := errors.AsType[*fetchError](err); failed {
 		return nil
 	}
 	return err

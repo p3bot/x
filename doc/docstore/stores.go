@@ -406,7 +406,7 @@ func (s *Stores) headConfig(ctx context.Context, store string) (registry, Config
 		return reg, file, err
 	}
 	file.Source, file.Commit, err = s.configAt(ctx, rd, st, "")
-	if _, unreached := errors.AsType[*fetchError](err); unreached && ctx.Err() == nil {
+	if _, failed := errors.AsType[*fetchError](err); failed && ctx.Err() == nil {
 		built, builtErr := s.built(ctx, st)
 		if builtErr != nil || built == "" {
 			return reg, file, join(err, builtErr)

@@ -121,6 +121,24 @@ func TestErrResultJSON(t *testing.T) {
 `,
 		},
 		{
+			name: "a record result keeps its response flags under named fields",
+			err:  fault.WithResult(partialErr(), flaggedRecord(t)),
+			wantStdout: `{
+  "status": "error",
+  "data": {
+    "dry_run": true,
+    "id": "a1"
+  },
+  "error": {
+    "code": "ITEMS_CONFLICTED",
+    "message": "1 of 2 tools failed",
+    "fix": "rerun: p3bot install snag",
+    "transient": false
+  }
+}
+`,
+		},
+		{
 			name: "unencodable result goes as a detail, replacing one already set",
 			err: fault.WithResult(partialErr().WithDetails([2]string{"result", "stale"}, [2]string{"failed", "snag"}),
 				badRender{}, partialWarn),

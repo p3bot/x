@@ -105,6 +105,15 @@ func repoError(repo Repo, err error) error {
 	return withFix(err, "check the address "+repo.String()+", and that the token can read the repository")
 }
 
+// cloneError is a host's error about the clone or fetch of repo into dir, with
+// the fix of a clone that git could not write there.
+func cloneError(repo Repo, dir string, err error) error {
+	if !hasCode(err, githost.CodeCloneUnwritable) {
+		return repoError(repo, err)
+	}
+	return withFix(err, "ask the user to make "+dir+" and everything in it writable by this user, or to free space on its disk, then run the command again")
+}
+
 // configBlob returns the blob of config.cue in the store that repo holds at
 // head, or "" when it holds no .docstore entry. An entry that is not a store is
 // STORE_CONFIG_MISSING. It reads the trees of the clone r alone.
@@ -260,8 +269,9 @@ func renameNew(from, to string) error {
 // cloneStore clones repo into the empty directory dir, fetches its config.cue,
 // and returns the name of the store it holds.
 func (s *Stores) cloneStore(ctx context.Context, host *githost.Host, repo Repo, dir string) (string, error) {
+	// dir is gone once the register fails, so the fix names where it was.
 	if err := host.Clone(ctx, dir); err != nil {
-		return "", repoError(repo, err)
+		return "", cloneError(repo, s.layout.reposDir(), err)
 	}
 	r := s.cloneAt(repo, dir)
 	_, head, err := r.branch(ctx)
@@ -276,7 +286,7 @@ func (s *Stores) cloneStore(ctx context.Context, host *githost.Host, repo Repo, 
 		return "", CodeNoStore.New(fmt.Sprintf("%s holds no document store", repo), s.settings.Vocabulary.noStoreFix(repo))
 	}
 	if err := host.FetchObjects(ctx, dir, []string{blob}); err != nil {
-		return "", repoError(repo, err)
+		return "", cloneError(repo, s.layout.reposDir(), err)
 	}
 	src, err := r.run(ctx, nil, "cat-file", "blob", blob)
 	if err != nil {
@@ -523,8 +533,9 @@ type firstCommit struct {
 // error means that nothing landed, but for an UPSTREAM_ERROR that says it may
 // have.
 func (f *firstCommit) push(ctx context.Context) (string, error) {
+	// The clone is gone once the init fails, so the fix names where it was.
 	if err := f.host.Clone(ctx, f.repo.dir); err != nil {
-		return "", repoError(f.st.Repo, err)
+		return "", cloneError(f.st.Repo, f.stores.layout.reposDir(), err)
 	}
 	var err error
 	if f.branch, f.head, err = f.repo.branch(ctx); err != nil {
@@ -593,7 +604,7 @@ func (f *firstCommit) fetchHead(ctx context.Context) error {
 	head := refs[f.branch]
 	if !head.IsAbsent() {
 		if err := f.host.FetchCommits(ctx, f.repo.dir, []string{head.ID()}); err != nil {
-			return err
+			return cloneError(f.st.Repo, f.stores.layout.reposDir(), err)
 		}
 	}
 	f.head = head

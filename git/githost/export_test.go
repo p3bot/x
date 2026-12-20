@@ -24,6 +24,12 @@ var RunHelper = runHelper
 // ClassifyPush is classifyGit for a push.
 func ClassifyPush(err error) error { return classifyGit(err, gitPush) }
 
+// ClassifyFetch is classifyGit for a fetch.
+func ClassifyFetch(err error) error { return classifyGit(err, gitFetch) }
+
+// ClassifyLocal is classifyLocal.
+var ClassifyLocal = classifyLocal
+
 // NoteDate is noteDate.
 func (g *GitHub) NoteDate(date, received time.Time) { g.noteDate(date, received) }
 

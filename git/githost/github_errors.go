@@ -184,19 +184,23 @@ type gitCall struct {
 	name string
 	// access is what a refused token must be able to do.
 	access string
+	// writesClone reports that the run writes the repository on this machine.
+	writesClone bool
 }
 
 var (
 	gitPush  = gitCall{name: "push", access: "write to"}
-	gitClone = gitCall{name: "clone", access: "read"}
-	gitFetch = gitCall{name: "fetch", access: "read"}
+	gitClone = gitCall{name: "clone", access: "read", writesClone: true}
+	gitFetch = gitCall{name: "fetch", access: "read", writesClone: true}
 )
 
 // classifyGit returns the driver error for a failed git run against GitHub.
-// git's stderr is all it reports of the response, so its wording decides: a
-// rate limit first, with the default wait; then a refusal; any other
-// failure, a stale lease included, is ambiguous. git asks for a username
-// only after the host refused the credentials it sent.
+// git's stderr is all it reports of the response, so its wording decides: an
+// id the host lacks first; then, for a clone or fetch, git's own line saying
+// it could not write on this machine, which is CLONE_UNWRITABLE; then a rate
+// limit, with the default wait; then a refusal; any other failure, a stale
+// lease included, is ambiguous. git asks for a username only after the host
+// refused the credentials it sent.
 //
 // A push that a repository rule or a hook declined is a refusal. A bare
 // "[remote rejected]" is not, as git also prints it for a ref lock race.
@@ -213,6 +217,11 @@ func classifyGit(err error, call gitCall) error {
 	}
 	if missing := missingObjectRefusal(exit); missing != nil {
 		return missing
+	}
+	if call.writesClone {
+		if unwritable := unwritableRefusal(exit); unwritable != nil {
+			return unwritable
+		}
 	}
 	stderr := strings.ToLower(exit.Stderr)
 	switch {
