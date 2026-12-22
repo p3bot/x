@@ -35,6 +35,10 @@ func stateMigrations() []migration {
 		// An entry with none takes the id at the store's next sync, since a
 		// migration holds the Layout lock and so cannot ask the host.
 		func(context.Context, Layout) error { return nil },
+		// Version 4 adds the names of the staged fields to a checkout record, which
+		// a binary of version 3 would drop from a record it saves. A record with
+		// none keeps none, since a hosted clone can lack the row they come from.
+		func(context.Context, Layout) error { return nil },
 	}
 }
 

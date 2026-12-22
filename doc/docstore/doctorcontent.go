@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/p3bot/x/doc/docaddress"
 	"github.com/p3bot/x/doc/docformat"
@@ -27,6 +28,9 @@ type view struct {
 	rows map[string]viewRow
 	// cfg is nil when config.cue is missing or invalid.
 	cfg *docformat.Config
+	// unsendable is the entries whose names the store's driver cannot send, by
+	// path from the top of the repository.
+	unsendable []string
 }
 
 type viewFile struct {
@@ -72,6 +76,15 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 	t, err := r.tree(ctx, head)
 	if err != nil {
 		return nil, nil, fmt.Errorf("store %s: %w", st.AddressName, err)
+	}
+	var named docformat.Driver
+	if v.cfg != nil {
+		named = v.cfg.Driver
+	}
+	if driverFor(st.Backend, named) == docformat.DriverGitHubAPI {
+		if v.unsendable, err = r.unsendable(ctx, head); err != nil {
+			return nil, nil, fmt.Errorf("store %s: %w", st.AddressName, err)
+		}
 	}
 	// A clone of a hosted store may lack a blob until something reads it. In a
 	// local store one that is missing is lost.
@@ -166,9 +179,10 @@ func (e *exam) label(f viewFile) string {
 }
 
 // shown is committed text, such as a path or a name, as a result holds it: one
-// line that reads in the order it is written, whatever was committed.
+// line of valid UTF-8 that reads in the order it is written, whatever was
+// committed.
 func shown(text string) string {
-	if strings.ContainsFunc(text, func(r rune) bool {
+	if !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control)
 	}) {
 		return strconv.Quote(text)

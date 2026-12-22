@@ -249,7 +249,7 @@ func (s *Stores) applyRebase(ctx context.Context, co *checkout) (*Rebase, error)
 		s.rebaseStep()
 	}
 	old := co.rec
-	row := record{ID: old.ID, RowBase: p.Head}
+	row := record{ID: old.ID, stagedState: stagedState{RowBase: p.Head}}
 	if old.StagedRow != "" {
 		row = old
 		base, staged, err := s.stagedRows(ctx, co.st, old)
@@ -262,7 +262,7 @@ func (s *Stores) applyRebase(ctx context.Context, co *checkout) (*Rebase, error)
 	}
 	err := s.save(co, func(rec *record) {
 		rec.Base, rec.Path, rec.Kind, rec.Pending = p.Head, p.Path, p.Kind, nil
-		rec.RowBase, rec.StagedRow = row.RowBase, row.StagedRow
+		rec.stagedState = row.stagedState
 	})
 	if !replaced(err) {
 		return nil, err

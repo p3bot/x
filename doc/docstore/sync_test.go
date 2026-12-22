@@ -866,14 +866,14 @@ func TestStateOfVersionOneIsMovedOn(t *testing.T) {
 	if got := body(t, s, idA); got != "plan\n" {
 		t.Errorf("body = %q", got)
 	}
-	if v, err := s.stateVersion(); err != nil || v != 3 {
+	if v, err := s.stateVersion(); err != nil || v != 4 {
 		t.Errorf("state version = %d, %v", v, err)
 	}
 	old := b.open(t, s.layout, s.settings, nil)
 	old.migrations = nil
 	_, err := old.Get(t.Context(), Input{Text: idA})
 	p := wantCode(t, err, "UPGRADE_REQUIRED", 78)
-	if detail(p, "state_version") != "3" || detail(p, "supported_version") != "1" {
+	if detail(p, "state_version") != "4" || detail(p, "supported_version") != "1" {
 		t.Errorf("details = %v", p.Details)
 	}
 	if rec := lastSync(t, s, st); !rec.Synced.Equal(syncedAt) {

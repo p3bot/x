@@ -37,6 +37,10 @@ type CheckedIn struct {
 	// Added, Replaced, and Removed are the attachments the commit changed, by
 	// filename.
 	Added, Replaced, Removed []string
+	// StagedFields names the metadata fields that were staged when the checkout
+	// was read, sorted, whatever became of them. It is empty for fields that an
+	// older version of this module staged.
+	StagedFields []string
 	// Rebase is set when the error is REBASED or CONFLICTED.
 	Rebase *Rebase
 	// Notices holds the notice of the store's move, when the checkin found its
@@ -96,6 +100,7 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 	} else {
 		err = capErr
 	}
+	out.StagedFields = co.rec.StagedFields
 	// An interrupted checkin's rebase is all that this one does.
 	if finished != nil {
 		out.CheckoutInfo, out.Rebase = co.info(), finished
@@ -202,14 +207,14 @@ func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left b
 				return fmt.Errorf("docstore: rename checked-in document: %w", err)
 			}
 		}
-		row := record{ID: rec.ID, RowBase: commit}
+		row := record{ID: rec.ID, stagedState: stagedState{RowBase: commit}}
 		if rec.StagedRow != old.StagedRow {
 			if row, conflicts, err = s.stagedSince(ctx, co.st, old, rec, commit); err != nil {
 				return err
 			}
 		}
 		err = s.save(co, func(rec *record) {
-			rec.Base, rec.RowBase, rec.Path, rec.Token, rec.StagedRow = commit, row.RowBase, target, "", row.StagedRow
+			rec.Base, rec.Path, rec.Token, rec.stagedState = commit, target, "", row.stagedState
 			if rec.Kind != kindConfig {
 				rec.Kind = kindDocument
 			}
@@ -547,7 +552,7 @@ func (c *committer) mergeStaged(ctx context.Context, head string, t tree) (docfo
 		if err := stageRow(&moved, head, now, merged); err != nil {
 			return nil, err
 		}
-		err := s.save(co, func(rec *record) { rec.RowBase, rec.StagedRow = moved.RowBase, moved.StagedRow })
+		err := s.save(co, func(rec *record) { rec.stagedState = moved.stagedState })
 		if !replaced(err) {
 			return nil, err
 		}

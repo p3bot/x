@@ -119,7 +119,7 @@ func (d *doctor) readLocks(ctx context.Context, e *exam, recs []record) bool {
 	}
 	s := d.stores
 	locked := slices.ContainsFunc(recs, func(r record) bool { return r.Token != "" })
-	if s.settings.LockAgeWarning <= 0 && !locked {
+	if s.settings.lockAgeWarning() <= 0 && !locked {
 		return false
 	}
 	// The config at the head judged names the driver of every lock there, as a
@@ -168,7 +168,7 @@ func (e *exam) judge(s *Stores, rec record, listed bool) {
 
 // isOld reports whether an age is past the warning, which zero turns off.
 func (d *doctor) isOld(age time.Duration) bool {
-	limit := d.stores.settings.LockAgeWarning
+	limit := d.stores.settings.lockAgeWarning()
 	return limit > 0 && age > limit
 }
 

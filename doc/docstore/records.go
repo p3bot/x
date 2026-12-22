@@ -63,13 +63,22 @@ type record struct {
 	Base string `json:"base,omitempty"`
 	// Token is the fencing token of the checkout's lock, or empty with no lock.
 	Token string `json:"token,omitempty"`
+	stagedState
+	// Pending is a rebase that has begun to change the checkout's files.
+	Pending *pendingRebase `json:"pending,omitempty"`
+}
+
+// stagedState is what a checkout has staged of its document's row. A save
+// replaces it whole, so that its parts never disagree.
+type stagedState struct {
 	// RowBase is the commit whose row StagedRow was made from, or, with nothing
 	// staged, the next change is made from. It never moves back.
 	RowBase string `json:"row_base,omitempty"`
 	// StagedRow is the whole row file to write at checkin, or empty.
 	StagedRow string `json:"staged_row,omitempty"`
-	// Pending is a rebase that has begun to change the checkout's files.
-	Pending *pendingRebase `json:"pending,omitempty"`
+	// StagedFields is the fields that StagedRow changed from the row it was made
+	// from, sorted. A record that state version 3 staged has none.
+	StagedFields []string `json:"staged_fields,omitempty"`
 }
 
 // pendingRebase is what a rebase has still to do. The new contents of its files

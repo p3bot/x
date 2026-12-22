@@ -84,6 +84,9 @@ const (
 	// CheckRepoMoved: the host has a hosted store's repository under another
 	// address than the store's entry, as after a rename or a transfer.
 	CheckRepoMoved = "REPO_MOVED"
+	// CheckTreeUnsendable: a tree that writes to a hosted store upload holds a
+	// name that the driver cannot send.
+	CheckTreeUnsendable = "TREE_UNSENDABLE"
 )
 
 // CheckResult is one problem that a check found.
@@ -501,6 +504,7 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 	if e.configErr != nil {
 		out = append(out, d.badConfig(e))
 	}
+	out = append(out, d.checkTreeNames(e)...)
 	if e.view != nil && !e.partial {
 		out = append(out, d.checkFiles(e)...)
 		out = append(out, d.checkNames(e)...)

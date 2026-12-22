@@ -15,6 +15,11 @@ import (
 // it, when Settings sets no other age.
 const DefaultSyncTTL = 5 * time.Minute
 
+// DefaultLockAgeWarning is the age past which Doctor reports a lock or a
+// checkout, when Settings sets no other: longer than a day's editing, and short
+// enough to show an abandoned one the next day.
+const DefaultLockAgeWarning = 24 * time.Hour
+
 // Settings is what a consumer's own configuration decides.
 type Settings struct {
 	// SyncTTL replaces DefaultSyncTTL. Zero syncs before every read.
@@ -22,9 +27,9 @@ type Settings struct {
 	// Identity is the author of every commit. An empty field is read from the
 	// user's global git config.
 	Identity gitcli.Identity
-	// LockAgeWarning is the age past which a lock or checkout is reported.
-	// Zero reports none.
-	LockAgeWarning time.Duration
+	// LockAgeWarning replaces DefaultLockAgeWarning. Zero reports no lock or
+	// checkout for its age.
+	LockAgeWarning *time.Duration
 	// CommitPrefix starts every commit message, verbatim, such as "kb: ".
 	CommitPrefix string
 	Vocabulary   Vocabulary
@@ -66,6 +71,13 @@ func (s Settings) syncTTL(st StoreSettings) time.Duration {
 		return *ttl
 	}
 	return DefaultSyncTTL
+}
+
+func (s Settings) lockAgeWarning() time.Duration {
+	if s.LockAgeWarning != nil {
+		return *s.LockAgeWarning
+	}
+	return DefaultLockAgeWarning
 }
 
 // identity resolves the author of a commit to st, the name and the email each

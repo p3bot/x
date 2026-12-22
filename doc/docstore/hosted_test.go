@@ -1089,7 +1089,7 @@ func TestDoctorJudgesTheDocumentsOfAHostedStore(t *testing.T) {
 				".docstore/" + idB + "-rowless.md":  "rowless\n",
 				".docstore/" + idC + "-Bad Name.md": "bad\n",
 			})
-			s.settings.LockAgeWarning = age
+			s.settings.LockAgeWarning = &age
 			register(t, s, hostedAddress, "")
 			h := doctorOf(t, s)
 			wantCodes(t, h, "INVALID_FILENAME", "ROW_MISSING")

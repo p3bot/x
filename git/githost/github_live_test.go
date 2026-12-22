@@ -209,6 +209,29 @@ func TestGitHubLiveSendKeepsIDs(t *testing.T) {
 	}
 }
 
+// GitHub stores a tree with a submodule entry under the id git computed. The
+// submodule's commit is one that the repository does not hold.
+func TestGitHubLiveSendsASubmodule(t *testing.T) {
+	owner, repo := liveRepo(t)
+	host := githost.New(liveDriver(t, owner, repo))
+	dir, base := rootCommit(t, map[string][]byte{"top.md": []byte("top\n")}, "live submodule\n")
+	sub := "160000 commit " + strings.Repeat("1", 40) + "\tlib"
+	tree := gittest.RunInput(t, dir, gittest.Run(t, dir, "ls-tree", base)+"\n"+sub+"\n", "mktree")
+	commit := gittest.Run(t, dir, "commit-tree", tree, "-m", "live submodule")
+	ref := liveBranch(t, host, "submodule")
+	res, err := host.Transact(t.Context(), githost.Transaction{
+		Send:    &githost.Send{From: dir, Commit: commit},
+		Updates: []githost.RefUpdate{{Name: ref, Old: githost.Absent(), New: githost.At(commit)}},
+	})
+	if err != nil || res.Outcome != githost.Applied {
+		t.Fatalf("transact = %+v, %v", res, err)
+	}
+	stored, ok, err := host.ReadRefCommit(t.Context(), ref)
+	if err != nil || !ok || stored.Tree != tree {
+		t.Errorf("GitHub stored the tree as %s (%t, %v), not the local %s", stored.Tree, ok, err, tree)
+	}
+}
+
 // GitHub serves the file a symlink names, which the fake copies. If this reads
 // the link's text instead, the fake and the ReadBlob comments are wrong.
 func TestGitHubLiveReadBlobOfASymlink(t *testing.T) {

@@ -151,7 +151,7 @@ func (s *Stores) stagedRows(ctx context.Context, st Store, rec record) (base, st
 // stageRow makes row the staged row of rec, on the row base at commit. A row
 // that changes no field of base leaves nothing staged.
 func stageRow(rec *record, commit string, base, row docformat.Row) error {
-	rec.RowBase, rec.StagedRow = commit, ""
+	rec.stagedState = stagedState{RowBase: commit}
 	changed := changedFields(base, row)
 	if len(changed) == 0 {
 		return nil
@@ -166,7 +166,7 @@ func stageRow(rec *record, commit string, base, row docformat.Row) error {
 	if err != nil {
 		return fmt.Errorf("docstore: %w", err)
 	}
-	rec.StagedRow = string(b)
+	rec.StagedRow, rec.StagedFields = string(b), changed
 	return nil
 }
 

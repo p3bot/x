@@ -202,6 +202,9 @@ type Diff struct {
 	Text []byte
 	// Staged reports staged metadata, which Text does not show.
 	Staged bool
+	// StagedFields names the staged metadata fields, sorted. It is empty beside a
+	// true Staged when an older version of this module staged them.
+	StagedFields []string
 	// Unchanged reports that a checkin would commit nothing.
 	Unchanged bool
 	// Rebase is the interrupted rebase that this call finished, or nil. An error
@@ -220,7 +223,7 @@ func (s *Stores) Diff(ctx context.Context, p string) (Diff, error) {
 	err = s.withStore(ctx, co.st.Key, func() error {
 		var err error
 		out.Rebase, err = s.finishRebase(ctx, co)
-		out.CheckoutInfo, out.Staged = co.info(), co.rec.StagedRow != ""
+		out.CheckoutInfo, out.Staged, out.StagedFields = co.info(), co.rec.StagedRow != "", co.rec.StagedFields
 		if err != nil {
 			return err
 		}

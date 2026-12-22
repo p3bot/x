@@ -697,6 +697,13 @@ func TestStagedRowFollowsABodyRebase(t *testing.T) {
 				if (detail(p, "fields") == "status") != tc.conflict || (len(out.Rebase.RowConflicts) == 1) != tc.conflict {
 					t.Errorf("details = %v, rebase = %+v", p.Details, out.Rebase)
 				}
+				var left []string
+				if tc.conflict {
+					left = []string{"status"}
+				}
+				if d, err := s.Diff(t.Context(), co.Path); err != nil || !slices.Equal(d.StagedFields, left) || !slices.Equal(out.StagedFields, []string{"status"}) {
+					t.Errorf("checkin names %v, then diff = %+v, %v; want %v", out.StagedFields, d, err, left)
+				}
 				writeFile(t, co.Path, "settled\n")
 				checkIn(t, s, co.Path)
 				got := fields(t, s, st, idA)
@@ -758,6 +765,16 @@ func TestStagingDuringCheckin(t *testing.T) {
 				if out.Commit == "" || detail(p, "kept") != "checkout, staged row" {
 					t.Errorf("checkin = %+v, details %v", out, p.Details)
 				}
+				var read []string
+				if stagedBefore {
+					read = []string{"status"}
+				}
+				if !slices.Equal(out.StagedFields, read) {
+					t.Errorf("checkin names %v, want %v", out.StagedFields, read)
+				}
+				if d, err := s.Diff(t.Context(), co.Path); err != nil || !slices.Equal(d.StagedFields, []string{"summary"}) {
+					t.Errorf("diff = %+v, %v", d, err)
+				}
 				if got := stagedNames(metaGet(t, s, idA)); !slices.Equal(got, []string{"summary"}) {
 					t.Errorf("staged = %v", got)
 				}
@@ -772,6 +789,141 @@ func TestStagingDuringCheckin(t *testing.T) {
 	})
 }
 
+func TestResultsNameTheStagedFields(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		both := []string{"status", "tags"}
+		stageBoth := func(t *testing.T, s *Stores, st Store) {
+			t.Helper()
+			write(t, s, st, WriteStaged, func() (Written, error) { return s.MetaAdd(t.Context(), Input{Text: idA}, "tags", "z") })
+			write(t, s, st, WriteStaged, s.set(t, idA, "status", "accepted"))
+		}
+		wantDiff := func(t *testing.T, s *Stores, p string, want []string) {
+			t.Helper()
+			if d, err := s.Diff(t.Context(), p); err != nil || !slices.Equal(d.StagedFields, want) || d.Staged != (len(want) > 0) {
+				t.Errorf("diff = %+v, %v; want %v", d, err, want)
+			}
+		}
+		wantDiscard := func(t *testing.T, s *Stores, p string, dropped bool, want []string) {
+			t.Helper()
+			if d, err := s.Discard(t.Context(), p); err != nil || d.DroppedStaged != dropped || !slices.Equal(d.StagedFields, want) {
+				t.Errorf("discard = %+v, %v; want %v", d, err, want)
+			}
+		}
+		t.Run("discard", func(t *testing.T) {
+			s, st := b.metaStore(t, docformat.PolicyExclusive)
+			co := checkOut(t, s, "plan")
+			wantDiff(t, s, co.Path, nil)
+			stageBoth(t, s, st)
+			wantDiff(t, s, co.Path, both)
+			wantDiscard(t, s, co.Path, true, both)
+		})
+		t.Run("checkin", func(t *testing.T) {
+			s, st := b.metaStore(t, docformat.PolicyExclusive)
+			co := checkOut(t, s, "plan")
+			stageBoth(t, s, st)
+			if out := checkIn(t, s, co.Path); out.Commit == "" || !slices.Equal(out.StagedFields, both) {
+				t.Errorf("checkin = %+v", out)
+			}
+		})
+		t.Run("nothing staged", func(t *testing.T) {
+			s, _ := b.metaStore(t, docformat.PolicyExclusive)
+			if out := checkIn(t, s, checkOut(t, s, "plan").Path); !out.Unchanged || out.StagedFields != nil {
+				t.Errorf("checkin = %+v", out)
+			}
+			wantDiscard(t, s, checkOut(t, s, "plan").Path, false, nil)
+		})
+		t.Run("staged and set back", func(t *testing.T) {
+			s, st := b.metaStore(t, docformat.PolicyExclusive)
+			co := checkOut(t, s, "plan")
+			write(t, s, st, WriteStaged, s.set(t, idA, "status", "accepted"))
+			write(t, s, st, WriteStaged, s.set(t, idA, "status", "draft"))
+			wantDiff(t, s, co.Path, nil)
+			wantDiscard(t, s, co.Path, false, nil)
+		})
+		t.Run("a document never committed", func(t *testing.T) {
+			s, st := b.metaStore(t, docformat.PolicyExclusive)
+			meta := []FieldValue{{Field: "tags", Value: "z"}, {Field: "status", Value: "draft"}}
+			co, err := s.Create(t.Context(), "scratch:notes/fresh", meta...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDiff(t, s, co.Path, both)
+			write(t, s, st, WriteStaged, s.set(t, co.ID, "summary", "new"))
+			wantDiscard(t, s, co.Path, true, []string{"status", "summary", "tags"})
+			out, err := s.CreateWithBody(t.Context(), "scratch:notes/fresh", []byte("x\n"), meta...)
+			if err != nil || out.Commit == "" || !slices.Equal(out.StagedFields, both) {
+				t.Errorf("create = %+v, %v", out, err)
+			}
+		})
+		t.Run("a record with no names", func(t *testing.T) {
+			s, st := b.metaStore(t, docformat.PolicyExclusive)
+			for _, end := range []string{"discard", "checkin"} {
+				co := checkOut(t, s, "plan")
+				stageBoth(t, s, st)
+				opened, err := s.openCheckout(t.Context(), co.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.save(opened, func(r *record) { r.StagedFields = nil }); err != nil {
+					t.Fatal(err)
+				}
+				if d, err := s.Diff(t.Context(), co.Path); err != nil || !d.Staged || d.StagedFields != nil {
+					t.Errorf("diff = %+v, %v", d, err)
+				}
+				if end == "discard" {
+					wantDiscard(t, s, co.Path, true, nil)
+				} else if out := checkIn(t, s, co.Path); out.Commit == "" || out.StagedFields != nil {
+					t.Errorf("checkin = %+v", out)
+				}
+			}
+		})
+	})
+}
+
+func TestDiscardOfACreateThatDiedNamesItsMetadata(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.metaStore(t, docformat.PolicyExclusive)
+		create := func(s *Stores) error {
+			_, err := s.Create(t.Context(), "scratch:notes/fresh", FieldValue{Field: "tags", Value: "z"}, FieldValue{Field: "status", Value: "draft"})
+			return err
+		}
+		unfinished := 0
+		for n := 1; dieAt(t, s, n, create); n++ {
+			list, err := s.ListCheckouts(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, co := range list {
+				if co.Unfinished {
+					unfinished++
+				}
+				out, err := s.Discard(t.Context(), co.Path)
+				if err != nil || !out.DroppedStaged || !slices.Equal(out.StagedFields, []string{"status", "tags"}) {
+					t.Errorf("run %d: discard = %+v, %v", n, out, err)
+				}
+			}
+			for _, id := range locksOf(t, s, st) {
+				forceRelease(t, s, st, id)
+			}
+		}
+		if unfinished == 0 {
+			t.Error("no create died between its claim and its copy")
+		}
+	})
+}
+
+func TestDiscardWithTheHostDownNamesTheStagedFields(t *testing.T) {
+	b := newHostedBackend(t)
+	s, st := b.metaStore(t, docformat.PolicyOptimistic)
+	co := checkOut(t, s, "plan")
+	write(t, s, st, WriteStaged, s.set(t, idA, "status", "accepted"))
+	b.host.down.Store(true)
+	out, err := s.Discard(t.Context(), co.Path)
+	if err != nil || !out.DroppedStaged || !slices.Equal(out.StagedFields, []string{"status"}) || out.Lock != LockNone {
+		t.Errorf("discard = %+v, %v", out, err)
+	}
+}
+
 // A staged value that another writer commits first leaves nothing to commit.
 func TestStagedValueAlreadyAtTheHead(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
@@ -780,7 +932,8 @@ func TestStagedValueAlreadyAtTheHead(t *testing.T) {
 		write(t, s, st, WriteStaged, s.set(t, idA, "status", "accepted"))
 		setRow(t, s, st, strings.Replace(planRow, "draft", "accepted", 1))
 		head := headOf(t, s, st)
-		if out := checkIn(t, s, co.Path); !out.Unchanged || out.Lock != LockReleased || headOf(t, s, st) != head {
+		if out := checkIn(t, s, co.Path); !out.Unchanged || out.Lock != LockReleased || headOf(t, s, st) != head ||
+			!slices.Equal(out.StagedFields, []string{"status"}) {
 			t.Errorf("checkin = %+v", out)
 		}
 		wantNothingLeft(t, s, st)

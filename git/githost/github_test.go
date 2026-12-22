@@ -1218,21 +1218,20 @@ func TestGitHubBlobBodyIsEncodedAsItIsSent(t *testing.T) {
 	}
 }
 
-func TestGitHubRefusesASubmodule(t *testing.T) {
+func TestGitHubSendsASubmodule(t *testing.T) {
 	fake, drv := newFake(t)
 	l := cloneOf(t, fake)
 	commit := l.commit(l.head, "sub\n", inline("new.md", "new\n")+"M 160000 "+l.head+" vendor/lib\n", 1700000000, "+0000")
-	_, _, err := drv.Transact(t.Context(), githost.Transaction{
+	written, _, err := drv.Transact(t.Context(), githost.Transaction{
 		Send:    &githost.Send{From: l.dir, Commit: commit},
 		Updates: []githost.RefUpdate{{Name: "refs/heads/main", Old: githost.At(l.head), New: githost.At(commit)}},
 	})
-	refused, ok := errors.AsType[*githost.RefusedError](err)
-	if !ok {
-		t.Fatalf("error = %v, want a refusal", err)
+	if err != nil || written != commit {
+		t.Fatalf("transact = %s, %v; want %s", written, err, commit)
 	}
-	wantCode(t, refused.Err, "UPSTREAM_REJECTED")
-	if n := fake.Count("POST "); n != 0 {
-		t.Errorf("%d requests before a refusal the local repository decides", n)
+	want := "160000 commit " + l.head + "\tvendor/lib"
+	if got := gittest.Run(t, fake.Dir(), "ls-tree", "refs/heads/main", "vendor/lib"); got != want {
+		t.Errorf("submodule stored as %q, want %q", got, want)
 	}
 }
 

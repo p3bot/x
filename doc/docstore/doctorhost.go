@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -318,6 +319,31 @@ func (d *doctor) writeRefused(e *exam, err error) []CheckResult {
 		}}
 	}
 	return []CheckResult{fromError(name, err)}
+}
+
+// checkTreeNames reports each name that the store's driver cannot send in a tree
+// that a write uploads: the root and .docstore/ for every write, and a directory
+// below it for a write there. A store that is read-only on this machine takes no
+// write from it, so none is reported.
+func (d *doctor) checkTreeNames(e *exam) []CheckResult {
+	if e.view == nil || e.settings.ReadOnly {
+		return nil
+	}
+	out := make([]CheckResult, 0, len(e.view.unsendable))
+	for _, p := range e.view.unsendable {
+		stops, writes := "every write to the store", "writes to the store"
+		if dir := path.Dir(p); dir != "." && dir != docformat.StoreDir {
+			stops = "every write under " + shown(dir+"/")
+			writes = "writes under " + shown(dir+"/")
+		}
+		out = append(out, CheckResult{
+			Level: LevelError, Code: CheckTreeUnsendable, Subject: e.subject(p),
+			Problem: fmt.Sprintf("the name of %s is not valid UTF-8, which the GitHub API cannot carry, so %s fails", shown(p), stops),
+			Fix: writes + " cannot be made through the GitHub API driver while the entry has that name: ask the user to rename it with git, " +
+				"or to wait for a version of this tool with the git transport driver, which can carry it",
+		})
+	}
+	return out
 }
 
 // checkPublic warns of a public store whose policy takes locks, whose refs

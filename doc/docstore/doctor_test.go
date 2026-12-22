@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/doc/docformat"
@@ -32,6 +33,9 @@ func doctorOf(t *testing.T, s *Stores) Health {
 	for _, r := range h.Results() {
 		if r.Code == "" || r.Problem == "" || r.Fix == "" || strings.Contains(r.Subject+r.Problem+r.Fix, "\n") {
 			t.Errorf("malformed result %+v", r)
+		}
+		if !utf8.ValidString(r.Subject) || !utf8.ValidString(r.Problem) || !utf8.ValidString(r.Fix) {
+			t.Errorf("result is not valid UTF-8: %+q", r)
 		}
 		if strings.ContainsFunc(r.Subject+r.Problem+r.Fix, func(c rune) bool {
 			return unicode.IsControl(c) || unicode.In(c, unicode.Zl, unicode.Zp, unicode.Bidi_Control)
@@ -124,7 +128,7 @@ func TestDoctorOfSoundStoresFindsAndChangesNothing(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyExclusive)
 		initStore(t, s, "empty", "")
-		s.settings.LockAgeWarning = time.Hour
+		s.settings.LockAgeWarning = new(time.Hour)
 		checkOut(t, s, "plan")
 		before := snapshot(t, s.layout)
 		h := doctorOf(t, s)
@@ -485,7 +489,7 @@ func TestDoctorWithoutGit(t *testing.T) {
 	bare.settings.Identity = gitcli.Identity{}
 	wantCodes(t, doctorOf(t, bare), "GIT_UNAVAILABLE")
 
-	bare.settings.LockAgeWarning = time.Hour
+	bare.settings.LockAgeWarning = new(time.Hour)
 	bare.now = func() time.Time { return time.Now().Add(48 * time.Hour) }
 	wantCodes(t, doctorOf(t, bare), "GIT_UNAVAILABLE", CheckOldCheckout)
 }
@@ -857,7 +861,7 @@ func aged(t *testing.T, policy docformat.Policy) (*Stores, Store) {
 func (b *backend) aged(t *testing.T, policy docformat.Policy) (*Stores, Store) {
 	t.Helper()
 	s, st := b.doctorStore(t, policy)
-	s.settings.LockAgeWarning = 24 * time.Hour
+	s.settings.LockAgeWarning = new(24 * time.Hour)
 	return s, st
 }
 
@@ -906,7 +910,7 @@ func TestDoctorOldLocks(t *testing.T) {
 		gittest.Run(t, dir, "update-ref", "refs/locks/"+idA, commit)
 		wantHolds(t, "problem", resultOf(t, doctorOf(t, s), CheckOldLock).Problem, "not valid JSON")
 
-		s.settings.LockAgeWarning = 0
+		s.settings.LockAgeWarning = new(time.Duration(0))
 		wantCodes(t, doctorOf(t, s))
 	})
 }
@@ -925,9 +929,39 @@ func TestDoctorOldCheckouts(t *testing.T) {
 			if held := strings.Contains(r.Problem, "Ann Author on laptop"); held != (policy == docformat.PolicyExclusive) || r.Subject != "scratch:notes/plan" {
 				t.Errorf("%s: result = %+v", policy, r)
 			}
-			s.settings.LockAgeWarning = 0
+			s.settings.LockAgeWarning = new(time.Duration(0))
 			wantCodes(t, doctorOf(t, s))
 		}
+	})
+}
+
+func TestDoctorDefaultLockAge(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.doctorStore(t, docformat.PolicyExclusive)
+		lockElsewhere(t, s, st, idB)
+		seconds, err := strconv.ParseInt(gittest.Run(t, hostDir(t, s, st), "log", "-1", "--format=%ct", "refs/locks/"+idB), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		locked := time.Unix(seconds, 0)
+		at := func(d time.Duration) {
+			s.now = func() time.Time { return locked.Add(d) }
+			if b.host != nil {
+				b.host.repo(st.Repo.Owner).SetClock(s.now)
+			}
+		}
+		at(0)
+		checkOut(t, s, "plan")
+		at(DefaultLockAgeWarning - time.Hour)
+		wantCodes(t, doctorOf(t, s))
+		at(DefaultLockAgeWarning + time.Hour)
+		wantCodes(t, doctorOf(t, s), CheckOldLock, CheckOldCheckout)
+		s.settings.LockAgeWarning = new(48 * time.Hour)
+		wantCodes(t, doctorOf(t, s))
+		at(49 * time.Hour)
+		wantCodes(t, doctorOf(t, s), CheckOldLock, CheckOldCheckout)
+		s.settings.LockAgeWarning = new(time.Duration(0))
+		wantCodes(t, doctorOf(t, s))
 	})
 }
 
@@ -950,7 +984,7 @@ func TestDoctorOldConfigCheckout(t *testing.T) {
 func TestDoctorStaleCheckouts(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.aged(t, docformat.PolicyExclusive)
-		s.settings.LockAgeWarning = 0
+		s.settings.LockAgeWarning = new(time.Duration(0))
 		co := checkOut(t, s, "plan")
 		forceRelease(t, s, st, idA)
 		r := resultOf(t, doctorOf(t, s), CheckStaleCheckout)
@@ -958,7 +992,7 @@ func TestDoctorStaleCheckouts(t *testing.T) {
 		wantHolds(t, "fix", r.Fix, "run kb diff "+co.Path, "run kb get scratch:notes/plan", "run kb checkout scratch:notes/plan", "then run kb discard "+co.Path)
 
 		// Another holder's old lock is a result of its own.
-		s.settings.LockAgeWarning = time.Hour
+		s.settings.LockAgeWarning = new(time.Hour)
 		lockElsewhere(t, s, st, idA)
 		later(s)
 		wantCodes(t, doctorOf(t, s), CheckStaleCheckout, CheckOldLock)
@@ -1247,7 +1281,7 @@ func TestDoctorOfAHostedStore(t *testing.T) {
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	s.settings.Vocabulary = kbVocabulary
-	s.settings.LockAgeWarning = 24 * time.Hour
+	s.settings.LockAgeWarning = new(24 * time.Hour)
 	st := b.init(t, s, "web", "")
 	commitDocs(t, s, st, map[string]string{"pic.png": "x"})
 	lockElsewhere(t, s, st, idA)

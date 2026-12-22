@@ -797,7 +797,7 @@ func (s *Stores) stageWrite(ctx context.Context, rd *reading, tgt target, w rowW
 			return err
 		}
 		if err := s.save(s.checkout(tgt.reg, st, *rec), func(r *record) {
-			r.RowBase, r.StagedRow = staged.RowBase, staged.StagedRow
+			r.stagedState = staged.stagedState
 		}); err != nil {
 			return err
 		}
@@ -909,10 +909,10 @@ func (s *Stores) errGone(label string) error {
 type FieldValue struct{ Field, Value string }
 
 // initialRow checks the metadata given to a new document of st against the
-// schema at head, and returns it as a staged row. It writes nothing.
-func (s *Stores) initialRow(ctx context.Context, st Store, head string, fields []FieldValue) (string, error) {
+// schema at head, and returns it staged, with no row base. It writes nothing.
+func (s *Stores) initialRow(ctx context.Context, st Store, head string, fields []FieldValue) (stagedState, error) {
 	if len(fields) == 0 {
-		return "", nil
+		return stagedState{}, nil
 	}
 	var at site
 	err := s.withStore(ctx, st.Key, func() (err error) {
@@ -920,7 +920,7 @@ func (s *Stores) initialRow(ctx context.Context, st Store, head string, fields [
 		return err
 	})
 	if err != nil {
-		return "", err
+		return stagedState{}, err
 	}
 	row := docformat.Row{}
 	for i, f := range fields {
@@ -928,20 +928,20 @@ func (s *Stores) initialRow(ctx context.Context, st Store, head string, fields [
 		if spec, _ := at.cfg.Schema.Lookup(f.Field); spec.Type == docformat.FieldText || spec.Type == docformat.FieldEnum {
 			w.op = opSet
 			if slices.ContainsFunc(fields[:i], func(earlier FieldValue) bool { return earlier.Field == f.Field }) {
-				return "", invalidArgument(fmt.Sprintf("%s holds one value and is given more than once", f.Field), "give it once")
+				return stagedState{}, invalidArgument(fmt.Sprintf("%s holds one value and is given more than once", f.Field), "give it once")
 			}
 		}
 		edit, err := s.prepareField(ctx, nil, "<id>", w, at.cfg.Schema, row)
 		if err != nil {
-			return "", err
+			return stagedState{}, err
 		}
 		if err := edit(ctx, at, placed{}, row); err != nil {
-			return "", err
+			return stagedState{}, err
 		}
 	}
 	var rec record
 	if err := stageRow(&rec, "", docformat.Row{}, row); err != nil {
-		return "", err
+		return stagedState{}, err
 	}
-	return rec.StagedRow, nil
+	return rec.stagedState, nil
 }

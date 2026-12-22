@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/p3bot/x/clikit/xdg"
 	"github.com/p3bot/x/doc/docformat"
@@ -48,6 +49,28 @@ func (r repo) tree(ctx context.Context, commit string) (tree, error) {
 		}
 	}
 	return t, nil
+}
+
+// unsendable returns the path, from the top of the repository, of each entry at
+// commit whose own name is not valid UTF-8, among the trees that a write can
+// upload: the root, .docstore/, and those below it.
+func (r repo) unsendable(ctx context.Context, commit string) ([]string, error) {
+	var found []string
+	for _, args := range [][]string{
+		{"ls-tree", "-z", "--name-only", "--full-tree", commit},
+		{"ls-tree", "-r", "-t", "-z", "--name-only", "--full-tree", commit, "--", docformat.StoreDir + "/"},
+	} {
+		out, err := r.read(ctx, nil, args...)
+		if err != nil {
+			return nil, err
+		}
+		for p := range strings.SplitSeq(string(out), "\x00") {
+			if !utf8.ValidString(path.Base(p)) {
+				found = append(found, p)
+			}
+		}
+	}
+	return found, nil
 }
 
 // indexedFiles returns the files that an index build reads at head, the documents

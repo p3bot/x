@@ -301,10 +301,6 @@ func (g *GitHub) upload(ctx context.Context, send Send, updates []RefUpdate) (st
 				return "", usage, refused(fault.CodeUpstreamRejected,
 					fmt.Sprintf("tree %s holds the name %q, which is not valid UTF-8 and so cannot be sent through the Git Data API", id, e.name))
 			}
-			if e.kind() == "commit" {
-				return "", usage, refused(fault.CodeUpstreamRejected,
-					fmt.Sprintf("tree %s holds the submodule %q, which the Git Data API cannot be sent", id, e.name))
-			}
 		}
 		entries[id] = parsed
 	}

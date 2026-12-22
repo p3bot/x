@@ -160,9 +160,90 @@ func TestDoctorOfANeverSyncedStoreWithTheHostDown(t *testing.T) {
 	wantHolds(t, "problem", resultOf(t, doctorOf(t, s), CheckIncomplete).Problem, "never been synced")
 }
 
+func TestDoctorReportsNamesTheAPICannotCarry(t *testing.T) {
+	const (
+		root   = `"caf\351.txt"`
+		top    = `".docstore/caf\351.md"`
+		nested = `".docstore/notes/` + idC + `-caf\351.md"`
+		dir    = `".docstore/d\351p/sub/ok.txt"`
+		// Nothing outside .docstore/ but the root is uploaded again.
+		outside = `"src/caf\351.txt"`
+	)
+	files := map[string]string{root: "x", top: "x", nested: "x", dir: "x", outside: "x"}
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.doctorStore(t, docformat.PolicyOptimistic)
+		commitTo(t, hostDir(t, s, st), files)
+		h := doctorOf(t, s)
+		got := map[string]CheckResult{}
+		for _, r := range h.Results() {
+			if r.Code == CheckTreeUnsendable {
+				got[r.Subject] = r
+			}
+		}
+		if b.host == nil {
+			if len(got) != 0 {
+				t.Errorf("a local store has %+v", got)
+			}
+			return
+		}
+		want := map[string]string{
+			`scratch:"caf\xe9.txt"`:                            "every write to the store",
+			`scratch:".docstore/caf\xe9.md"`:                   "every write to the store",
+			`scratch:".docstore/notes/` + idC + `-caf\xe9.md"`: "every write under .docstore/notes/",
+			`scratch:".docstore/d\xe9p"`:                       "every write to the store",
+		}
+		for subject, stops := range want {
+			r, ok := got[subject]
+			if !ok || r.Level != LevelError {
+				t.Errorf("%s: result = %+v", subject, r)
+				continue
+			}
+			wantHolds(t, "problem", r.Problem, "not valid UTF-8", stops)
+			wantHolds(t, "fix", r.Fix, "cannot be made through the GitHub API driver", "git transport driver")
+		}
+		if len(got) != len(want) {
+			t.Errorf("results = %+v", got)
+		}
+		wantHealth(t, h, false)
+
+		// The writes fail as the results say.
+		_, err := s.MetaSet(t.Context(), Input{Text: idA}, "status", "accepted")
+		wantCode(t, err, "UPSTREAM_REJECTED", 1)
+	})
+}
+
+// The name stops only writes, and this machine makes none.
+func TestDoctorOfAReadOnlyStoreAllowsNamesTheAPICannotCarry(t *testing.T) {
+	b := newHostedBackend(t)
+	s, st := b.doctorStore(t, docformat.PolicyOptimistic)
+	commitTo(t, hostDir(t, s, st), map[string]string{`"caf\351.txt"`: "x"})
+	wantCodes(t, doctorOf(t, s), CheckTreeUnsendable)
+	readOnlyHere(s)
+	h := doctorOf(t, s)
+	wantCodes(t, h)
+	wantHealth(t, h, true)
+}
+
+func TestCheckinBesideASubmodule(t *testing.T) {
+	b := newHostedBackend(t)
+	s, st := b.metaStore(t, docformat.PolicyExclusive)
+	dir := hostDir(t, s, st)
+	gittest.RunInput(t, dir, "commit refs/heads/main\ncommitter A <a@example.com> 1800000000 +0000\ndata 3\nsub\n"+
+		"from refs/heads/main^0\nM 160000 "+strings.Repeat("1", 40)+" lib\n", "fast-import", "--quiet")
+	wantCodes(t, doctorOf(t, s))
+	co := checkOut(t, s, "plan")
+	writeFile(t, co.Path, "mine\n")
+	if out := checkIn(t, s, co.Path); out.Commit == "" || out.Commit != tipOf(t, s, st) {
+		t.Errorf("checkin = %+v", out)
+	}
+	if got := gittest.Run(t, dir, "ls-tree", "main", "lib"); !strings.HasPrefix(got, "160000 commit "+strings.Repeat("1", 40)) {
+		t.Errorf("submodule = %q", got)
+	}
+}
+
 func TestDoctorWithAnExpiredToken(t *testing.T) {
 	b, s, _, _ := syncedStore(t, map[string]string{planFile: "plan\n", rowPath(t, idA): badRow})
-	s.settings.LockAgeWarning = time.Hour
+	s.settings.LockAgeWarning = new(time.Hour)
 	s.gitHub.Env = gittest.FakeGitHubEnv("expired")
 	h := doctorOf(t, s)
 	wantCodes(t, h, "AUTH_EXPIRED", "SCHEMA_INVALID")
@@ -443,7 +524,7 @@ func TestDoctorOfAHeadWhoseContentCannotBeFetched(t *testing.T) {
 func TestDoctorAsksAnUnreachableHostNothingMore(t *testing.T) {
 	b := newHostedBackend(t)
 	s := b.stores(t)
-	s.settings.LockAgeWarning = time.Hour
+	s.settings.LockAgeWarning = new(time.Hour)
 	for _, name := range []string{"one", "two"} {
 		b.init(t, s, name, "")
 	}

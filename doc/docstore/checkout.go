@@ -317,7 +317,7 @@ func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
 		return plan, err
 	}
 	// Outside the store's lock: a relation's target is resolved like a read.
-	if b.rec.StagedRow, err = s.initialRow(ctx, b.st, plan.head, b.meta); err != nil {
+	if b.rec.stagedState, err = s.initialRow(ctx, b.st, plan.head, b.meta); err != nil {
 		return plan, err
 	}
 	b.meta = nil
@@ -648,7 +648,11 @@ type Discarded struct {
 	Lock LockEnd
 	// DroppedStaged reports that staged metadata went with the checkout.
 	DroppedStaged bool
-	Cost          githost.Cost
+	// StagedFields names the staged metadata fields that went with the
+	// checkout, sorted. It is empty beside a true DroppedStaged when an older
+	// version of this module staged them.
+	StagedFields []string
+	Cost         githost.Cost
 }
 
 // Discard ends the checkout that p, any path in its directory, names, and
@@ -660,7 +664,7 @@ func (s *Stores) Discard(ctx context.Context, p string) (Discarded, error) {
 	if err != nil {
 		return Discarded{}, err
 	}
-	out := Discarded{CheckoutInfo: co.info(), DroppedStaged: co.rec.StagedRow != ""}
+	out := Discarded{CheckoutInfo: co.info(), DroppedStaged: co.rec.StagedRow != "", StagedFields: co.rec.StagedFields}
 	out.Lock, out.Cost, err = s.endUncommitted(ctx, co)
 	if err != nil {
 		return Discarded{}, err
