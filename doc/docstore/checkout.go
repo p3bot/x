@@ -519,7 +519,8 @@ func (b *starter) abandon(ctx context.Context, cause error) error {
 				command(v.LockRelease, b.label(), "force-release it")))
 		}
 	}
-	return join(cause, b.stores.end(ctx, b.checkout))
+	_, err := b.stores.end(ctx, b.checkout)
+	return join(cause, err)
 }
 
 func (s *Stores) errCheckedOut(message string, live LiveCheckout) *fault.Error {
@@ -646,7 +647,9 @@ const (
 type Discarded struct {
 	CheckoutInfo
 	Lock LockEnd
-	// DroppedStaged reports that staged metadata went with the checkout.
+	// DroppedStaged reports that staged metadata went with the checkout, even
+	// some staged while it was being discarded. It is false when another command
+	// ended the checkout first.
 	DroppedStaged bool
 	// StagedFields names the staged metadata fields that went with the
 	// checkout, sorted. It is empty beside a true DroppedStaged when an older
@@ -664,21 +667,16 @@ func (s *Stores) Discard(ctx context.Context, p string) (Discarded, error) {
 	if err != nil {
 		return Discarded{}, err
 	}
-	out := Discarded{CheckoutInfo: co.info(), DroppedStaged: co.rec.StagedRow != "", StagedFields: co.rec.StagedFields}
-	out.Lock, out.Cost, err = s.endUncommitted(ctx, co)
-	if err != nil {
-		return Discarded{}, err
+	out := Discarded{CheckoutInfo: co.info()}
+	if out.Lock, out.Cost, err = s.releaseLock(ctx, co); err != nil {
+		return Discarded{}, s.kept(co, false, err)
 	}
+	dropped, err := s.end(ctx, co)
+	if err != nil {
+		return Discarded{}, s.kept(co, true, err)
+	}
+	out.DroppedStaged, out.StagedFields = dropped.StagedRow != "", dropped.StagedFields
 	return out, nil
-}
-
-// endUncommitted releases the checkout's lock, then removes the checkout.
-func (s *Stores) endUncommitted(ctx context.Context, co *checkout) (LockEnd, githost.Cost, error) {
-	end, cost, err := s.releaseLock(ctx, co)
-	if err != nil {
-		return end, cost, s.kept(co, false, err)
-	}
-	return end, cost, s.kept(co, true, s.end(ctx, co))
 }
 
 func (s *Stores) releaseLock(ctx context.Context, co *checkout) (LockEnd, githost.Cost, error) {

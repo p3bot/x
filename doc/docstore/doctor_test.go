@@ -337,7 +337,7 @@ func TestDoctorFixesOfARefusedWrite(t *testing.T) {
 		s, st := doctorStore(t, docformat.PolicyExclusive)
 		equal(t, s, st)
 		readOnlyHere(s)
-		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), CheckEqualOrderKeys).Fix, "run kb config set stores.scratch.readonly false, then run kb order")
+		wantInOrder(t, resultOf(t, doctorOf(t, s), CheckEqualOrderKeys).Fix, "run kb config set stores.scratch.readonly false, then run the checks again", "then run kb order")
 	})
 	t.Run("readonly policy", func(t *testing.T) {
 		s, st := doctorStore(t, docformat.PolicyReadonly)
@@ -398,7 +398,7 @@ func TestDoctorConfig(t *testing.T) {
 		config, code, fix, readOnlyFix string
 	}{
 		"missing": {gone, "STORE_CONFIG_MISSING", "ask the user to restore", "ask the user to restore"},
-		"invalid": {"name: 5\n", "STORE_CONFIG_INVALID", "run kb store config checkout scratch", "readonly false, then run kb store config checkout scratch"},
+		"invalid": {"name: 5\n", "STORE_CONFIG_INVALID", "run kb store config checkout scratch", "readonly false, then run the checks again and settle what stops a write, which they do not look for while the store is read-only here, then run kb store config checkout scratch"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, st := doctorStore(t, docformat.PolicyExclusive)
@@ -1436,7 +1436,7 @@ func TestDoctorFixesWithACheckout(t *testing.T) {
 		wantHolds(t, "fix", fix, co.Path+condition+"correct that copy, then run kb checkin "+co.Path+otherwise)
 		noFix(t, fix, "config checkout")
 		readOnlyHere(s)
-		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), "STORE_CONFIG_INVALID").Fix, "readonly false, then scratch:config.cue has a checkout")
+		wantInOrder(t, resultOf(t, doctorOf(t, s), "STORE_CONFIG_INVALID").Fix, "readonly false, then run the checks again", "then scratch:config.cue has a checkout")
 	})
 	t.Run("stale with no successor", func(t *testing.T) {
 		s, st := doctorStore(t, docformat.PolicyExclusive)

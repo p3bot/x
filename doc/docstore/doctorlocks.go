@@ -256,11 +256,11 @@ func (d *doctor) oldFix(e *exam, rec record, file string) string {
 	if rec.Base == "" {
 		return "report it to the user, since only the user decides whether to discard it: " + discard
 	}
-	edited := rec.Path
+	edited := e.headPath(rec)
 	if rec.Kind == kindConfig {
 		edited = ""
 	}
-	checkin := steps(append(d.obstacles(e, edited), command(d.vocab.Checkin, file, "check it in"))...)
+	checkin := steps(append(d.obstacles(e, edited, e.checkinWrites(rec)...), command(d.vocab.Checkin, file, "check it in"))...)
 	switch rec.Kind {
 	case kindNew:
 		// No committed document has this checkout's name alone, so no other
@@ -341,10 +341,10 @@ func (d *doctor) staleFix(e *exam, rec record, file string) string {
 	if rec.Kind == kindConfig {
 		again := command(d.vocab.ConfigCheckout, e.st.AddressName, "check out the store's config.cue")
 		if other != nil {
-			return see + d.moveEdit(e, other, staged, e.subject(docformat.ConfigFile), d.obstacles(e, ""), again, discard)
+			return see + d.moveEdit(e, other, staged, e.subject(docformat.ConfigFile), d.obstacles(e, "", docformat.ConfigFile), again, discard)
 		}
 		return see + "; if the edit is not needed, " + discard + "; if it is, " +
-			anew(append(d.obstacles(e, ""), again+" to get the current content")...)
+			anew(append(d.obstacles(e, "", docformat.ConfigFile), again+" to get the current content")...)
 	}
 	label, first, held := d.current(e, rec)
 	if !held {
@@ -352,7 +352,8 @@ func (d *doctor) staleFix(e *exam, rec record, file string) string {
 		if staged.note != "" {
 			with += " and the noted metadata" + staged.rest()
 		}
-		return see + "; the store holds no such document, so if the edit is still needed, create the document again with " + with + "; then " + discard
+		create := steps(append(d.obstacles(e, rec.Path, rec.Path, writtenRow("")), "create the document again with "+with)...)
+		return see + "; the store holds no such document, so if the edit is still needed, " + create + "; then " + discard
 	}
 	if label == "" {
 		again := steps(d.renameFix(e, e.subject(rec.Path)), command(d.vocab.Checkout, "<new address>", "check it out"))
@@ -388,16 +389,20 @@ func (d *doctor) moveEdit(e *exam, other *foundCheckout, staged stagedMeta, subj
 // holds no such document. label is empty for an unregistered document that has no
 // address, which no command can name.
 func (d *doctor) current(e *exam, rec record) (label string, first []string, held bool) {
+	written := e.checkinWrites(rec)
+	if other := e.successor(rec); other != nil {
+		written = append(written, e.checkinWrites(other.rec)...)
+	}
 	if e.view == nil {
 		label = plainAddress(e.st, rec.Path)
 		// Nothing but its checkout holds the id minted for an unregistered one.
 		if label == "" && rec.Kind != kindUnregistered {
 			label = rec.ID
 		}
-		return label, d.obstacles(e, rec.Path), rec.Kind != kindNew
+		return label, d.obstacles(e, rec.Path, written...), rec.Kind != kindNew
 	}
 	if docs := e.view.byID(rec.ID); len(docs) > 0 {
-		label, first = d.target(e, docs[0])
+		label, first = d.target(e, docs[0], append(written, docs[0].path)...)
 		return label, first, true
 	}
 	i := slices.IndexFunc(e.view.docs, func(f viewFile) bool {
@@ -406,5 +411,5 @@ func (d *doctor) current(e *exam, rec record) (label string, first []string, hel
 	if i < 0 {
 		return "", nil, false
 	}
-	return e.view.docs[i].address, d.obstacles(e, rec.Path), true
+	return e.view.docs[i].address, d.obstacles(e, rec.Path, written...), true
 }

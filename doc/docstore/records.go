@@ -479,9 +479,21 @@ func (co *checkout) file() string {
 	return file
 }
 
-// end removes a checkout whose lock is settled.
-func (s *Stores) end(ctx context.Context, co *checkout) error {
-	return s.withStore(ctx, co.st.Key, func() error { return s.remove(co) })
+// end removes a checkout whose lock is settled, and returns what it had staged
+// then, or nothing when another command ended it first. A record that cannot be
+// read does not stop the end: what it held when the checkout was opened stands.
+func (s *Stores) end(ctx context.Context, co *checkout) (dropped stagedState, err error) {
+	err = s.withStore(ctx, co.st.Key, func() error {
+		rec, err := s.readRecord(co.st.Key, co.rec.name())
+		if err == nil {
+			co.rec = rec
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			dropped = co.rec.stagedState
+		}
+		return s.remove(co)
+	})
+	return dropped, err
 }
 
 // remove removes the claims that still name a checkout, its copy, and last its

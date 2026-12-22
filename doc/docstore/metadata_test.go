@@ -912,6 +912,55 @@ func TestDiscardOfACreateThatDiedNamesItsMetadata(t *testing.T) {
 	})
 }
 
+// duringRelease runs f once, right before the next write to the host.
+func duringRelease(s *Stores, f func()) {
+	done := false
+	s.hook(hooks{transact: func(_ githost.Transaction, call func() (string, githost.Usage, error)) (string, githost.Usage, error) {
+		if !done {
+			done = true
+			f()
+		}
+		return call()
+	}})
+}
+
+func TestDiscardReportsWhatItRemoved(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		for name, tc := range map[string]struct {
+			meanwhile func(t *testing.T, s, other *Stores, st Store, co Checkout)
+			dropped   bool
+			want      []string
+		}{
+			"staged meanwhile": {func(t *testing.T, _, other *Stores, _ Store, _ Checkout) {
+				if _, err := other.MetaSet(t.Context(), Input{Text: idA}, "summary", "later"); err != nil {
+					t.Error(err)
+				}
+			}, true, []string{"status", "summary"}},
+			"checked in meanwhile": {func(t *testing.T, _, other *Stores, _ Store, co Checkout) {
+				if _, err := other.Checkin(t.Context(), co.Path); err != nil {
+					t.Error(err)
+				}
+			}, false, nil},
+			"a record made unreadable": {func(t *testing.T, s, _ *Stores, st Store, co Checkout) {
+				writeFile(t, s.layout.recordFile(st.Key, co.ID+"-"+co.Ckid), "{")
+			}, true, []string{"status"}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				s, st := b.metaStore(t, docformat.PolicyExclusive)
+				co := checkOut(t, s, "plan")
+				write(t, s, st, WriteStaged, s.set(t, idA, "status", "accepted"))
+				other := b.open(t, s.layout, s.settings, nil)
+				duringRelease(s, func() { tc.meanwhile(t, s, other, st, co) })
+				out, err := s.Discard(t.Context(), co.Path)
+				if err != nil || out.DroppedStaged != tc.dropped || !slices.Equal(out.StagedFields, tc.want) {
+					t.Errorf("discard = %+v, %v; want %v", out, err, tc.want)
+				}
+				wantNothingLeft(t, s, st)
+			})
+		}
+	})
+}
+
 func TestDiscardWithTheHostDownNamesTheStagedFields(t *testing.T) {
 	b := newHostedBackend(t)
 	s, st := b.metaStore(t, docformat.PolicyOptimistic)

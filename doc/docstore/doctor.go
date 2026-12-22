@@ -544,21 +544,28 @@ func (d *doctor) badConfig(e *exam) CheckResult {
 	}
 	if e.settings.ReadOnly {
 		r.Level = LevelWarning
-		// The fix of an invalid config is a checkout, which this machine refuses. A
-		// missing one is restored with git.
-		if hasCode(e.configErr, CodeStoreConfigInvalid) {
-			r.Fix = steps(append(d.obstacles(e, ""), r.Fix)...)
-		}
+	}
+	// The fix of an invalid config is a checkin. A missing one is restored with
+	// git.
+	if hasCode(e.configErr, CodeStoreConfigInvalid) {
+		r.Fix = steps(append(d.obstacles(e, "", docformat.ConfigFile), r.Fix)...)
 	}
 	return r
 }
 
-// obstacles returns what must change before a command can write the file, or
-// config.cue when file is empty.
-func (d *doctor) obstacles(e *exam, file string) []string {
+// obstacles returns what must change before a command can write the document at
+// file, or the store itself when file is empty. written is the paths that the
+// command commits, relative to .docstore/, and none for one that commits nothing.
+func (d *doctor) obstacles(e *exam, file string, written ...string) []string {
 	var out []string
-	if e.settings.ReadOnly {
-		out = append(out, d.vocab.readOnlyMachineFix(e.st.AddressName))
+	switch {
+	case e.settings.ReadOnly:
+		// The checks of whether a write can work did not run, so what else stops
+		// the command is not known.
+		out = append(out, d.vocab.readOnlyMachineFix(e.st.AddressName),
+			"run the checks again and settle what stops a write, which they do not look for while the store is read-only here")
+	case e.unsendable(written):
+		out = append(out, "settle each name that the GitHub API cannot carry, as its own result says")
 	}
 	switch {
 	case file == "":
