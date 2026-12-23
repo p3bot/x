@@ -239,12 +239,19 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 		_, err := s.ReadConfig(t.Context(), "team")
 		return wantCode(t, err, "STORE_UNREADABLE", 78).Fix
 	}
-	if got := fix(); !strings.HasSuffix(got, "copy its files elsewhere and run kb discard <path>; then "+
-		"run kb store forget team, and run kb store register "+hostedAddress+" --alias t") {
+	if got := fix(); !strings.HasSuffix(got, "run kb checkout to find the store's open checkouts; "+
+		"if another session may hold one, report it to the user and stop; "+
+		"for each that this session holds, first copy its files elsewhere, "+
+		"note any metadata staged in it, which the discard drops, and run kb discard <path>; "+
+		"once the store has no checkout, run kb store forget team, and run kb store register "+hostedAddress+" --alias t") {
 		t.Errorf("fix = %q", got)
 	}
 	s.settings.Vocabulary = Vocabulary{}
-	if got := fix(); !strings.HasSuffix(got, "then forget store team on this machine, and register "+hostedAddress+" with the alias t") {
+	if got := fix(); !strings.HasSuffix(got, "list the checkouts to find the store's open checkouts; "+
+		"if another session may hold one, report it to the user and stop; "+
+		"for each that this session holds, first copy its files elsewhere, "+
+		"note any metadata staged in it, which the discard drops, and discard it; "+
+		"once the store has no checkout, forget store team on this machine, and register "+hostedAddress+" with the alias t") {
 		t.Errorf("neutral fix = %q", got)
 	}
 

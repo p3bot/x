@@ -247,9 +247,14 @@ func (v Vocabulary) repairFix(st Store, dir string) string {
 			"until then, name another store in the command to avoid this one"
 	}
 	// A broken clone cannot take a checkin, and a store with a checkout cannot be
-	// forgotten.
-	return "replace the clone: if the store has an open checkout, first copy its files elsewhere and " +
-		command(v.Discard, "<path>", "discard it") + "; then " + v.reregisterFix(st)
+	// forgotten. Only the session that holds a checkout may end it, so another
+	// session's is ruled out before this one discards its own for nothing.
+	return "replace the clone: " + command(v.Checkouts, "", "list the checkouts") + " to find the store's open checkouts; " +
+		"if another session may hold one, report it to the user and stop; " +
+		"for each that this session holds, first copy its files elsewhere, " +
+		"note any metadata staged in it, which the discard drops, and " +
+		command(v.Discard, "<path>", "discard it") +
+		"; once the store has no checkout, " + v.reregisterFix(st)
 }
 
 // reregisterFix replaces a hosted store's clone with a new one, keeping its
