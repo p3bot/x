@@ -21,7 +21,8 @@ import (
 type NewLocalStore struct {
 	// Name is the store's canonical name, which never changes.
 	Name string
-	// Alias is required when a registered store already has the name.
+	// Alias may be empty. It lets the store share a registered store's name,
+	// which the fix of a name clash does not offer.
 	Alias string
 	// Schema is the row schema its config.cue starts with. It may be empty.
 	Schema docformat.Schema
@@ -48,13 +49,13 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 	if err != nil {
 		return CreatedStore{}, err
 	}
-	aliasFix := s.settings.Vocabulary.aliasNewFix(s.settings.Vocabulary.StoreInit, n.Name)
+	nameFix := s.settings.Vocabulary.localNameFix()
 
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
 		return CreatedStore{}, err
 	}
-	if err := s.checkNew(reg, n.Name, n.Alias, aliasFix); err != nil {
+	if err := s.checkNew(reg, n.Name, n.Alias, nameFix); err != nil {
 		return CreatedStore{}, err
 	}
 	st, author, err := s.prepareNew(ctx, reg, Store{Name: n.Name, Alias: n.Alias, Backend: BackendLocal})
@@ -78,7 +79,7 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 	// The repository is built outside the Layout lock, so another process may
 	// have taken the name since.
 	reg, err = s.updateRegistry(ctx, func(reg registry) (registry, error) {
-		if err := s.checkNew(reg, n.Name, n.Alias, aliasFix); err != nil {
+		if err := s.checkNew(reg, n.Name, n.Alias, nameFix); err != nil {
 			return registry{}, err
 		}
 		return reg.with(st), nil

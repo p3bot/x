@@ -120,7 +120,7 @@ func TestInitLocalRefusals(t *testing.T) {
 		"bad name":             {NewLocalStore{Name: "No Good"}, "INVALID_ARGUMENT", 2, "lowercase"},
 		"bad alias":            {NewLocalStore{Name: "ok", Alias: "a:b"}, "INVALID_ARGUMENT", 2, "lowercase"},
 		"bad schema":           {NewLocalStore{Name: "ok", Schema: docformat.Schema{{Name: "title", Type: "text"}}}, "INVALID_ARGUMENT", 2, "schema"},
-		"name taken":           {NewLocalStore{Name: "taken"}, "CONFLICT", 5, "kb store init --local taken --alias <alias>"},
+		"name taken":           {NewLocalStore{Name: "taken"}, "CONFLICT", 5, "another name"},
 		"name is an alias":     {NewLocalStore{Name: "short"}, "CONFLICT", 5, "kb store alias short <alias>"},
 		"aliased, still taken": {NewLocalStore{Name: "short", Alias: "other"}, "CONFLICT", 5, "kb store alias short <alias>"},
 		"alias is a name":      {NewLocalStore{Name: "ok", Alias: "taken"}, "CONFLICT", 5, "another alias"},
@@ -134,6 +134,28 @@ func TestInitLocalRefusals(t *testing.T) {
 	}
 	if after := snapshot(t, s.layout); !reflect.DeepEqual(before, after) {
 		t.Error("a refused init changed the Layout")
+	}
+}
+
+func TestInitLocalNameClashFix(t *testing.T) {
+	for name, tc := range map[string]struct {
+		vocabulary Vocabulary
+		want       string
+	}{
+		"full vocabulary": {kbVocabulary, "if the registered store is the one wanted, use it (run kb store list for the name that addresses it); " +
+			"otherwise choose another name and run kb store init --local <name>"},
+		"zero vocabulary": {Vocabulary{}, "if the registered store is the one wanted, use it (list the registered stores for the name that addresses it); " +
+			"otherwise choose another name and create the store"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStores(t)
+			s.settings.Vocabulary = tc.vocabulary
+			initStore(t, s, "taken", "short")
+			_, err := s.InitLocal(t.Context(), NewLocalStore{Name: "taken"})
+			if p := wantCode(t, err, "CONFLICT", 5); p.Fix != tc.want {
+				t.Errorf("fix = %q, want %q", p.Fix, tc.want)
+			}
+		})
 	}
 }
 
@@ -318,6 +340,7 @@ func TestReadsNeedNoIdentity(t *testing.T) {
 
 func TestInitThatLosesItsNameLeavesNoRepository(t *testing.T) {
 	s := newStores(t)
+	s.settings.Vocabulary = kbVocabulary
 	winner := Store{Key: "scratch-" + idA, Name: "scratch", Backend: BackendLocal}
 	var once sync.Once
 	var hookErr error
@@ -333,7 +356,9 @@ func TestInitThatLosesItsNameLeavesNoRepository(t *testing.T) {
 	if hookErr != nil {
 		t.Fatal(hookErr)
 	}
-	wantCode(t, err, "CONFLICT", 5)
+	if p := wantCode(t, err, "CONFLICT", 5); p.Fix != kbVocabulary.localNameFix() {
+		t.Errorf("fix = %q, want %q", p.Fix, kbVocabulary.localNameFix())
+	}
 	if dirs := repoDirs(t, s); len(dirs) != 0 {
 		t.Errorf("repositories = %v, want none", dirs)
 	}

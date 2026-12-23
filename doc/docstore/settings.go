@@ -170,8 +170,8 @@ type Vocabulary struct {
 	// identity are author.name and author.email, and the same under
 	// stores.<name>. for one store.
 	ConfigSet gitlock.Template
-	// AliasFlag is the flag by which StoreInit, StoreInitHosted, and
-	// StoreRegister take an alias, such as "--alias".
+	// AliasFlag is the flag by which StoreInitHosted and StoreRegister take an
+	// alias, such as "--alias".
 	AliasFlag string
 	// AttachNameFlag is the flag by which the tool's attach command takes the
 	// attachment's name, such as "--name".
@@ -224,7 +224,7 @@ func (v Vocabulary) checkedOutFix() string {
 		command(v.Checkouts, "", "list the checkouts") + ")"
 }
 
-// aliasNewFix is the fix of a new store whose name is taken. t is the command
+// aliasNewFix is the fix of a new hosted store whose name is taken. t is the command
 // that adds the store, and label what it takes.
 func (v Vocabulary) aliasNewFix(t gitlock.Template, label string) string {
 	if v.AliasFlag == "" {
@@ -232,6 +232,15 @@ func (v Vocabulary) aliasNewFix(t gitlock.Template, label string) string {
 	}
 	return "give the new store an alias for this machine: " +
 		command(t, label+" "+v.AliasFlag+" <alias>", "repeat the command with "+v.AliasFlag+" <alias>")
+}
+
+// localNameFix is the fix of a new local store whose name is taken. It offers no
+// alias: the clash is most often a repeated init, where an alias would add a
+// second, unwanted store.
+func (v Vocabulary) localNameFix() string {
+	return "if the registered store is the one wanted, use it (" +
+		command(v.StoreList, "", "list the registered stores") + " for the name that addresses it); otherwise choose another name and " +
+		command(v.StoreInit, "<name>", "create the store")
 }
 
 func (v Vocabulary) registerFix(repo Repo) string {

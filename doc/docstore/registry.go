@@ -236,9 +236,9 @@ func (r registry) byRepoID(repo Repo) (Store, bool) {
 }
 
 // checkNew reports why a store of this name and alias cannot be added: names
-// and aliases are one input namespace, so each must mean one store. aliasFix is
-// the fix of a name that is taken, which an alias settles.
-func (s *Stores) checkNew(r registry, name, alias, aliasFix string) error {
+// and aliases are one input namespace, so each must mean one store. nameFix is
+// the fix of a name that is taken.
+func (s *Stores) checkNew(r registry, name, alias, nameFix string) error {
 	v := s.settings.Vocabulary
 	if other, ok := r.aliasOwner(name); ok {
 		return fault.CodeConflict.New(
@@ -246,7 +246,7 @@ func (s *Stores) checkNew(r registry, name, alias, aliasFix string) error {
 	}
 	if other, ok := r.nameOwner(name); ok && alias == "" {
 		return fault.CodeConflict.New(
-			fmt.Sprintf("a store named %q is already registered: %s", name, describe(other)), aliasFix)
+			fmt.Sprintf("a store named %q is already registered: %s", name, describe(other)), nameFix)
 	}
 	if alias == "" {
 		return nil
