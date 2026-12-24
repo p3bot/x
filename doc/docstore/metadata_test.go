@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/doc/docaddress"
 	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/doc/orderkey"
 	"github.com/p3bot/x/git/githost"
@@ -848,7 +849,9 @@ func TestResultsNameTheStagedFields(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantDiff(t, s, co.Path, both)
-			write(t, s, st, WriteStaged, s.set(t, co.ID, "summary", "new"))
+			if out := write(t, s, st, WriteStaged, s.set(t, co.ID, "summary", "new")); !out.New || out.ID != co.ID || out.Address != (docaddress.Address{}) {
+				t.Errorf("write = %+v, want a new document with no address", out)
+			}
 			wantDiscard(t, s, co.Path, true, []string{"status", "summary", "tags"})
 			out, err := s.CreateWithBody(t.Context(), "scratch:notes/fresh", []byte("x\n"), meta...)
 			if err != nil || out.Commit == "" || !slices.Equal(out.StagedFields, both) {

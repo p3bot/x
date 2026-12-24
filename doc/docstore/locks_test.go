@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/p3bot/x/doc/docaddress"
 	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/git/gitlock"
 )
@@ -16,7 +17,7 @@ func TestLocks(t *testing.T) {
 		if all, err := s.ListLocks(t.Context(), "scratch"); err != nil || len(all.Locks) != 0 || all.Notices != nil {
 			t.Errorf("locks = %v, %v", all, err)
 		}
-		if got, err := s.GetLock(t.Context(), Input{Text: "pla"}); err != nil || got.Lock != nil || !got.ByFragment {
+		if got, err := s.GetLock(t.Context(), Input{Text: "pla"}); err != nil || got.Lock != nil || !got.ByFragment || got.ID != idA {
 			t.Errorf("lock = %+v, %v", got, err)
 		}
 		b.init(t, s, "empty", "")
@@ -43,10 +44,10 @@ func TestLocks(t *testing.T) {
 			}
 		}
 		got, err := s.GetLock(t.Context(), Input{Text: "pla"})
-		if err != nil || got.Lock == nil || got.Lock.Host != "laptop" || got.Lock.PID != 42 || !got.ByFragment || got.Address.String() != "scratch:notes/plan" {
+		if err != nil || got.Lock == nil || got.Lock.Host != "laptop" || got.Lock.PID != 42 || !got.ByFragment || got.ID != idA || got.Address.String() != "scratch:notes/plan" {
 			t.Errorf("lock = %+v, %v", got, err)
 		}
-		if got, err := s.GetLock(t.Context(), Input{Text: idC}); err != nil || got.Lock == nil || got.Lock.Holder != "Bob" || got.Store != st {
+		if got, err := s.GetLock(t.Context(), Input{Text: idC}); err != nil || got.Lock == nil || got.Lock.Holder != "Bob" || got.Store != st || got.ID != idC || got.Address.Store() != "" {
 			t.Errorf("lock = %+v, %v", got, err)
 		}
 
@@ -70,14 +71,14 @@ func TestLocks(t *testing.T) {
 		commitDocs(t, s, st, map[string]string{"config.cue": configWith("scratch", docformat.PolicyReadonly, testFields)})
 		for doc, holder := range map[string]string{"scratch:notes/plan": "Ann Author", idC: "Bob"} {
 			out, err := s.ForceRelease(t.Context(), Input{Text: doc})
-			if err != nil || out.Lock == nil || out.Lock.Holder != holder || out.Cost.HostWrites != 1 {
+			if err != nil || out.Lock == nil || out.Lock.Holder != holder || out.ID != out.Lock.ID || out.Cost.HostWrites != 1 {
 				t.Errorf("release of %s = %+v, %v", doc, out, err)
 			}
 		}
 		if left := locksOf(t, s, st); len(left) > 0 {
 			t.Errorf("locks = %v", left)
 		}
-		if out, err := s.ForceRelease(t.Context(), Input{Text: idA}); err != nil || out.Lock != nil {
+		if out, err := s.ForceRelease(t.Context(), Input{Text: idA}); err != nil || out.Lock != nil || out.ID != idA {
 			t.Errorf("release of no lock = %+v, %v", out, err)
 		}
 		commitDocs(t, s, st, map[string]string{"config.cue": configWith("scratch", docformat.PolicyExclusive, testFields)})
@@ -91,12 +92,35 @@ func TestLockOfAnUnregisteredDocument(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		commitDocs(t, s, st, map[string]string{"loose.md": "x"})
-		if got, err := s.GetLock(t.Context(), Input{Text: "scratch:loose"}); err != nil || got.Lock != nil {
+		if got, err := s.GetLock(t.Context(), Input{Text: "scratch:loose"}); err != nil || got.Lock != nil || got.ID != "" {
 			t.Errorf("lock = %+v, %v", got, err)
 		}
 		co := checkOut(t, s, "scratch:loose")
-		if got, err := s.GetLock(t.Context(), Input{Text: "scratch:loose"}); err != nil || got.Lock == nil || got.Lock.ID != co.ID {
+		if got, err := s.GetLock(t.Context(), Input{Text: "scratch:loose"}); err != nil || got.Lock == nil || got.Lock.ID != co.ID || got.ID != co.ID {
 			t.Errorf("lock = %+v, %v", got, err)
+		}
+		if out, err := s.ForceRelease(t.Context(), Input{Text: "scratch:loose"}); err != nil || out.Lock == nil || out.ID != co.ID {
+			t.Errorf("release = %+v, %v", out, err)
+		}
+		if got, err := s.GetLock(t.Context(), Input{Text: "scratch:loose"}); err != nil || got.Lock != nil || got.ID != co.ID {
+			t.Errorf("lock = %+v, %v, want the reserved id with no lock", got, err)
+		}
+	})
+}
+
+func TestLockOfADocumentWithNoAddress(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.metaStore(t, docformat.PolicyExclusive)
+		commitDocs(t, s, st, map[string]string{"odd\tdir/" + idC + "-odd.md": "x"})
+		if got, err := s.GetLock(t.Context(), Input{Text: idC}); err != nil || got.Lock != nil || got.ID != idC || got.Address != (docaddress.Address{}) {
+			t.Errorf("lock = %+v, %v", got, err)
+		}
+		made, err := s.Create(t.Context(), "scratch:draft")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.GetLock(t.Context(), Input{Text: made.ID}); err != nil || got.Lock == nil || got.ID != made.ID || got.Address != (docaddress.Address{}) {
+			t.Errorf("lock of a new document = %+v, %v", got, err)
 		}
 	})
 }

@@ -138,13 +138,11 @@ func (s *Stores) move(ctx context.Context, rd *reading, tgt target, dest Resolut
 		p.changes = append(p.changes, write)
 		return p, err
 	}
-	if err := s.oneShot(ctx, rd, tgt, shotPlan{reads: reads, plan: plan}, &out.Written); err != nil {
-		return err
-	}
+	err = s.oneShot(ctx, rd, tgt, shotPlan{reads: reads, plan: plan}, &out.Written)
 	if out.Commit != "" {
 		out.Address = dest.Address
 	}
-	return s.committed(ctx, out.Written)
+	return err
 }
 
 // relocate moves a file as it is.
@@ -256,13 +254,13 @@ func (s *Stores) delete(ctx context.Context, rd *reading, tgt target, out *Delet
 		}
 		return p, nil
 	}
-	if err := s.oneShot(ctx, rd, tgt, shotPlan{plan: plan}, &out.Written); err != nil {
-		return err
+	unclean := s.oneShot(ctx, rd, tgt, shotPlan{plan: plan}, &out.Written)
+	if out.Commit == "" {
+		return unclean
 	}
 
 	// The documents that name the deleted one are reported even when its own
-	// index could not follow the delete.
-	unclean := s.committed(ctx, out.Written)
+	// clone or index could not follow the delete.
 	ctx, cancel := detached(ctx)
 	defer cancel()
 	links, err := s.backLinks(ctx, rd, doc.ID)

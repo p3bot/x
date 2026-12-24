@@ -33,6 +33,8 @@ type Written struct {
 	// document never committed, and for a path that has none.
 	Address docaddress.Address
 	ID      string
+	// New is as in Resolution.
+	New     bool
 	Outcome WriteOutcome
 	// Commit is the commit that holds the change, or empty when none was made.
 	Commit string
@@ -56,7 +58,7 @@ type target struct {
 }
 
 func (t target) written() Written {
-	return Written{Store: t.doc.Store, Address: t.doc.Address, ID: t.doc.ID}
+	return Written{Store: t.doc.Store, Address: t.doc.Address, ID: t.doc.ID, New: t.isNew}
 }
 
 // found reports whether the document was found.
@@ -235,7 +237,9 @@ type oneShot struct {
 // oneShot plans the write at the host's head at each attempt until its commit
 // lands. The first attempt plans before any lock, so whatever it refuses, or
 // finds nothing to change in, costs no lock and no commit identity. A refused
-// write leaves no lock behind. It fills in how the write ended.
+// write leaves no lock behind. It fills in how the write ended, and brings the
+// index up to one that landed: a write whose Commit is set stands whatever the
+// error.
 func (s *Stores) oneShot(ctx context.Context, rd *reading, tgt target, p shotPlan, out *Written) (err error) {
 	o := &oneShot{stores: s, tgt: tgt, p: p, cost: &out.Cost}
 	if o.w, err = s.newBranchWriter(ctx, rd, tgt.reg, tgt.doc.Store, o.cost); err != nil {
@@ -254,8 +258,10 @@ func (s *Stores) oneShot(ctx context.Context, rd *reading, tgt target, p shotPla
 		return nil
 	}
 	out.Outcome, out.Commit = WriteCommitted, o.commit
-	if o.w.unsettled != nil {
-		return errUnclean(*out, o.w.unsettled)
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	if err := join(o.w.unsettled, s.refreshIndex(ctx, tgt.doc.Store.Key)); err != nil {
+		return fmt.Errorf("the change is committed as %s, but not cleanly: %w", o.commit, err)
 	}
 	return nil
 }
@@ -338,24 +344,6 @@ func (o *oneShot) attempt(ctx context.Context) (bool, error) {
 		o.commit = stored
 	}
 	return landed, err
-}
-
-// committed brings the index up to a write that landed. The write stands
-// whatever this returns.
-func (s *Stores) committed(ctx context.Context, out Written) error {
-	if out.Commit == "" {
-		return nil
-	}
-	ctx, cancel := detached(ctx)
-	defer cancel()
-	if err := s.refreshIndex(ctx, out.Store.Key); err != nil {
-		return errUnclean(out, err)
-	}
-	return nil
-}
-
-func errUnclean(out Written, err error) error {
-	return fmt.Errorf("the change is committed as %s, but not cleanly: %w", out.Commit, err)
 }
 
 // withResult attaches a result to its error.

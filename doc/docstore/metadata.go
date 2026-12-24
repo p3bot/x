@@ -885,10 +885,7 @@ func (s *Stores) commitWrite(ctx context.Context, rd *reading, tgt target, w row
 			message: strings.TrimSpace(w.action + " " + portable(st, body.path) + " " + w.detail),
 		}, nil
 	}
-	if err := s.oneShot(ctx, rd, tgt, shotPlan{reads: reads, plan: plan}, out); err != nil {
-		return err
-	}
-	return s.committed(ctx, *out)
+	return s.oneShot(ctx, rd, tgt, shotPlan{reads: reads, plan: plan}, out)
 }
 
 // oneShotRow is rowChange for a row that a one-shot write changed.

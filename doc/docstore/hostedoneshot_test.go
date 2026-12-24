@@ -316,3 +316,37 @@ func TestOneShotNeedsAnIdentityOnlyToWrite(t *testing.T) {
 		wantNothingLeft(t, s, st)
 	})
 }
+
+// A write that lands and cannot then update the clone is still reported whole.
+func TestHostedWriteThatItsCloneCannotFollow(t *testing.T) {
+	broken := func(t *testing.T) (*Stores, Store, func()) {
+		_, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
+		restore := func() {}
+		s.hook(hooks{transact: func(tx githost.Transaction, call func() (string, githost.Usage, error)) (string, githost.Usage, error) {
+			id, usage, err := call()
+			if movesBranch(tx) {
+				restore = hide(t, s, st)
+			}
+			return id, usage, err
+		}})
+		return s, st, func() { restore() }
+	}
+	t.Run("move", func(t *testing.T) {
+		s, st, restore := broken(t)
+		out, err := s.Move(t.Context(), Input{Text: idA}, "team:archive/plan", nil)
+		restore()
+		if err == nil || !strings.Contains(err.Error(), "not cleanly") || out.Outcome != WriteCommitted || out.Commit != tipOf(t, s, st) ||
+			out.Address.String() != "team:archive/plan" || out.From.Address.String() != "team:notes/plan" {
+			t.Errorf("move = %+v, %v", out, err)
+		}
+	})
+	t.Run("delete", func(t *testing.T) {
+		s, st, restore := broken(t)
+		out, err := s.Delete(t.Context(), Input{Text: idA})
+		restore()
+		if err == nil || !strings.Contains(err.Error(), "not cleanly") || out.Outcome != WriteCommitted || out.Commit != tipOf(t, s, st) {
+			t.Errorf("delete = %+v, %v", out, err)
+		}
+		wantUnread(t, out.BackLinksErr, "team")
+	})
+}

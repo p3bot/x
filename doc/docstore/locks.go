@@ -78,6 +78,10 @@ func (s *Stores) ListLocks(ctx context.Context, store string) (LockList, error) 
 type LockState struct {
 	Store   Store
 	Address docaddress.Address
+	// ID is the document's id, or the one that its checkout on this machine
+	// reserved for it, or that of a lock that names no document. It is empty only
+	// for a document that has neither, such as a file added outside docstore.
+	ID string
 	// ByFragment is as in Resolution.
 	ByFragment bool
 	// Lock is nil when the document is not locked.
@@ -153,18 +157,16 @@ type foundLock struct {
 func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (out foundLock, err error) {
 	rd := newReading()
 	defer func() { out.Notices = rd.notices }()
-	id := ""
 	err = s.withDocument(ctx, rd, in, accept, func(ses *session, res Resolution) error {
 		out = foundLock{
-			LockState: LockState{Store: res.Store, Address: res.Address, ByFragment: res.ByFragment},
+			LockState: LockState{Store: res.Store, Address: res.Address, ID: res.Document.ID, ByFragment: res.ByFragment},
 			settings:  s.settings.store(ses.reg, res.Store),
 		}
-		id = res.Document.ID
-		if id == "" {
+		if out.ID == "" {
 			// The lock of a document with no id yet is on the one its checkout minted.
 			rec, err := s.claimant(res.Store.Key, claimOf(*res.Document))
 			if err == nil && rec != nil {
-				id = rec.ID
+				out.ID = rec.ID
 			}
 			return err
 		}
@@ -173,14 +175,14 @@ func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (out fou
 	if hasCode(err, fault.CodeNotFound) && docaddress.IsID(in.Text) {
 		return s.lockByID(ctx, rd, in.Text, err)
 	}
-	if err != nil || id == "" {
+	if err != nil || out.ID == "" {
 		return out, err
 	}
 	// A host that the search could not reach is not waited for again.
 	if err := rd.unavailable(out.Store); err != nil {
 		return out, err
 	}
-	return out, s.readLock(ctx, &out, id)
+	return out, s.readLock(ctx, &out)
 }
 
 // lockByID finds a lock whose id names no document, such as one whose document
@@ -193,10 +195,10 @@ func (s *Stores) lockByID(ctx context.Context, rd *reading, id string, missing e
 	}
 	var unread error
 	for _, st := range reg.stores {
-		out := foundLock{LockState: LockState{Store: st}, settings: s.settings.store(reg, st)}
+		out := foundLock{LockState: LockState{Store: st, ID: id}, settings: s.settings.store(reg, st)}
 		err := rd.unavailable(st)
 		if err == nil {
-			err = s.readLock(ctx, &out, id)
+			err = s.readLock(ctx, &out)
 		}
 		if err != nil {
 			unread = join(unread, fmt.Errorf("store %s: %w", st.AddressName, err))
@@ -208,14 +210,15 @@ func (s *Stores) lockByID(ctx context.Context, rd *reading, id string, missing e
 	return foundLock{}, cmp.Or(unread, missing)
 }
 
-func (s *Stores) readLock(ctx context.Context, out *foundLock, id string) error {
+// readLock reads into out the lock of its ID.
+func (s *Stores) readLock(ctx context.Context, out *foundLock) error {
 	var err error
 	if _, out.locks, err = s.hostOf(ctx, out.Store); err != nil {
 		return err
 	}
-	info, held, err := out.locks.Read(ctx, id)
+	info, held, err := out.locks.Read(ctx, out.ID)
 	if err != nil {
-		return fmt.Errorf("read the lock of %s: %w", id, hostFailure(out.Store, err))
+		return fmt.Errorf("read the lock of %s: %w", out.ID, hostFailure(out.Store, err))
 	}
 	if held {
 		out.Lock = &Lock{Store: out.Store, Address: out.Address, Info: info}
