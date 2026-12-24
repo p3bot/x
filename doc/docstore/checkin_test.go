@@ -1216,7 +1216,7 @@ func TestAttach(t *testing.T) {
 		writeFile(t, notes, "notes")
 
 		got, err := s.Attach(t.Context(), co.Path, shot, "")
-		want := Attached{Name: "my-shot.png", Path: filepath.Join(filepath.Dir(co.Path), idA+"-att-my-shot.png"), Link: "![my-shot.png](" + idA + "-att-my-shot.png)"}
+		want := Attached{Checkout: co.CheckoutInfo, Name: "my-shot.png", Path: filepath.Join(filepath.Dir(co.Path), idA+"-att-my-shot.png"), Link: "![my-shot.png](" + idA + "-att-my-shot.png)"}
 		if err != nil || got != want || filesIn(t, filepath.Dir(co.Path))[idA+"-att-my-shot.png"] != "shot" {
 			t.Errorf("Attach = %+v, %v, want %+v", got, err, want)
 		}

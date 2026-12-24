@@ -741,5 +741,9 @@ func (s *Stores) kept(co *checkout, settled bool, err error) error {
 	if rec.Token != "" && !hasCode(err, gitlock.CodeFenced) {
 		parts = append(parts, "lock")
 	}
+	// Only a coded error has details.
+	if _, coded := errors.AsType[codedError](err); !coded {
+		err = fault.CodeUnknown.New(err.Error(), "correct what the message names, then run the command again").WithCause(err)
+	}
 	return amend(err, [2]string{"kept", strings.Join(parts, ", ")})
 }

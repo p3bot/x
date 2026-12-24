@@ -21,6 +21,8 @@ import (
 
 // Attached is a file added to a checkout.
 type Attached struct {
+	// Checkout is the checkout, as a rebase that this call finished left it.
+	Checkout CheckoutInfo
 	// Name is the attachment's name, as a read of it takes.
 	Name string
 	// Path is the copy in the checkout.
@@ -31,8 +33,8 @@ type Attached struct {
 	// Existing reports that the checkout already held the same file.
 	Existing bool
 	// Rebase is the interrupted rebase that this call finished, or nil. An error
-	// after it was finished carries an Attached that holds only this, with
-	// fault.WithResult.
+	// after it was finished carries an Attached that holds only this and
+	// Checkout, with fault.WithResult.
 	Rebase *Rebase
 }
 
@@ -74,7 +76,9 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 	out := Attached{Name: attachment, Path: filepath.Join(co.dir, filename), Link: link(attachment, filename)}
 	err = s.withStore(ctx, co.st.Key, func() error {
 		var err error
-		if out.Rebase, err = s.finishRebase(ctx, co); err != nil {
+		out.Rebase, err = s.finishRebase(ctx, co)
+		out.Checkout = co.info()
+		if err != nil {
 			return err
 		}
 		if err := s.unmoved(co); err != nil {
@@ -98,7 +102,7 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 		return nil
 	})
 	if err != nil && out.Rebase != nil {
-		return withResult(Attached{Rebase: out.Rebase}, err)
+		return withResult(Attached{Checkout: out.Checkout, Rebase: out.Rebase}, err)
 	}
 	if err != nil {
 		return Attached{}, err

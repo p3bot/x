@@ -233,3 +233,68 @@ func TestStagingDuringCheckinOverAnotherWriter(t *testing.T) {
 		}
 	})
 }
+
+// A rebase renames the document's file, so its new path must be in the result of
+// the attach that finished it, whether or not the attach then succeeds.
+func TestAttachReportsTheCheckoutARebaseRenamed(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		for name, tc := range map[string]struct {
+			attachment, code string
+		}{
+			"attached": {attachment: "y.txt"},
+			"refused":  {attachment: "x.txt", code: "NAME_TAKEN"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				s, _, co := rebasing(t, b)
+				if !dieInRebase(t, s, 1, co.Path) {
+					t.Fatal("no rebase ran")
+				}
+				out, err := s.Attach(t.Context(), co.Path, writeTemp(t, "other"), tc.attachment)
+				if tc.code != "" {
+					wantCode(t, err, tc.code, 5)
+					if v, _, ok := fault.Result(err); !ok || v.(Attached) != out {
+						t.Errorf("result = %+v, %v", v, ok)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				want := filepath.Join(filepath.Dir(co.Path), idA+"-renamed.md")
+				if got := out.Checkout; got.Path != want || got.ID != idA || got.Ckid != co.Ckid || got.Address.Path() != "renamed" {
+					t.Errorf("checkout = %+v, want the file %s", got, want)
+				}
+				if out.Rebase == nil || !out.Rebase.Renamed {
+					t.Errorf("rebase = %+v, want a rename", out.Rebase)
+				}
+			})
+		}
+	})
+}
+
+// A failure of the machine has no code of its own, and must still say what is left.
+func TestUncodedFailureSaysWhatItKept(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		for name, run := range map[string]func(*Stores, string) error{
+			"checkin": func(s *Stores, p string) error { _, err := s.Checkin(t.Context(), p); return err },
+			"discard": func(s *Stores, p string) error { _, err := s.Discard(t.Context(), p); return err },
+		} {
+			t.Run(name, func(t *testing.T) {
+				s, st, co := b.rowConflicting(t, "draft")
+				dir, mode, kept := filepath.Dir(co.Path), os.FileMode(0), "checkout, staged row, lock"
+				if name == "discard" {
+					// Its lock is settled before the record's directory refuses the removal.
+					dir, _ = recordDirs(t, s, st)
+					mode, kept = 0o500, "checkout, staged row"
+				}
+				restore := restrict(t, dir, mode)
+				err := run(s, co.Path)
+				restore()
+				if p := wantCode(t, err, "UNKNOWN", 1); detail(p, "kept") != kept {
+					t.Errorf("kept %q, want %q: %v", detail(p, "kept"), kept, err)
+				}
+				if !errors.Is(err, os.ErrPermission) {
+					t.Errorf("error = %v, want the cause kept", err)
+				}
+			})
+		}
+	})
+}
