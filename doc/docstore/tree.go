@@ -18,7 +18,8 @@ import (
 	"github.com/p3bot/x/git/gitcli"
 )
 
-// treeFile is a regular file of a commit. Its path is relative to .docstore/.
+// treeFile is a file of a commit, regular unless it comes from entries. Its path
+// is relative to .docstore/.
 type treeFile struct{ path, mode, blob string }
 
 // same reports whether two commits hold the same file. The zero treeFile is no
@@ -29,11 +30,36 @@ func (f treeFile) same(o treeFile) bool { return f.path == o.path && f.blob == o
 type tree map[string]treeFile
 
 func (r repo) tree(ctx context.Context, commit string) (tree, error) {
+	entries, err := r.entries(ctx, commit)
+	if err != nil {
+		return nil, err
+	}
+	t, _ := splitRegular(entries)
+	return t, nil
+}
+
+// splitRegular returns the regular files of entries, and the rest, such as
+// symlinks and submodules, which no read of a store sees.
+func splitRegular(entries []treeFile) (t tree, irregular []treeFile) {
+	t = tree{}
+	for _, f := range entries {
+		if isRegular(f.mode) {
+			t[f.path] = f
+		} else {
+			irregular = append(irregular, f)
+		}
+	}
+	return t, irregular
+}
+
+// entries returns everything under .docstore/ at commit but directories, in
+// git's order.
+func (r repo) entries(ctx context.Context, commit string) ([]treeFile, error) {
 	out, err := r.read(ctx, nil, "ls-tree", "-r", "-z", "--full-tree", commit, "--", docformat.StoreDir+"/")
 	if err != nil {
 		return nil, err
 	}
-	t := tree{}
+	var entries []treeFile
 	for entry := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
 		if entry == "" {
 			continue
@@ -43,12 +69,9 @@ func (r repo) tree(ctx context.Context, commit string) (tree, error) {
 		if len(f) != 3 {
 			return nil, r.unreadable(fmt.Errorf("ls-tree printed %q", entry))
 		}
-		if isRegular(f[0]) {
-			p = strings.TrimPrefix(p, docformat.StoreDir+"/")
-			t[p] = treeFile{path: p, mode: f[0], blob: f[2]}
-		}
+		entries = append(entries, treeFile{path: strings.TrimPrefix(p, docformat.StoreDir+"/"), mode: f[0], blob: f[2]})
 	}
-	return t, nil
+	return entries, nil
 }
 
 // unsendable returns the path, from the top of the repository, of each entry at

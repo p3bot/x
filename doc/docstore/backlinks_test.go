@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -44,10 +45,12 @@ func addresses(refs []DocumentRef) string {
 func hide(t *testing.T, s *Stores, st Store) (restore func()) {
 	t.Helper()
 	dir := s.layout.repoDir(st.Key)
-	if err := os.Rename(dir, dir+".gone"); err != nil {
+	// Out of the stores directory, where Doctor would report it.
+	aside := filepath.Join(s.layout.Data, st.Key+".gone")
+	if err := os.Rename(dir, aside); err != nil {
 		t.Fatal(err)
 	}
-	restore = func() { _ = os.Rename(dir+".gone", dir) }
+	restore = func() { _ = os.Rename(aside, dir) }
 	t.Cleanup(restore)
 	return restore
 }

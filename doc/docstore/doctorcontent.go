@@ -22,6 +22,11 @@ type view struct {
 	// files is every content file, by path, and docs those that are documents,
 	// unregistered ones included.
 	files, docs []viewFile
+	// irregular is the entries that are not regular files, which are in none of
+	// the others.
+	irregular []treeFile
+	// ownerlessRows is the ids that have a row and no document.
+	ownerlessRows []string
 	// addresses counts the documents at each address.
 	addresses map[string]int
 	// rows is the rows of the documents that have one, by id.
@@ -73,10 +78,12 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 	} else if err != nil {
 		return nil, nil, err
 	}
-	t, err := r.tree(ctx, head)
+	entries, err := r.entries(ctx, head)
 	if err != nil {
 		return nil, nil, fmt.Errorf("store %s: %w", st.AddressName, err)
 	}
+	var t tree
+	t, v.irregular = splitRegular(entries)
 	var named docformat.Driver
 	if v.cfg != nil {
 		named = v.cfg.Driver
@@ -117,6 +124,15 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 		case docformat.ClassAttachment, docformat.ClassInvalid, docformat.ClassOwnerless:
 		}
 		v.files = append(v.files, f)
+	}
+	owned := map[string]bool{}
+	for _, f := range v.docs {
+		owned[f.ID] = true
+	}
+	for _, p := range sortedKeys(t) {
+		if id := strings.TrimSuffix(path.Base(p), ".cue"); isRow(p) && !owned[id] {
+			v.ownerlessRows = append(v.ownerlessRows, id)
+		}
 	}
 	contents, err := r.contents(ctx, rows)
 	if err != nil {
@@ -279,7 +295,13 @@ func (d *doctor) checkFiles(e *exam) []CheckResult {
 		case docformat.ClassAttachment:
 			owners := e.view.byID(f.ID)
 			beside := func(o viewFile) bool { return path.Dir(o.path) == path.Dir(f.path) }
-			if len(owners) > 0 && !slices.ContainsFunc(owners, beside) {
+			switch {
+			case len(owners) == 0:
+				out = append(out, warning(CheckOwnerlessFile, e.subject(f.path),
+					"the attachment belongs to no document: none in the store has the id "+f.ID,
+					d.ownerlessFix(e, f.ID, "the attachment",
+						"if it belongs to another document, to rename it to "+expectedAttachment("<id>", base))))
+			case !slices.ContainsFunc(owners, beside):
 				out = append(out, warning(CheckMisplacedAttachment, e.subject(f.path),
 					"the attachment is not in the directory of its document "+e.label(owners[0]),
 					"ask the user to move it beside its document, to "+
@@ -289,6 +311,77 @@ func (d *doctor) checkFiles(e *exam) []CheckResult {
 		}
 	}
 	return out
+}
+
+// checkIrregular warns of each entry that is not a regular file, unless it is in
+// a dot-directory that the store does not use, where any file is ignored.
+func (d *doctor) checkIrregular(e *exam) []CheckResult {
+	var out []CheckResult
+	for _, f := range e.view.irregular {
+		used := f.path == docformat.ConfigFile || strings.HasPrefix(f.path, docformat.MetaDir+"/")
+		if !used && docformat.Classify(f.path).Class == docformat.ClassNotContent {
+			continue
+		}
+		kind := "not a regular file"
+		switch f.mode {
+		case "120000":
+			kind = "a symlink"
+		case "160000":
+			kind = "a submodule"
+		}
+		out = append(out, warning(CheckNotRegularFile, e.subject(f.path),
+			"the entry is "+kind+", and the store reads only regular files, so it is ignored",
+			"ask the user to replace it with a regular file, or to remove it, "+d.byGit(e)))
+	}
+	return out
+}
+
+// checkOwnerlessRows warns of each row whose document is gone, as after a delete
+// of the document alone with git.
+func (d *doctor) checkOwnerlessRows(e *exam) []CheckResult {
+	var out []CheckResult
+	for _, id := range e.view.ownerlessRows {
+		out = append(out, warning(CheckOwnerlessRow, e.subject(id),
+			"the metadata row "+writtenRow(id)+" belongs to no document: none in the store has the id "+id,
+			d.ownerlessFix(e, id, "the row")))
+	}
+	return out
+}
+
+// ownerlessFix is the fix of a file, called what, of an id that no document in
+// the store has. others is what else the user may choose.
+func (d *doctor) ownerlessFix(e *exam, id, what string, others ...string) string {
+	// Removing the file would lose a part of a document that is only misnamed.
+	if p := e.view.likelyDocument(id); p != "" {
+		return "correct " + e.subject(p) + " first, which may be its document, as its own result says, then run the checks again"
+	}
+	choices := append([]string{
+		"if the document was deleted on purpose, to remove " + what,
+		"if it was not, to restore the document from the store's history",
+	}, others...)
+	return "ask the user which it is, and to correct it " + d.byGit(e) + ": " + strings.Join(choices, "; ")
+}
+
+// likelyDocument returns the path of an entry that may be meant as the document
+// of id, which has none: its name is not valid, or it is not a regular file. It
+// is "" when there is none.
+func (v *view) likelyDocument(id string) string {
+	// An invalid name with no suggestion may be a document's: one is only ever
+	// suggested for an attachment.
+	meant := func(c docformat.Classification) bool {
+		return c.ID == id && (c.Class == docformat.ClassDocument || c.Class == docformat.ClassInvalid && c.Suggestion == "")
+	}
+	for _, f := range v.files {
+		if meant(f.Classification) {
+			return f.path
+		}
+	}
+	for _, f := range v.irregular {
+		if meant(docformat.Classify(f.path)) {
+			return f.path
+		}
+	}
+	return ""
 }
 
 // badDirs returns each directory of a file's path whose own name is not valid.

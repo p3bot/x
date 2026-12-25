@@ -39,8 +39,14 @@ const (
 	CheckStoreUnwritable = "STORE_UNWRITABLE"
 	// CheckBadDirectoryName: a directory has a name that docstore would refuse.
 	CheckBadDirectoryName = "BAD_DIRECTORY_NAME"
-	// CheckOwnerlessFile: a file is neither a document nor names one it belongs to.
+	// CheckOwnerlessFile: a file is not a document and belongs to none in its store.
 	CheckOwnerlessFile = "OWNERLESS_FILE"
+	// CheckOwnerlessRow: a metadata row is of no document in its store.
+	CheckOwnerlessRow = "OWNERLESS_ROW"
+	// CheckNotRegularFile: an entry of a store is a symlink or a submodule, which
+	// every read ignores. One in a dot-directory that the store does not use is
+	// not reported.
+	CheckNotRegularFile = "NOT_REGULAR_FILE"
 	// CheckDuplicateID: several documents of one store have one id.
 	CheckDuplicateID = "DUPLICATE_ID"
 	// CheckInterruptedMove: documents of several stores have one id.
@@ -81,6 +87,9 @@ const (
 	// CheckLeftoverClone: a register that did not finish left the directory it
 	// cloned into.
 	CheckLeftoverClone = "LEFTOVER_CLONE"
+	// CheckUnregisteredStore: a repository is kept with the stores', but no
+	// registry entry names it.
+	CheckUnregisteredStore = "UNREGISTERED_STORE"
 	// CheckRepoMoved: the host has a hosted store's repository under another
 	// address than the store's entry, as after a rename or a transfer.
 	CheckRepoMoved = "REPO_MOVED"
@@ -212,7 +221,7 @@ func (d *doctor) run(ctx context.Context) Health {
 	}
 	h.Machine = append(h.Machine, d.checkIndex(ctx)...)
 	h.Machine = append(h.Machine, d.checkGitNetwork(ctx)...)
-	h.Machine = append(h.Machine, d.checkLeftoverClones()...)
+	h.Machine = append(h.Machine, d.checkRepoDirs(regErr == nil)...)
 	h.Machine = append(h.Machine, d.checkMoves()...)
 	aliases, storeAliases := d.checkAliases()
 	h.Machine = append(h.Machine, aliases...)
@@ -507,6 +516,8 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 	out = append(out, d.checkTreeNames(e)...)
 	if e.view != nil && !e.partial {
 		out = append(out, d.checkFiles(e)...)
+		out = append(out, d.checkIrregular(e)...)
+		out = append(out, d.checkOwnerlessRows(e)...)
 		out = append(out, d.checkNames(e)...)
 		out = append(out, d.checkRows(e)...)
 		out = append(out, d.checkOrder(e)...)

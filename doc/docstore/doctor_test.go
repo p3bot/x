@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode"
@@ -241,6 +243,16 @@ func TestDoctorContent(t *testing.T) {
 				code:  CheckMisplacedAttachment, subject: "scratch:" + idA + "-att-x.png", problem: []string{"scratch:notes/plan"},
 				fix: []string{"to .docstore/notes/" + idA + "-att-x.png", "with git"},
 			},
+			"attachment of no document": {
+				files: map[string]string{"notes/" + idC + "-att-x.png": "x"},
+				code:  CheckOwnerlessFile, subject: "scratch:notes/" + idC + "-att-x.png", problem: []string{idC},
+				fix: []string{"ask the user", "deleted on purpose, to remove the attachment", "restore the document", "rename it to <id>-att-x.png", "with git"},
+			},
+			"row of no document": {
+				files: map[string]string{rowPath(t, idC): row("a5")},
+				code:  CheckOwnerlessRow, subject: "scratch:" + idC, problem: []string{rowPath(t, idC)},
+				fix: []string{"ask the user", "deleted on purpose, to remove the row", "restore the document", "with git"}, absent: []string{"rename"},
+			},
 			"row that does not decode": {
 				files: map[string]string{rowPath(t, idA): "order: string\n"},
 				code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"ask the user to correct .docstore/" + rowPath(t, idA) + " with git"}, absent: []string{"kb "},
@@ -306,6 +318,199 @@ func TestDoctorContent(t *testing.T) {
 			})
 		}
 	})
+}
+
+// commitMode commits an entry of the mode at p, relative to .docstore/. ref is the
+// target of a symlink, or the commit of a submodule.
+func commitMode(t *testing.T, s *Stores, st Store, mode, p, ref string) {
+	t.Helper()
+	dir := hostDir(t, s, st)
+	change := fmt.Sprintf("M %s %s .docstore/%s\n", mode, ref, p)
+	if mode == "120000" {
+		change = fmt.Sprintf("M %s inline .docstore/%s\ndata %d\n%s\n", mode, p, len(ref), ref)
+	}
+	gittest.RunInput(t, dir, "commit refs/heads/main\ncommitter Web Editor <web@example.com> 1800000000 +1000\n"+
+		"data 1\nx\nfrom refs/heads/main^0\n"+change, "fast-import", "--quiet")
+	followAsSync(t, s, st, gittest.Run(t, dir, "rev-parse", "main"))
+}
+
+func TestDoctorOfEntriesThatAreNotRegularFiles(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.doctorStore(t, docformat.PolicyExclusive)
+		link := "notes/" + idC + "-link.md"
+		commitMode(t, s, st, "120000", link, "elsewhere.md")
+		h := doctorOf(t, s)
+		wantCodes(t, h, CheckNotRegularFile)
+		wantHealth(t, h, true)
+		r := resultOf(t, h, CheckNotRegularFile)
+		if r.Level != LevelWarning || r.Subject != "scratch:"+link {
+			t.Errorf("result = %+v", r)
+		}
+		wantHolds(t, "problem", r.Problem, "symlink", "ignored")
+		wantHolds(t, "fix", r.Fix, "ask the user", "regular file", "git")
+
+		commitMode(t, s, st, "160000", link, strings.Repeat("1", 40))
+		h = doctorOf(t, s)
+		wantCodes(t, h, CheckNotRegularFile)
+		wantHolds(t, "problem", resultOf(t, h, CheckNotRegularFile).Problem, "submodule")
+	})
+}
+
+func TestDoctorOfAConfigThatIsASymlink(t *testing.T) {
+	s, st := doctorStore(t, docformat.PolicyExclusive)
+	commitMode(t, s, st, "120000", docformat.ConfigFile, "elsewhere.cue")
+	wantCodes(t, doctorOf(t, s), "STORE_CONFIG_MISSING", CheckNotRegularFile)
+}
+
+func TestDoctorOfSymlinksInDotDirectories(t *testing.T) {
+	for link, want := range map[string][]string{
+		".tools/link":                    nil,
+		"notes/.tools/link":              nil,
+		rowPath(t, idC):                  {CheckNotRegularFile},
+		path.Dir(rowPath(t, idC)):        {CheckNotRegularFile},
+		docformat.MetaDir + "/elsewhere": {CheckNotRegularFile},
+	} {
+		t.Run(link, func(t *testing.T) {
+			s, st := doctorStore(t, docformat.PolicyExclusive)
+			commitMode(t, s, st, "120000", link, "elsewhere")
+			h := doctorOf(t, s)
+			wantCodes(t, h, want...)
+			if len(want) > 0 {
+				if r := resultOf(t, h, CheckNotRegularFile); r.Subject != "scratch:"+link {
+					t.Errorf("subject = %q, want %q", r.Subject, "scratch:"+link)
+				}
+			}
+		})
+	}
+}
+
+// Removing the files of a document that is only misnamed would lose them.
+func TestDoctorOfFilesWhoseDocumentIsMisnamed(t *testing.T) {
+	files := map[string]string{"notes/" + idC + "-att-x.png": "x", rowPath(t, idC): "order: \"a5\"\n"}
+	for name, tc := range map[string]struct {
+		file, code string
+		commit     func(s *Stores, st Store, file string)
+	}{
+		"bad name": {"notes/" + idC + "-Bad Name.md", "INVALID_FILENAME", func(s *Stores, st Store, file string) {
+			commitDocs(t, s, st, map[string]string{file: "x"})
+		}},
+		"extension in another case": {"notes/" + idC + "-plan.MD", "INVALID_FILENAME", func(s *Stores, st Store, file string) {
+			commitDocs(t, s, st, map[string]string{file: "x"})
+		}},
+		"no extension": {"notes/" + idC + "-plan", "INVALID_FILENAME", func(s *Stores, st Store, file string) {
+			commitDocs(t, s, st, map[string]string{file: "x"})
+		}},
+		"symlink": {"notes/" + idC + "-link.md", CheckNotRegularFile, func(s *Stores, st Store, file string) {
+			commitMode(t, s, st, "120000", file, "elsewhere.md")
+		}},
+		"symlink with no extension": {"notes/" + idC + "-plan", CheckNotRegularFile, func(s *Stores, st Store, file string) {
+			commitMode(t, s, st, "120000", file, "elsewhere.md")
+		}},
+		"symlink with a bad name": {"notes/" + idC + "-Bad Name.md", CheckNotRegularFile, func(s *Stores, st Store, file string) {
+			commitMode(t, s, st, "120000", file, "elsewhere.md")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, st := doctorStore(t, docformat.PolicyExclusive)
+			commitDocs(t, s, st, files)
+			tc.commit(s, st, tc.file)
+			h := doctorOf(t, s)
+			wantCodes(t, h, CheckOwnerlessFile, CheckOwnerlessRow, tc.code)
+			for _, code := range []string{CheckOwnerlessFile, CheckOwnerlessRow} {
+				r := resultOf(t, h, code)
+				wantHolds(t, "fix", r.Fix, "correct scratch:"+tc.file+" first")
+				if strings.Contains(r.Fix, "remove") {
+					t.Errorf("fix = %q, want no removal", r.Fix)
+				}
+			}
+		})
+	}
+}
+
+func TestDoctorOfAnUnregisteredStore(t *testing.T) {
+	s, st := doctorStore(t, docformat.PolicyExclusive)
+	file := s.layout.registryFile()
+	backup, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, file, "nonsense {")
+	wantCodes(t, doctorOf(t, s), "CONFIG_INVALID")
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, s.layout)
+	h := doctorOf(t, s)
+	wantCodes(t, h, CheckUnregisteredStore)
+	wantHealth(t, h, true)
+	wantUnchanged(t, s, before)
+	r := resultOf(t, h, CheckUnregisteredStore)
+	if r.Level != LevelWarning || r.Subject != "" {
+		t.Errorf("result = %+v", r)
+	}
+	wantHolds(t, "problem", r.Problem, s.layout.repoDir(st.Key), "may be the only copy of a local store")
+	wantHolds(t, "fix", r.Fix, "run the checks again", "ask the user to restore", file, "run kb store register <repo>", "keep the directory")
+	if strings.Contains(r.Fix, "delete") {
+		t.Errorf("fix = %q, want no delete", r.Fix)
+	}
+
+	writeFile(t, file, string(backup))
+	wantCodes(t, doctorOf(t, s))
+	body(t, s, "plan")
+}
+
+func TestDoctorOfARepositoryDirectoryWithAnotherName(t *testing.T) {
+	s, st := doctorStore(t, docformat.PolicyExclusive)
+	dir := s.layout.repoDir(st.Key)
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	h := doctorOf(t, s)
+	wantCodes(t, h, "STORE_UNREADABLE", CheckUnregisteredStore)
+	wantHolds(t, "problem", resultOf(t, h, CheckUnregisteredStore).Problem, dir+".old")
+}
+
+func TestDoctorOfAnUnregisteredStoreBehindASymlink(t *testing.T) {
+	s, st := doctorStore(t, docformat.PolicyExclusive)
+	dir, elsewhere := s.layout.repoDir(st.Key), filepath.Join(t.TempDir(), "repo")
+	if err := errors.Join(os.Rename(dir, elsewhere), os.Symlink(elsewhere, dir)); err != nil {
+		t.Fatal(err)
+	}
+	wantCodes(t, doctorOf(t, s))
+	if err := os.Remove(s.layout.registryFile()); err != nil {
+		t.Fatal(err)
+	}
+	wantCodes(t, doctorOf(t, s), CheckUnregisteredStore)
+}
+
+// The registry changes once the run has read it and is reading a store.
+func TestDoctorReadsTheRegistryAgainForTheRepositories(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(other *Stores)
+		want   []string
+	}{
+		"a store is created": {func(other *Stores) { initStore(t, other, "late", "") }, nil},
+		"it is damaged": {func(other *Stores) {
+			writeFile(t, other.layout.registryFile(), "nonsense {")
+		}, []string{CheckIncomplete}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			other, _ := doctorStore(t, docformat.PolicyExclusive)
+			var once sync.Once
+			s := (&backend{}).open(t, other.layout, other.settings, func(e githost.Event) {
+				if e.Name == "git ls-tree" {
+					once.Do(func() { tc.change(other) })
+				}
+			})
+			h := doctorOf(t, s)
+			wantCodes(t, h, tc.want...)
+			if len(h.Stores) != 1 {
+				t.Errorf("stores = %+v, want only the one registered when the run started", h.Stores)
+			}
+		})
+	}
 }
 
 func TestDoctorReportsEachOfThreeWarnings(t *testing.T) {

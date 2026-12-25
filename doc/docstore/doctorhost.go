@@ -590,10 +590,10 @@ func (g *ignored) result() CheckResult {
 	return warning(CheckGitSettingIgnored, "", "the global git config "+problem, fix)
 }
 
-// checkLeftoverClones warns of each directory that a register cloned into and
-// did not finish with. One that is newer may be a register still running.
-// Nothing is deleted.
-func (d *doctor) checkLeftoverClones() []CheckResult {
+// checkRepoDirs warns of each directory kept with the stores' repositories that
+// belongs to no store. Nothing is deleted. Without a readable registry, which has
+// its own result, only the leftover clones are known to belong to none.
+func (d *doctor) checkRepoDirs(readable bool) []CheckResult {
 	dir := d.stores.layout.reposDir()
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -603,23 +603,64 @@ func (d *doctor) checkLeftoverClones() []CheckResult {
 		return d.incomplete("", "what "+dir+" holds", err)
 	}
 	var out []CheckResult
+	var repos []string
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), cloneDirPrefix) {
-			continue
-		}
-		p := filepath.Join(dir, entry.Name())
-		info, err := entry.Info()
 		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			out = append(out, d.incomplete("", "the age of "+shown(p), err)...)
-		case d.stores.now().Sub(info.ModTime()) > leftoverCloneAge:
-			out = append(out, warning(CheckLeftoverClone, "",
-				shown(p)+" was left by a register of a store that did not finish",
-				"ask the user to delete the directory "+shown(p)))
+		case strings.HasPrefix(entry.Name(), cloneDirPrefix):
+			out = append(out, d.checkLeftoverClone(dir, entry)...)
+		// A user may keep a repository elsewhere, behind a symlink.
+		case entry.IsDir(), entry.Type()&fs.ModeSymlink != 0:
+			repos = append(repos, entry.Name())
+		}
+	}
+	if !readable {
+		return out
+	}
+	// Read after the directory, so that a store registered since the run started
+	// is not taken for an unregistered one.
+	reg, err := d.stores.readRegistry()
+	if err != nil {
+		return append(out, d.incomplete("", "whether a registry entry names each repository in "+dir, err)...)
+	}
+	for _, key := range repos {
+		if !reg.has(key) {
+			out = append(out, d.unregisteredStore(key))
 		}
 	}
 	return out
+}
+
+// checkLeftoverClone warns of a directory that a register cloned into and did
+// not finish with. One that is newer may be a register still running.
+func (d *doctor) checkLeftoverClone(dir string, entry fs.DirEntry) []CheckResult {
+	if !entry.IsDir() {
+		return nil
+	}
+	p := filepath.Join(dir, entry.Name())
+	info, err := entry.Info()
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return d.incomplete("", "the age of "+shown(p), err)
+	case d.stores.now().Sub(info.ModTime()) > leftoverCloneAge:
+		return []CheckResult{warning(CheckLeftoverClone, "",
+			shown(p)+" was left by a register of a store that did not finish",
+			"ask the user to delete the directory "+shown(p))}
+	}
+	return nil
+}
+
+// unregisteredStore is the result of a repository that no registry entry names. An
+// init or a forget that is running, or was killed, leaves one too, and nothing in
+// the directory tells these from a lost entry.
+func (d *doctor) unregisteredStore(key string) CheckResult {
+	return warning(CheckUnregisteredStore, "",
+		"no registry entry names the repository "+shown(filepath.Join(d.stores.layout.reposDir(), key))+
+			", so no command reads it; it may be the only copy of a local store",
+		"run the checks again, as a store that is being created or forgotten looks the same; if this is still reported, "+
+			"ask the user to restore the store's entry in "+d.stores.layout.registryFile()+" from a backup; without one, "+
+			"a store on a host can be registered again ("+command(d.vocab.StoreRegister, "register its repository", choice("<repo>"))+
+			"), and otherwise keep the directory, unless the user says that nothing in it is needed")
 }
 
 // checkCloneFetch is the result of a fetch of the host's head that git could not
