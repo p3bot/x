@@ -342,7 +342,7 @@ func (d *doctor) checkIndex(ctx context.Context) []CheckResult {
 	case errors.Is(err, docindex.ErrCorrupt):
 		return []CheckResult{{
 			Level: LevelWarning, Code: CheckIndexCorrupt, Problem: err.Error(),
-			Fix: command(d.vocab.Reindex, "", "rebuild the index of every store"),
+			Fix: command(d.vocab.Reindex, "rebuild the index of every store"),
 		}}
 	case errors.Is(err, docindex.ErrFilesystem):
 		return []CheckResult{{
@@ -536,9 +536,9 @@ func (d *doctor) badConfig(e *exam) CheckResult {
 	// restored with git, which needs none.
 	if c := e.holder("", docformat.ConfigFile); c != nil && hasCode(e.configErr, CodeStoreConfigInvalid) {
 		file := d.checkoutFile(e, c.rec)
-		todo := []string{"correct that copy", command(d.vocab.Checkin, file, "check it in")}
+		todo := []string{"correct that copy", command(d.vocab.Checkin, "check it in", arg(file))}
 		if c.rec.Base == "" {
-			todo = []string{command(d.vocab.Discard, file, "discard it"), r.Fix}
+			todo = []string{command(d.vocab.Discard, "discard it", arg(file)), r.Fix}
 		}
 		r.Fix = ifHeld(e.subject(docformat.ConfigFile), file, steps(todo...))
 	}

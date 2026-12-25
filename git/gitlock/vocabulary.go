@@ -3,26 +3,46 @@ package gitlock
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
-// Template is a command with one place for a target label: Words, the
-// label, then Flags, joined by spaces. The zero Template is a command the
-// caller's tool does not have.
+// Template is a command with one place for its arguments: Words, the
+// arguments, then Flags, joined by spaces. Words and Flags are written as they
+// are. The zero Template is a command the caller's tool does not have.
 type Template struct {
 	Words []string
 	Flags []string
 }
 
+// Arg is an argument of a Template: a Literal or a Placeholder.
+type Arg struct{ text string }
+
+// Literal is the argument text, quoted when a POSIX shell would not read it as
+// one word that is exactly text. It is safe for text that others committed.
+func Literal(text string) Arg {
+	if text != "" && !strings.ContainsFunc(text, special) {
+		return Arg{text}
+	}
+	return Arg{"'" + strings.ReplaceAll(text, "'", `'\''`) + "'"}
+}
+
+// Placeholder stands for an argument that the reader chooses, such as <path>.
+// It is written as it is, so it never holds text from outside the program.
+func Placeholder(text string) Arg { return Arg{text} }
+
+func special(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./:@,+", r)
+}
+
 // IsZero reports whether t names no command.
 func (t Template) IsZero() bool { return len(t.Words) == 0 }
 
-// Expand returns the command with label substituted verbatim. An empty label
-// takes no place, for a command run without a target.
-func (t Template) Expand(label string) string {
-	parts := make([]string, 0, len(t.Words)+1+len(t.Flags))
+// Expand returns the command with args in their place.
+func (t Template) Expand(args ...Arg) string {
+	parts := make([]string, 0, len(t.Words)+len(args)+len(t.Flags))
 	parts = append(parts, t.Words...)
-	if label != "" {
-		parts = append(parts, label)
+	for _, a := range args {
+		parts = append(parts, a.text)
 	}
 	parts = append(parts, t.Flags...)
 	return strings.Join(parts, " ")
@@ -40,7 +60,7 @@ type Vocabulary struct {
 func (v Vocabulary) lockedFix(label string) string {
 	do := "force-release the lock"
 	if !v.Release.IsZero() {
-		do = "run " + v.Release.Expand(label)
+		do = "run " + v.Release.Expand(Literal(label))
 	}
 	return "Report the holder to the user; only the user decides whether to " + do
 }
@@ -48,7 +68,7 @@ func (v Vocabulary) lockedFix(label string) string {
 func (v Vocabulary) fencedFix(label string) string {
 	first := "Read the current content"
 	if !v.Get.IsZero() {
-		first = "Run " + v.Get.Expand(label)
+		first = "Run " + v.Get.Expand(Literal(label))
 	}
 	return fmt.Sprintf("%s first, because an interrupted write may already have saved the edit; "+
 		"if it has not, take the lock again once it is free, apply the edit to the new copy, and discard this one", first)

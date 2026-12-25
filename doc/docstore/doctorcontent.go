@@ -205,9 +205,12 @@ func (d *doctor) renameFix(e *exam, what string) string {
 }
 
 // byGit says where a user changes the store's files without this tool.
-func (d *doctor) byGit(e *exam) string {
-	if e.st.Backend == BackendLocal {
-		return "with git in the store's repository at " + d.stores.layout.repoDir(e.st.Key)
+func (d *doctor) byGit(e *exam) string { return d.stores.byGit(e.st) }
+
+// byGit is where a user changes the files of the store st without this tool.
+func (s *Stores) byGit(st Store) string {
+	if st.Backend == BackendLocal {
+		return "with git in the store's repository at " + s.layout.repoDir(st.Key)
 	}
 	return "with git or on the host"
 }
@@ -220,13 +223,20 @@ func warning(code, subject, problem, fix string) CheckResult {
 // before a command that commits the written paths can write it.
 func (d *doctor) target(e *exam, f viewFile, written ...string) (label string, first []string) {
 	first = d.obstacles(e, f.path, written...)
-	if f.address != "" && e.view.addresses[f.address] == 1 {
-		return f.address, first
-	}
-	if len(d.docs[f.ID]) > 1 {
+	label, shared := d.commandName(e, f)
+	if shared {
 		first = append(first, "settle the documents that share its id, as their own result says")
 	}
-	return f.ID, first
+	return label, first
+}
+
+// commandName returns what a command names the document by, and whether other
+// documents have that name too.
+func (d *doctor) commandName(e *exam, f viewFile) (label string, shared bool) {
+	if f.address != "" && e.view.addresses[f.address] == 1 {
+		return f.address, false
+	}
+	return f.ID, len(d.docs[f.ID]) > 1
 }
 
 // rowTarget is target for a command that writes only part of the document's row,
@@ -297,14 +307,14 @@ func badDirs(f viewFile) []string {
 }
 
 func (d *doctor) registerFix(e *exam, f viewFile) string {
-	label := f.address
-	own := label != "" && e.view.addresses[label] <= 1
+	own := f.address != "" && e.view.addresses[f.address] <= 1
+	label := arg(f.address)
 	var todo []string
 	if !own {
-		label = "<new address>"
+		label = choice("<new address>")
 		todo = append(todo, d.renameFix(e, "it"))
 	}
-	todo = append(append(todo, d.obstacles(e, f.path, f.path, writtenRow(""))...), command(d.vocab.Checkout, label, "check it out"))
+	todo = append(append(todo, d.obstacles(e, f.path, f.path, writtenRow(""))...), command(d.vocab.Checkout, "check it out", label))
 	c := e.holder("", f.path)
 	// The checkout holds the file's path, so it ends before a rename with git. A
 	// check-in is refused while the file has no address of its own, so the edit is
@@ -324,20 +334,20 @@ func (d *doctor) registerFix(e *exam, f viewFile) string {
 		todo = append(todo, "rename the file in the checkout to "+expectedDocument("<id>", stem)+", with the id that the checkout gave it")
 	}
 	const gives = ", which gives it an id even with no edit"
-	todo = append(todo, command(d.vocab.Checkin, "<path>", "check it in")+gives)
+	todo = append(todo, command(d.vocab.Checkin, "check it in", choice("<path>"))+gives)
 	if c == nil {
 		return steps(todo...)
 	}
 	file := d.checkoutFile(e, c.rec)
 	if c.rec.Base == "" || !own {
-		save = append(save, command(d.vocab.Discard, file, "discard it"))
+		save = append(save, command(d.vocab.Discard, "discard it", arg(file)))
 		return ifHeld(e.label(f), file, steps(append(save, todo...)...))
 	}
 	var keep []string
 	if badName {
 		keep = append(keep, "rename the file in the checkout to "+expectedDocument(c.rec.ID, stem))
 	}
-	keep = append(keep, command(d.vocab.Checkin, file, "check it in")+gives)
+	keep = append(keep, command(d.vocab.Checkin, "check it in", arg(file))+gives)
 	return steps(append(d.obstacles(e, f.path, e.checkinWrites(c.rec)...), ifHeld(e.label(f), file, steps(keep...)))...)
 }
 
@@ -458,7 +468,7 @@ func (d *doctor) sharedNameFix(e *exam, files []viewFile) string {
 		file := d.checkoutFile(e, c.rec)
 		dir := d.stores.layout.copyDir(e.st.Key, c.rec)
 		if c.rec.Base == "" {
-			act := command(d.vocab.Discard, file, "discard it")
+			act := command(d.vocab.Discard, "discard it", arg(file))
 			lines = append(lines, "for "+base+", "+ifHeld(e.label(f), file, act))
 			moves = append(moves, "for "+base+", "+change)
 			continue
@@ -468,13 +478,13 @@ func (d *doctor) sharedNameFix(e *exam, files []viewFile) string {
 			lines = append(lines, "for "+base+", "+ifHeld(e.label(f), file, steps(save...)))
 			continue
 		}
-		discard := command(d.vocab.Discard, file, "discard it")
-		again := "<new address>"
+		discard := command(d.vocab.Discard, "discard it", arg(file))
+		again := choice("<new address>")
 		if f.ID != "" {
-			again = f.ID
+			again = arg(f.ID)
 		}
-		restore := steps(command(d.vocab.Checkout, again, "check it out again"),
-			staged.apply("the saved edit", "the new copy"), command(d.vocab.Checkin, "<path>", "check it in"))
+		restore := steps(command(d.vocab.Checkout, "check it out again", again),
+			staged.apply("the saved edit", "the new copy"), command(d.vocab.Checkin, "check it in", choice("<path>")))
 		if bad {
 			// The one that keeps the name is discarded too, so the restore does
 			// not depend on a move.
@@ -511,7 +521,7 @@ func (d *doctor) nameChange(e *exam, f viewFile) string {
 	if f.ID == "" {
 		return "ask the user to rename " + shown(path.Base(f.path)) + " " + d.byGit(e)
 	}
-	return command(d.vocab.Move, f.ID+" <new address>", "move the document")
+	return command(d.vocab.Move, "move the document", arg(f.ID), choice("<new address>"))
 }
 
 // savedEdit is how to keep a checkout's edit before it is discarded: copy its
@@ -569,7 +579,7 @@ func (d *doctor) stagedNote(e *exam, rec record, live bool) (staged stagedMeta, 
 	}
 	staged = stagedChanges(base, row)
 	if live && rec.Kind == kindDocument && staged.note != "" {
-		staged.note = command(d.vocab.MetaGet, rec.ID, "read the metadata of "+rec.ID) + " and note what it shows as staged"
+		staged.note = command(d.vocab.MetaGet, "read the metadata of "+rec.ID, arg(rec.ID)) + " and note what it shows as staged"
 	}
 	return staged, true
 }
@@ -774,7 +784,7 @@ func (d *doctor) copiesFix(copies []located) string {
 			fix += "; for " + c.e.subject(c.path) + ", which has no address of its own, ask the user to remove the file " + d.byGit(c.e)
 			continue
 		}
-		remove := command(d.vocab.Delete, at, "delete it")
+		remove := command(d.vocab.Delete, "delete it", arg(at))
 		if h := c.e.holder(c.ID, c.path); h != nil {
 			remove = d.removeHeld(c, h.rec, remove)
 		}
@@ -800,9 +810,9 @@ func (d *doctor) removeHeld(c located, rec record, remove string) string {
 		return ifHeld(at, file, steps(save...))
 	}
 	restore := "if the copy that is kept is the one that was checked out, " +
-		steps(settleName, command(d.vocab.Checkout, c.ID, "check it out again"),
-			staged.apply("the saved edit", "the new copy"), command(d.vocab.Checkin, "<path>", "check it in"))
-	return ifHeld(at, file, steps(append(save, command(d.vocab.Discard, file, "discard it"), remove, restore)...))
+		steps(settleName, command(d.vocab.Checkout, "check it out again", arg(c.ID)),
+			staged.apply("the saved edit", "the new copy"), command(d.vocab.Checkin, "check it in", choice("<path>")))
+	return ifHeld(at, file, steps(append(save, command(d.vocab.Discard, "discard it", arg(file)), remove, restore)...))
 }
 
 // checkRows checks that each document has a row, and that it is valid.
@@ -822,7 +832,7 @@ func (d *doctor) checkRows(e *exam) []CheckResult {
 			if e.holder(f.ID, f.path) != nil && e.sharesName(f) {
 				first = append([]string{settleName}, first...)
 			}
-			order := command(d.vocab.Order, label, "order the document") + ", which writes its row"
+			order := d.orderLast(label) + ", which writes its row"
 			out = append(out, warning(CheckRowMissing, e.label(f), "the document has an id but no metadata row",
 				steps(append(first, d.staged(e, f, order))...)))
 		case row.err != nil:
@@ -857,15 +867,15 @@ func (d *doctor) rowFix(e *exam, f viewFile, row viewRow) string {
 		_, text := v.Value.Text()
 		switch {
 		case v.Field == docformat.FieldOrder:
-			order = command(d.vocab.Order, label, "order the document")
+			order = d.orderLast(label)
 		case !declared, list && (v.Index < 0 || !text):
 			add(&git, v.Field)
 		case list:
 			add(&edits, "remove each bad item of "+v.Field+" ("+
-				command(d.vocab.MetaRemove, label+" "+v.Field+" <value>", "remove the item")+")")
+				command(d.vocab.MetaRemove, "remove the item", arg(label), arg(v.Field), choice("<value>"))+")")
 		default:
 			add(&edits, "set or unset "+v.Field+" ("+
-				command(d.vocab.MetaSet, label+" "+v.Field+" <value>", "set the field")+")")
+				command(d.vocab.MetaSet, "set the field", arg(label), arg(v.Field), choice("<value>"))+")")
 		}
 	}
 	var todo []string
@@ -882,14 +892,20 @@ func (d *doctor) rowFix(e *exam, f viewFile, row viewRow) string {
 		}
 		// A whole checkout on this machine is edited in place of a new one.
 		if c := e.holder(f.ID, f.path); c == nil || c.rec.Base == "" {
-			edits = slices.Concat([]string{command(d.vocab.Checkout, label, "check the document out")}, edits,
-				[]string{command(d.vocab.Checkin, "<path>", "check it in")})
+			edits = slices.Concat([]string{command(d.vocab.Checkout, "check the document out", arg(label))}, edits,
+				[]string{command(d.vocab.Checkin, "check it in", choice("<path>"))})
 		}
 		todo = append(append(todo, first...), d.staged(e, f, edits...))
 	case order != "":
 		todo = append(append(todo, first...), d.staged(e, f, order))
 	}
 	return steps(todo...)
+}
+
+// orderLast lists a document that has no valid order key last. It is already
+// listed after every document that has one.
+func (d *doctor) orderLast(label string) string {
+	return command(d.vocab.OrderLast, "list the document last in its directory", arg(label))
 }
 
 // checkOrder reports the documents of one directory that share an order key.
@@ -924,23 +940,28 @@ func (d *doctor) checkOrder(e *exam) []CheckResult {
 }
 
 // orderFix orders every document that shares a key except the first in path
-// order. Each one is finished, including its check-in, before the next starts,
-// because a new key is chosen from the keys that are committed.
+// order, each just after the one before it, which keeps their present listing.
+// Each one is finished, including its check-in, before the next starts, because
+// a new key is chosen from the keys that are committed.
 func (d *doctor) orderFix(e *exam, files []viewFile) string {
-	one := func(f viewFile) string {
+	one := func(before, f viewFile) string {
 		label, first := d.rowTarget(e, f)
 		if e.holder(f.ID, f.path) != nil && e.sharesName(f) {
 			first = append([]string{settleName}, first...)
 		}
-		cmd := command(d.vocab.Order, label, "order "+label)
+		other, shared := d.commandName(e, before)
+		if shared {
+			first = append(first, "settle the documents that share the id "+other+", as their own result says")
+		}
+		cmd := command(d.vocab.OrderAfter, "list "+label+" just after "+other, arg(other), arg(label))
 		return steps(append(first, d.staged(e, f, cmd))...)
 	}
 	if len(files) == 2 {
-		return "order one of the documents again: " + one(files[1])
+		return "order one of the documents again: " + one(files[0], files[1])
 	}
 	parts := make([]string, 0, len(files)-1)
-	for _, f := range files[1:] {
-		parts = append(parts, "for "+e.label(f)+", "+one(f))
+	for i, f := range files[1:] {
+		parts = append(parts, "for "+e.label(f)+", "+one(files[i], f))
 	}
 	return "order these documents again, one at a time, and finish each before the next, since a new key is chosen from the committed ones: " +
 		strings.Join(parts, "; ")
@@ -979,12 +1000,12 @@ func (d *doctor) checkRelations(e *exam) (out []CheckResult, unjudged int) {
 				if e.holder(f.ID, f.path) != nil && e.sharesName(f) {
 					first = append([]string{settleName}, first...)
 				}
-				remove := command(d.vocab.MetaRemove, label+" "+spec.Name+" "+id, "remove "+id+" from "+spec.Name)
+				remove := command(d.vocab.MetaRemove, "remove "+id+" from "+spec.Name, arg(label), arg(spec.Name), arg(id))
 				remove = steps(append(first, d.staged(e, f, remove))...)
 				out = append(out, warning(CheckDanglingRelation, e.label(f),
 					fmt.Sprintf("%s names %s, and this id is in no store registered on this machine", spec.Name, id),
 					"ask the user whether the document still exists somewhere else; if it does, "+
-						command(d.vocab.StoreRegister, "<repo>", "register that store")+"; if it has been deleted, "+remove))
+						command(d.vocab.StoreRegister, "register that store", choice("<repo>"))+"; if it has been deleted, "+remove))
 			}
 		}
 	}

@@ -142,7 +142,14 @@ type Vocabulary struct {
 	MetaSet gitlock.Template
 	// MetaRemove takes a document, a field, and a value.
 	MetaRemove gitlock.Template
-	Order      gitlock.Template
+	// Order takes a document, and its position is the reader's to choose, so the
+	// template shows that choice, such as with the flags "<position>".
+	Order gitlock.Template
+	// OrderLast lists a document last in its directory.
+	OrderLast gitlock.Template
+	// OrderAfter lists a document just after another. It takes the other, then the
+	// document, such as tool order --after <other> <document>.
+	OrderAfter gitlock.Template
 	// Move takes a document and its new address.
 	Move gitlock.Template
 	// Delete takes a document.
@@ -178,14 +185,18 @@ type Vocabulary struct {
 	AttachNameFlag string
 }
 
-// command returns "run " and the command for label, or neutral when the tool
+// command returns "run " and the command with args, or neutral when the tool
 // lacks it.
-func command(t gitlock.Template, label, neutral string) string {
+func command(t gitlock.Template, neutral string, args ...gitlock.Arg) string {
 	if t.IsZero() {
 		return neutral
 	}
-	return "run " + t.Expand(label)
+	return "run " + t.Expand(args...)
 }
+
+func arg(text string) gitlock.Arg { return gitlock.Literal(text) }
+
+func choice(text string) gitlock.Arg { return gitlock.Placeholder(text) }
 
 func (v Vocabulary) identityFix(store string, fields []string) string {
 	if v.ConfigSet.IsZero() {
@@ -194,7 +205,7 @@ func (v Vocabulary) identityFix(store string, fields []string) string {
 	}
 	parts := make([]string, len(fields))
 	for i, f := range fields {
-		parts[i] = v.ConfigSet.Expand("author." + f + " <" + f + ">")
+		parts[i] = v.ConfigSet.Expand(arg("author."+f), choice("<"+f+">"))
 	}
 	fix := "run " + strings.Join(parts, " and ")
 	if store == "" {
@@ -204,24 +215,24 @@ func (v Vocabulary) identityFix(store string, fields []string) string {
 }
 
 func (v Vocabulary) findFix() string {
-	return command(v.Search, "<terms>", "search for the document") + ", or " +
-		command(v.List, "", "list the stores' directories") + ", to find its address"
+	return command(v.Search, "search for the document", choice("<terms>")) + ", or " +
+		command(v.List, "list the stores' directories") + ", to find its address"
 }
 
 func (v Vocabulary) storeFix() string {
-	return command(v.StoreList, "", "list the registered stores") + " for the names this machine knows"
+	return command(v.StoreList, "list the registered stores") + " for the names this machine knows"
 }
 
 func (v Vocabulary) filesystemFix() string {
 	return "give a document address such as store:path; to finish a checkout by its path, " +
-		command(v.Checkin, "<path>", "check it in") + " or " + command(v.Discard, "<path>", "discard it")
+		command(v.Checkin, "check it in", choice("<path>")) + " or " + command(v.Discard, "discard it", choice("<path>"))
 }
 
 func (v Vocabulary) checkedOutFix() string {
-	return "if this session holds the checkout, " + command(v.Checkin, "<path>", "check it in") + " or " +
-		command(v.Discard, "<path>", "discard it") +
+	return "if this session holds the checkout, " + command(v.Checkin, "check it in", choice("<path>")) + " or " +
+		command(v.Discard, "discard it", choice("<path>")) +
 		"; otherwise another session may be editing it, so report the path and age to the user (" +
-		command(v.Checkouts, "", "list the checkouts") + ")"
+		command(v.Checkouts, "list the checkouts") + ")"
 }
 
 // aliasNewFix is the fix of a new hosted store whose name is taken. t is the command
@@ -231,7 +242,7 @@ func (v Vocabulary) aliasNewFix(t gitlock.Template, label string) string {
 		return "give the new store an alias for this machine"
 	}
 	return "give the new store an alias for this machine: " +
-		command(t, label+" "+v.AliasFlag+" <alias>", "repeat the command with "+v.AliasFlag+" <alias>")
+		command(t, "repeat the command with "+v.AliasFlag+" <alias>", arg(label), arg(v.AliasFlag), choice("<alias>"))
 }
 
 // localNameFix is the fix of a new local store whose name is taken. It offers no
@@ -239,12 +250,12 @@ func (v Vocabulary) aliasNewFix(t gitlock.Template, label string) string {
 // second, unwanted store.
 func (v Vocabulary) localNameFix() string {
 	return "if the registered store is the one wanted, use it (" +
-		command(v.StoreList, "", "list the registered stores") + " for the name that addresses it); otherwise choose another name and " +
-		command(v.StoreInit, "<name>", "create the store")
+		command(v.StoreList, "list the registered stores") + " for the name that addresses it); otherwise choose another name and " +
+		command(v.StoreInit, "create the store", choice("<name>"))
 }
 
 func (v Vocabulary) registerFix(repo Repo) string {
-	return command(v.StoreRegister, repo.String(), "register "+repo.String())
+	return command(v.StoreRegister, "register "+repo.String(), arg(repo.String()))
 }
 
 // repairFix is the fix of a store whose repository in dir git cannot read. A
@@ -258,11 +269,11 @@ func (v Vocabulary) repairFix(st Store, dir string) string {
 	// A broken clone cannot take a checkin, and a store with a checkout cannot be
 	// forgotten. Only the session that holds a checkout may end it, so another
 	// session's is ruled out before this one discards its own for nothing.
-	return "replace the clone: " + command(v.Checkouts, "", "list the checkouts") + " to find the store's open checkouts; " +
+	return "replace the clone: " + command(v.Checkouts, "list the checkouts") + " to find the store's open checkouts; " +
 		"if another session may hold one, report it to the user and stop; " +
 		"for each that this session holds, first copy its files elsewhere, " +
 		"note any metadata staged in it, which the discard drops, and " +
-		command(v.Discard, "<path>", "discard it") +
+		command(v.Discard, "discard it", choice("<path>")) +
 		"; once the store has no checkout, " + v.reregisterFix(st)
 }
 
@@ -275,14 +286,15 @@ func (v Vocabulary) reregisterFix(st Store) string {
 	case v.AliasFlag == "":
 		register += " with the alias " + st.Alias
 	default:
-		register += " " + v.AliasFlag + " " + st.Alias
+		register = command(v.StoreRegister, "register "+st.Repo.String()+" with "+v.AliasFlag+" "+st.Alias,
+			arg(st.Repo.String()), arg(v.AliasFlag), arg(st.Alias))
 	}
-	return command(v.StoreForget, st.AddressName, "forget store "+st.AddressName+" on this machine") + ", and " + register
+	return command(v.StoreForget, "forget store "+st.AddressName+" on this machine", arg(st.AddressName)) + ", and " + register
 }
 
 // syncFix syncs a hosted store.
 func (v Vocabulary) syncFix(st Store) string {
-	return command(v.Sync, st.AddressName, "sync store "+st.AddressName)
+	return command(v.Sync, "sync store "+st.AddressName, arg(st.AddressName))
 }
 
 // clashAfterPushFix is the fix of a clash found once the store exists in its
@@ -295,41 +307,42 @@ func (v Vocabulary) clashAfterPushFix(reg registry, st Store) string {
 		return v.registerFix(st.Repo) + " with an alias for this machine that no store uses"
 	}
 	return "give the store an alias for this machine that no store uses: " +
-		command(v.StoreRegister, st.Repo.String()+" "+v.AliasFlag+" <alias>",
-			"register "+st.Repo.String()+" with "+v.AliasFlag+" <alias>")
+		command(v.StoreRegister, "register "+st.Repo.String()+" with "+v.AliasFlag+" <alias>", arg(st.Repo.String()), arg(v.AliasFlag), choice("<alias>"))
 }
 
 func (v Vocabulary) noStoreFix(repo Repo) string {
 	return "ask the user whether to initialise a store there, since that pushes a commit to the default branch; only then " +
-		command(v.StoreInitHosted, repo.String(), "initialise a store in "+repo.String())
+		command(v.StoreInitHosted, "initialise a store in "+repo.String(), arg(repo.String()))
 }
 
 func (v Vocabulary) aliasOtherFix(store string) string {
-	return "change the alias of the other store: " + command(v.StoreAlias, store+" <alias>", "set another alias for "+store)
+	return "change the alias of the other store: " + command(v.StoreAlias, "set another alias for "+store, arg(store), choice("<alias>"))
 }
 
 func (v Vocabulary) configInvalidFix(store string) string {
-	return command(v.ConfigCheckout, store, "check out the store's config.cue") + ", correct the copy, then " +
-		command(v.Checkin, "<path>", "check it in")
+	return command(v.ConfigCheckout, "check out the store's config.cue", arg(store)) + ", correct the copy, then " +
+		command(v.Checkin, "check it in", choice("<path>"))
 }
 
-func (v Vocabulary) discardFix() string { return command(v.Discard, "<path>", "discard the checkout") }
+func (v Vocabulary) discardFix() string {
+	return command(v.Discard, "discard the checkout", choice("<path>"))
+}
 
 func (v Vocabulary) againFix() string {
-	return command(v.Checkin, "<path>", "check in") + " again"
+	return command(v.Checkin, "check in", choice("<path>")) + " again"
 }
 
 // rowConflictFix tells the holder of a checkout how to settle staged metadata
 // that the head changed too.
 func (v Vocabulary) rowConflictFix(label string) string {
-	return command(v.MetaGet, label, "read the metadata of "+label) + " and change any staged value that should not replace the head's (" +
-		command(v.MetaSet, label+" <field> <value>", "set the field again") + ", or " + command(v.Order, label, "order the document again") + ")"
+	return command(v.MetaGet, "read the metadata of "+label, arg(label)) + " and change any staged value that should not replace the head's (" +
+		command(v.MetaSet, "set the field again", arg(label), choice("<field>"), choice("<value>")) + ", or " + command(v.Order, "order the document again", arg(label)) + ")"
 }
 
 // getFirst starts the fix of an error that an earlier, interrupted checkin can
 // have caused by saving this edit.
 func (v Vocabulary) getFirst(label string) string {
-	return command(v.Get, label, "read "+label) +
+	return command(v.Get, "read "+label, arg(label)) +
 		" first, because an interrupted command may already have saved this edit"
 }
 
@@ -338,7 +351,7 @@ func (v Vocabulary) readOnlyMachineFix(store string) string {
 	if v.ConfigSet.IsZero() {
 		return "ask the user whether this machine should write to the store; its read-only setting for the store refuses it"
 	}
-	return "ask the user whether this machine should write to the store; only then run " + v.ConfigSet.Expand(key+" false")
+	return "ask the user whether this machine should write to the store; only then run " + v.ConfigSet.Expand(arg(key), arg("false"))
 }
 
 // readOnlyHereFix makes a store read-only on this machine.
@@ -346,17 +359,17 @@ func (v Vocabulary) readOnlyHereFix(store string) string {
 	if v.ConfigSet.IsZero() {
 		return "set this machine's read-only setting for the store"
 	}
-	return "run " + v.ConfigSet.Expand("stores."+store+".readonly true")
+	return "run " + v.ConfigSet.Expand(arg("stores."+store+".readonly"), arg("true"))
 }
 
 // optimisticFix makes every policy of a store that takes locks optimistic.
 func (v Vocabulary) optimisticFix(store string) string {
-	return command(v.ConfigCheckout, store, "check out the store's config.cue") +
+	return command(v.ConfigCheckout, "check out the store's config.cue", arg(store)) +
 		", make the default policy, and each path policy that is exclusive, optimistic in the copy, then " +
-		command(v.Checkin, "<path>", "check it in")
+		command(v.Checkin, "check it in", choice("<path>"))
 }
 
 func (v Vocabulary) reviewFix(path string) string {
-	return "review the merged copy (" + command(v.Diff, path, "compare it with the head") + "), then " +
-		command(v.Checkin, path, "check it in") + " again"
+	return "review the merged copy (" + command(v.Diff, "compare it with the head", arg(path)) + "), then " +
+		command(v.Checkin, "check it in", arg(path)) + " again"
 }

@@ -393,14 +393,14 @@ var errCheckoutEnded = errors.New("the checkout has ended")
 
 func (s *Stores) errEnded(p string) error {
 	return fault.CodeNotFound.New(fmt.Sprintf("there is no checkout at %s", p),
-		command(s.settings.Vocabulary.Checkouts, "", "list the checkouts")+" for the paths of this machine's checkouts").WithCause(errCheckoutEnded)
+		command(s.settings.Vocabulary.Checkouts, "list the checkouts")+" for the paths of this machine's checkouts").WithCause(errCheckoutEnded)
 }
 
 // openCheckout finds the checkout that p, any path in its directory, names.
 func (s *Stores) openCheckout(ctx context.Context, p string) (*checkout, error) {
 	if !filepath.IsAbs(p) {
 		return nil, invalidArgument(fmt.Sprintf("%q is not the absolute path of a checkout", p),
-			command(s.settings.Vocabulary.Checkouts, "", "list the checkouts")+" for the paths of this machine's checkouts")
+			command(s.settings.Vocabulary.Checkouts, "list the checkouts")+" for the paths of this machine's checkouts")
 	}
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {

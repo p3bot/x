@@ -268,7 +268,7 @@ func TestRefusedValues(t *testing.T) {
 			"carriage return":        {add("tags", "a\rb"), "INVALID_VALUE", 2, nil, ""},
 			"line feed":              {remove("tags", "a\nb"), "INVALID_VALUE", 2, nil, ""},
 			"unknown field":          {set("owner", "me"), "INVALID_ARGUMENT", 2, []string{"status", "summary", "tags", "area", "related"}, ""},
-			"order":                  {set("order", "a5"), "INVALID_ARGUMENT", 2, nil, "kb order " + idA},
+			"order":                  {set("order", "a5"), "INVALID_ARGUMENT", 2, nil, "kb order " + idA + " <position>"},
 			"set a list":             {set("tags", "a"), "INVALID_ARGUMENT", 2, nil, "add or remove"},
 			"unset a relation":       {func() (Written, error) { return s.MetaUnset(ctx, doc, "related") }, "INVALID_ARGUMENT", 2, nil, "add or remove"},
 			"add to a scalar":        {add("summary", "a"), "INVALID_ARGUMENT", 2, nil, "set or unset"},
@@ -411,7 +411,7 @@ func TestOneShotAfterTheRowChanged(t *testing.T) {
 		outside := func(from, to string) string { return strings.Replace(planRow, from, to, 1) }
 		field := func(w fieldWrite) func(*Stores, context.Context, docformat.Schema, docformat.Row) (rowEdit, error) {
 			return func(s *Stores, ctx context.Context, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
-				return s.prepareField(ctx, nil, idA, w, schema, row)
+				return s.prepareField(ctx, nil, arg(idA), w, schema, row)
 			}
 		}
 		for name, tc := range map[string]struct {
@@ -545,7 +545,7 @@ func TestStagedWriteSeesTheHeadItSaves(t *testing.T) {
 				action: "test",
 				prepare: func(ctx context.Context, rd *reading, _ Document, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
 					commitDocs(t, s, st, map[string]string{"config.cue": configWith("scratch", docformat.PolicyReadonly, testFields)})
-					return s.prepareField(ctx, rd, idB, fieldWrite{op: opSet, field: "status", values: []string{"accepted"}}, schema, row)
+					return s.prepareField(ctx, rd, arg(idB), fieldWrite{op: opSet, field: "status", values: []string{"accepted"}}, schema, row)
 				},
 			})
 			wantCode(t, err, "READONLY", 4)
@@ -1114,7 +1114,9 @@ func TestCreateWithBodyAndMetadata(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				head := headOf(t, s, st)
 				_, err := s.CreateWithBody(t.Context(), "scratch:notes/newer", []byte("body\n"), tc.meta...)
-				wantCode(t, err, tc.code, tc.exit)
+				if p := wantCode(t, err, tc.code, tc.exit); name == "order" && !strings.Contains(p.Fix, "kb order <id> <position>") {
+					t.Errorf("fix = %q", p.Fix)
+				}
 				wantNothingLeft(t, s, st)
 				if headOf(t, s, st) != head {
 					t.Error("the branch moved")

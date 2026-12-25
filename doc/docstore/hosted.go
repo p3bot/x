@@ -377,7 +377,7 @@ func (s *Stores) errSameRepo(st, other Store, repo Repo) error {
 	return fault.CodeConflict.New(
 		fmt.Sprintf("stores %s and %s are both %s, the repository of id %s", st.AddressName, other.AddressName, repo, repo.ID),
 		"ask the user which of stores "+st.AddressName+" and "+other.AddressName+" to keep, then "+
-			command(v.StoreForget, "<the other store>", "forget the other store on this machine"))
+			command(v.StoreForget, "forget the other store on this machine", choice("<the other store>")))
 }
 
 // NewHostedStore is a store to create in a hosted repository.
@@ -600,7 +600,7 @@ func (f *firstCommit) attempt(ctx context.Context) (bool, error) {
 	}
 	return false, errUnresolved("the commit that creates the store in "+hosted.String(),
 		v.registerFix(hosted)+", or if that finds no store, "+
-			command(v.StoreInitHosted, hosted.String(), "initialise the store")+" again",
+			command(v.StoreInitHosted, "initialise the store", arg(hosted.String()))+" again",
 		causeOf(res.Cause))
 }
 

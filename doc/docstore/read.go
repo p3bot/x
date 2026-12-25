@@ -70,7 +70,7 @@ func (s *Stores) withCommitted(ctx context.Context, rd *reading, in Input, needs
 			if live != nil {
 				message += ", and is being created at " + live.Path
 			}
-			return fault.CodeNotFound.New(message, command(s.settings.Vocabulary.Checkin, "<path>", "check it in")+" to commit it")
+			return fault.CodeNotFound.New(message, command(s.settings.Vocabulary.Checkin, "check it in", choice("<path>"))+" to commit it")
 		}
 		return use(ses, res, live)
 	})

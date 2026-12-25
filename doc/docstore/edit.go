@@ -184,7 +184,7 @@ func (s *Stores) key(rec record, name string) (string, error) {
 		}
 		if own && c.Class == docformat.ClassDocument {
 			return "", errFilename(name, original, "give the file its name back, and after the checkin "+
-				command(v.Move, rec.ID+" <new address>", "move the document")+" to rename it")
+				command(v.Move, "move the document", arg(rec.ID), choice("<new address>"))+" to rename it")
 		}
 	} else {
 		if own && c.Class == docformat.ClassDocument {
@@ -238,15 +238,15 @@ func errFilename(name, expected, fix string) *fault.Error {
 
 func (s *Stores) errUnfinished(co *checkout) *fault.Error {
 	return CodeDocumentMissing.New(fmt.Sprintf("the checkout of %s never finished starting, so its files are not whole", co.label()),
-		command(s.settings.Vocabulary.Discard, co.dir, "discard it")+", then check out again")
+		command(s.settings.Vocabulary.Discard, "discard it", arg(co.dir))+", then check out again")
 }
 
 func (s *Stores) errDocumentMissing(co *checkout) *fault.Error {
 	v := s.settings.Vocabulary
-	fix := "restore " + path.Base(co.rec.Path) + ", or " + command(v.Discard, co.dir, "discard the checkout")
+	fix := "restore " + path.Base(co.rec.Path) + ", or " + command(v.Discard, "discard the checkout", arg(co.dir))
 	// Only a document that the head holds can be deleted.
 	if co.rec.Kind == kindDocument || co.rec.Kind == kindUnregistered {
-		fix += ", and then " + command(v.Delete, co.label(), "delete the document") + " if the document should go"
+		fix += ", and then " + command(v.Delete, "delete the document", arg(co.label())) + " if the document should go"
 	}
 	return CodeDocumentMissing.New(fmt.Sprintf("the checkout at %s has no %s", co.dir, path.Base(co.rec.Path)), fix)
 }

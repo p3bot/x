@@ -245,7 +245,7 @@ func (s *Stores) stagedSince(ctx context.Context, st Store, committed, later rec
 // errChangedSince reports a checkout kept by endCheckin, with its conflicts.
 func (s *Stores) errChangedSince(co *checkout, commit string, conflicts []FieldConflict) error {
 	v := s.settings.Vocabulary
-	fix := command(v.Checkin, co.file(), "check it in") + " again to commit the later change"
+	fix := command(v.Checkin, "check it in", arg(co.file())) + " again to commit the later change"
 	if len(conflicts) > 0 {
 		fix = v.rowConflictFix(co.label()) + ", then " + fix
 	}
@@ -570,7 +570,7 @@ func (c *committer) mergeStaged(ctx context.Context, head string, t tree) (docfo
 
 func (c *committer) schemaFix() string {
 	v := c.stores.settings.Vocabulary
-	return command(v.MetaSet, c.co.label()+" <field> <value>", "correct the staged metadata") + ", then " + v.againFix()
+	return command(v.MetaSet, "correct the staged metadata", arg(c.co.label()), choice("<field>"), choice("<value>")) + ", then " + v.againFix()
 }
 
 // portable is a file's address under the store's real name, which a commit is
@@ -593,12 +593,14 @@ func (e *edit) moved(now fileSet) bool {
 func (c *committer) nameFix(address, other string) string {
 	v, rec := c.stores.settings.Vocabulary, c.co.rec
 	if rec.Kind == kindDocument {
+		// A file with no id shares the address, so no move can name it.
 		if other == "" {
-			other = "that document"
+			return "ask the user to rename the file with no id that is also named " + shown(address) + " " + c.stores.byGit(c.co.st) +
+				", then " + v.againFix()
 		}
-		return command(v.Move, other+" <new address>", "move "+other) + " to give the other one another name, then " + v.againFix()
+		return command(v.Move, "move "+other, arg(other), choice("<new address>")) + " to give the other one another name, then " + v.againFix()
 	}
-	return v.getFirst(address) + ": if that document covers the same thing, " + command(v.Discard, c.co.dir, "discard this checkout") +
+	return v.getFirst(address) + ": if that document covers the same thing, " + command(v.Discard, "discard this checkout", arg(c.co.dir)) +
 		"; otherwise rename the file to " + rec.ID + "-<new name>.md and " + v.againFix()
 }
 

@@ -125,7 +125,7 @@ func (s *Stores) targetKey(at site, d placed, target Document, keys orderKeys) (
 	key, ok := keys[target.ID]
 	if !ok {
 		return "", invalidArgument(fmt.Sprintf("%s has no valid order key", label),
-			command(s.settings.Vocabulary.Order, label, "order "+label)+" first, to give it one")
+			command(s.settings.Vocabulary.Order, "order "+label, arg(label))+" first, to give it one")
 	}
 	return key, nil
 }
@@ -383,7 +383,7 @@ func (s *Stores) checkAliasesUnstaged(ctx context.Context, st Store, doc Documen
 		}
 		v, file := s.settings.Vocabulary, s.live(st, h.rec).Path
 		return fault.CodeConflict.New(fmt.Sprintf("%q is staged as an alias of %s, in its checkout on this machine", h.alias, subjectLabel(st, h.rec)),
-			"use another alias, or settle that checkout first: "+command(v.Checkin, file, "check it in")+" or "+command(v.Discard, file, "discard it")).
+			"use another alias, or settle that checkout first: "+command(v.Checkin, "check it in", arg(file))+" or "+command(v.Discard, "discard it", arg(file))).
 			WithDetails([2]string{"checkout_path", file})
 	}
 	return nil

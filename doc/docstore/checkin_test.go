@@ -892,6 +892,38 @@ func TestNameTakenFromACommittedDocument(t *testing.T) {
 	})
 }
 
+// No command can name a file with no id that shares the address, so the user
+// renames it.
+func TestNameTakenFromAnUnregisteredFile(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s := b.stores(t)
+		s.settings.Vocabulary = kbVocabulary
+		st := b.init(t, s, "scratch", "")
+		commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan"})
+		co := checkOut(t, s, "plan")
+		writeFile(t, co.Path, "mine")
+		commitDocs(t, s, st, map[string]string{"plan.md": "theirs"})
+		p, _ := refuseCheckin(t, s, st, co.Path, "NAME_TAKEN", 5, "checkout, lock")
+		if !strings.HasPrefix(p.Fix, "ask the user to rename the file with no id that is also named scratch:plan with git") ||
+			strings.Contains(p.Fix, "kb move") {
+			t.Errorf("fix = %q", p.Fix)
+		}
+	})
+}
+
+// A new document that was never checked in, with no checkout left to name, has
+// the reader give the path.
+func TestUnregisteredWithNoCheckoutLeavesThePathToTheReader(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s := b.stores(t)
+		s.settings.Vocabulary = kbVocabulary
+		st := b.init(t, s, "scratch", "")
+		err := s.errUnregistered(t.Context(), Document{Store: st, ID: idA}, true)
+		p := wantCode(t, err, "UNREGISTERED", 5)
+		wantHolds(t, "fix", p.Fix, "kb checkin <path> first", "kb discard <path>")
+	})
+}
+
 // A checkin stops when another command rebased the checkout after it read the
 // files.
 func TestCheckinOfACheckoutThatWasRebased(t *testing.T) {

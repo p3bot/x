@@ -151,7 +151,7 @@ func relocate(f treeFile, to string) []change {
 }
 
 func (s *Stores) moveNameFix(address, _ string) string {
-	return command(s.settings.Vocabulary.Get, address, "read "+address) + " to see what it is, then choose another name"
+	return command(s.settings.Vocabulary.Get, "read "+address, arg(address)) + " to see what it is, then choose another name"
 }
 
 // refuseLive refuses a move or a delete of a document that has a live checkout or
@@ -183,7 +183,7 @@ func (s *Stores) unmovedFiles(t tree, doc Document) (fileSet, error) {
 func (s *Stores) errChangedMeanwhile(doc Document, how string) error {
 	label := documentLabel(doc)
 	return fault.CodeConflict.New(fmt.Sprintf("%s changed while the command ran, so nothing was committed: %s", label, how),
-		command(s.settings.Vocabulary.Get, doc.ID, "read the document")+" as it is now, then run the command again if it still applies")
+		command(s.settings.Vocabulary.Get, "read the document", arg(doc.ID))+" as it is now, then run the command again if it still applies")
 }
 
 // Deleted is the result of a Delete.

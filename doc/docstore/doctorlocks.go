@@ -86,11 +86,11 @@ func ifHeld(subject, file, action string) string {
 // finish is how to end a checkout. One that never finished starting can only be
 // discarded.
 func (d *doctor) finish(rec record, file string) string {
-	discard := command(d.vocab.Discard, file, "discard it")
+	discard := command(d.vocab.Discard, "discard it", arg(file))
 	if rec.Base == "" {
 		return discard
 	}
-	return command(d.vocab.Checkin, file, "check it in") + " or " + discard
+	return command(d.vocab.Checkin, "check it in", arg(file)) + " or " + discard
 }
 
 // staged says how to run commands that write the row of the document f. In a
@@ -103,9 +103,9 @@ func (d *doctor) staged(e *exam, f viewFile, commands ...string) string {
 	}
 	file := d.checkoutFile(e, c.rec)
 	if c.rec.Base == "" {
-		commands = slices.Concat([]string{command(d.vocab.Discard, file, "discard it")}, commands)
+		commands = slices.Concat([]string{command(d.vocab.Discard, "discard it", arg(file))}, commands)
 	} else {
-		commands = slices.Concat(commands, []string{command(d.vocab.Checkin, file, "check it in")})
+		commands = slices.Concat(commands, []string{command(d.vocab.Checkin, "check it in", arg(file))})
 	}
 	return ifHeld(e.label(f), file, steps(commands...))
 }
@@ -208,7 +208,7 @@ func (d *doctor) releaseFix(e *exam, id string) string {
 	if !docaddress.IsID(id) {
 		return "no command can name it, so it is removed by deleting the ref refs/locks/" + shown(id) + " " + d.byGit(e)
 	}
-	return steps(append(d.obstacles(e, ""), command(d.vocab.LockRelease, id, "force-release the lock of "+id))...)
+	return steps(append(d.obstacles(e, ""), command(d.vocab.LockRelease, "force-release the lock of "+id, arg(id)))...)
 }
 
 // checkCheckouts reports each checkout that can no longer be checked in, and each
@@ -252,7 +252,7 @@ func (e *exam) checkoutSubject(rec record) string {
 }
 
 func (d *doctor) oldFix(e *exam, rec record, file string) string {
-	discard := command(d.vocab.Discard, file, "discard it")
+	discard := command(d.vocab.Discard, "discard it", arg(file))
 	if rec.Base == "" {
 		return "report it to the user, since only the user decides whether to discard it: " + discard
 	}
@@ -260,7 +260,7 @@ func (d *doctor) oldFix(e *exam, rec record, file string) string {
 	if rec.Kind == kindConfig {
 		edited = ""
 	}
-	checkin := steps(append(d.obstacles(e, edited, e.checkinWrites(rec)...), command(d.vocab.Checkin, file, "check it in"))...)
+	checkin := steps(append(d.obstacles(e, edited, e.checkinWrites(rec)...), command(d.vocab.Checkin, "check it in", arg(file)))...)
 	switch rec.Kind {
 	case kindNew:
 		// No committed document has this checkout's name alone, so no other
@@ -315,7 +315,7 @@ func (e *exam) fileOf(rec record) (viewFile, bool) {
 // staleFix keeps the edit of a checkout, which exists nowhere else, before it is
 // discarded.
 func (d *doctor) staleFix(e *exam, rec record, file string) string {
-	discard := command(d.vocab.Discard, file, "discard it")
+	discard := command(d.vocab.Discard, "discard it", arg(file))
 	staged, ok := d.stagedNote(e, rec, false)
 	if !ok {
 		return staged.note
@@ -326,20 +326,20 @@ func (d *doctor) staleFix(e *exam, rec record, file string) string {
 		}
 		return discard
 	}
-	see := command(d.vocab.Diff, file, "compare it with its base") + " to see its edit"
+	see := command(d.vocab.Diff, "compare it with its base", arg(file)) + " to see its edit"
 	if staged.note != "" {
 		see += ", and " + staged.note
 	}
 	// anew is what to do with the edit once again has checked out a new copy.
 	anew := func(again ...string) string {
-		return steps(append(again, staged.apply("the edit", "the new copy"), command(d.vocab.Checkin, "<path>", "check it in"), discard)...)
+		return steps(append(again, staged.apply("the edit", "the new copy"), command(d.vocab.Checkin, "check it in", choice("<path>")), discard)...)
 	}
 	if f, ok := e.fileOf(rec); ok && e.sharesName(f) {
 		see = settleName + "; " + see
 	}
 	other := e.successor(rec)
 	if rec.Kind == kindConfig {
-		again := command(d.vocab.ConfigCheckout, e.st.AddressName, "check out the store's config.cue")
+		again := command(d.vocab.ConfigCheckout, "check out the store's config.cue", arg(e.st.AddressName))
 		if other != nil {
 			return see + d.moveEdit(e, other, staged, e.subject(docformat.ConfigFile), d.obstacles(e, "", docformat.ConfigFile), again, discard)
 		}
@@ -356,14 +356,14 @@ func (d *doctor) staleFix(e *exam, rec record, file string) string {
 		return see + "; the store holds no such document, so if the edit is still needed, " + create + "; then " + discard
 	}
 	if label == "" {
-		again := steps(d.renameFix(e, e.subject(rec.Path)), command(d.vocab.Checkout, "<new address>", "check it out"))
+		again := steps(d.renameFix(e, e.subject(rec.Path)), command(d.vocab.Checkout, "check it out", choice("<new address>")))
 		if other != nil {
 			return see + d.moveEdit(e, other, staged, e.subject(rec.Path), first, again, discard)
 		}
 		return see + "; if the edit is not needed, " + discard + "; if it is, once the document is free, " + anew(append(first, again)...)
 	}
-	see += ", and " + command(d.vocab.Get, label, "read "+label) + " to read the current content"
-	again := command(d.vocab.Checkout, label, "check the document out again")
+	see += ", and " + command(d.vocab.Get, "read "+label, arg(label)) + " to read the current content"
+	again := command(d.vocab.Checkout, "check the document out again", arg(label))
 	if other != nil {
 		return see + d.moveEdit(e, other, staged, label, first, again, discard)
 	}
@@ -375,10 +375,10 @@ func (d *doctor) staleFix(e *exam, rec record, file string) string {
 // works only once other is gone.
 func (d *doctor) moveEdit(e *exam, other *foundCheckout, staged stagedMeta, subject string, first []string, again, discard string) string {
 	file := d.checkoutFile(e, other.rec)
-	action := []string{staged.apply("the edit", "that copy"), command(d.vocab.Checkin, file, "check it in"), discard}
+	action := []string{staged.apply("the edit", "that copy"), command(d.vocab.Checkin, "check it in", arg(file)), discard}
 	if other.rec.Base == "" {
-		action = []string{command(d.vocab.Discard, file, "discard it"), again, staged.apply("the edit", "the new copy"),
-			command(d.vocab.Checkin, "<path>", "check it in"), discard}
+		action = []string{command(d.vocab.Discard, "discard it", arg(file)), again, staged.apply("the edit", "the new copy"),
+			command(d.vocab.Checkin, "check it in", choice("<path>")), discard}
 	}
 	return "; if the edit is not needed, " + discard + "; if it is, " +
 		steps(append(first, ifHeld(subject, file, steps(action...)))...)

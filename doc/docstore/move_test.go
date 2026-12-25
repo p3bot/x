@@ -100,7 +100,7 @@ func TestOrder(t *testing.T) {
 			fix  string
 		}{
 			"scratch:elsewhere/z": {"INVALID_ARGUMENT", 2, "scratch:notes"},
-			"scratch:notes/e":     {"INVALID_ARGUMENT", 2, "kb order scratch:notes/e"},
+			"scratch:notes/e":     {"INVALID_ARGUMENT", 2, "kb order scratch:notes/e <position>"},
 			id("a"):               {"INVALID_ARGUMENT", 2, ""},
 			"scratch:notes/none":  {"NOT_FOUND", 3, ""},
 			fresh.ID:              {"UNREGISTERED", 5, "kb checkin"},

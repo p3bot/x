@@ -516,7 +516,7 @@ func (b *starter) abandon(ctx context.Context, cause error) error {
 		if err != nil && !hasCode(err, gitlock.CodeFenced) {
 			v := b.stores.settings.Vocabulary
 			cause = join(cause, fmt.Errorf("the lock on %s may still be held (%w); ask the user whether to %s", b.label(), err,
-				command(v.LockRelease, b.label(), "force-release it")))
+				command(v.LockRelease, "force-release it", arg(b.label()))))
 		}
 	}
 	_, err := b.stores.end(ctx, b.checkout)
@@ -539,7 +539,7 @@ func (s *Stores) errReadOnlyPolicy(label string) *fault.Error {
 }
 
 func (s *Stores) createNameFix(address, _ string) string {
-	return command(s.settings.Vocabulary.Get, address, "read "+address) + " to see whether it covers the same thing, or choose another name"
+	return command(s.settings.Vocabulary.Get, "read "+address, arg(address)) + " to see whether it covers the same thing, or choose another name"
 }
 
 // CheckoutStatus is one of this machine's checkouts, as ListCheckouts finds it.

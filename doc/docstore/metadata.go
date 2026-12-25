@@ -13,6 +13,7 @@ import (
 	"github.com/p3bot/x/doc/docaddress"
 	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/doc/docindex"
+	"github.com/p3bot/x/git/gitlock"
 )
 
 // Metadata is what a store knows of a document besides its body.
@@ -492,7 +493,7 @@ func (s *Stores) writeField(ctx context.Context, in Input, w fieldWrite) (Writte
 		action: "meta " + string(w.op),
 		detail: w.field,
 		prepare: func(ctx context.Context, rd *reading, _ Document, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
-			return s.prepareField(ctx, rd, in.Text, w, schema, row)
+			return s.prepareField(ctx, rd, arg(in.Text), w, schema, row)
 		},
 	})
 }
@@ -506,7 +507,7 @@ type placed struct{ id, dir string }
 // prepareField checks a field write against the schema and the row as it is now,
 // and resolves the documents it names. The caller holds no lock. label names the
 // document in a fix.
-func (s *Stores) prepareField(ctx context.Context, rd *reading, label string, w fieldWrite, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
+func (s *Stores) prepareField(ctx context.Context, rd *reading, label gitlock.Arg, w fieldWrite, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
 	spec, err := s.writableField(label, w, schema)
 	if err != nil {
 		return nil, err
@@ -590,13 +591,13 @@ func checkList(d placed, row docformat.Row, field string) error {
 
 // writableField returns the declaration of the field to write, or
 // INVALID_ARGUMENT for one that w cannot write.
-func (s *Stores) writableField(label string, w fieldWrite, schema docformat.Schema) (docformat.FieldSpec, error) {
+func (s *Stores) writableField(label gitlock.Arg, w fieldWrite, schema docformat.Schema) (docformat.FieldSpec, error) {
 	refuse := func(message, fix string) (docformat.FieldSpec, error) {
 		return docformat.FieldSpec{}, invalidArgument(message, fix)
 	}
 	switch w.field {
 	case docformat.FieldOrder:
-		return refuse("the order key is not written as a field", command(s.settings.Vocabulary.Order, label, "order the document")+" to change where it is listed")
+		return refuse("the order key is not written as a field", command(s.settings.Vocabulary.Order, "order the document", label)+" to change where it is listed")
 	case docformat.FieldCreated, docformat.FieldChanged, docformat.FieldAliases,
 		"id", "address", "title", "name", "path", "modified", "author":
 		return refuse(fmt.Sprintf("the field %s is kept by the store and cannot be written", w.field), "write a field that the store's schema declares")
@@ -892,13 +893,13 @@ func (s *Stores) commitWrite(ctx context.Context, rd *reading, tgt target, w row
 func (s *Stores) oneShotRow(id, label string, row docformat.Row, schema docformat.Schema) (change, error) {
 	touch(row, s.now())
 	v := s.settings.Vocabulary
-	return rowChange(id, row, schema, command(v.Checkout, label, "check out "+label)+", correct each field there ("+
-		command(v.MetaSet, label+" <field> <value>", "set it again")+"), and "+command(v.Checkin, "<path>", "check it in"))
+	return rowChange(id, row, schema, command(v.Checkout, "check out "+label, arg(label))+", correct each field there ("+
+		command(v.MetaSet, "set it again", arg(label), choice("<field>"), choice("<value>"))+"), and "+command(v.Checkin, "check it in", choice("<path>")))
 }
 
 func (s *Stores) errGone(label string) error {
 	return CodeDeletedAtHead.New(fmt.Sprintf("%s was deleted by another writer", label),
-		command(s.settings.Vocabulary.Get, label, "read "+label)+" to confirm it is gone before running the command again")
+		command(s.settings.Vocabulary.Get, "read "+label, arg(label))+" to confirm it is gone before running the command again")
 }
 
 // FieldValue is one initial value of a new document's metadata: the value of a
@@ -928,7 +929,7 @@ func (s *Stores) initialRow(ctx context.Context, st Store, head string, fields [
 				return stagedState{}, invalidArgument(fmt.Sprintf("%s holds one value and is given more than once", f.Field), "give it once")
 			}
 		}
-		edit, err := s.prepareField(ctx, nil, "<id>", w, at.cfg.Schema, row)
+		edit, err := s.prepareField(ctx, nil, choice("<id>"), w, at.cfg.Schema, row)
 		if err != nil {
 			return stagedState{}, err
 		}

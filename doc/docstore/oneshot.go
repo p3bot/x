@@ -110,13 +110,13 @@ func (s *Stores) errUnregistered(ctx context.Context, doc Document, isNew bool) 
 		if err != nil {
 			return err
 		}
-		file := "<path>"
+		file := choice("<path>")
 		if live != nil {
-			file = live.Path
+			file = arg(live.Path)
 		}
 		return CodeUnregistered.New(fmt.Sprintf("document %s was never checked in", label),
-			command(v.Checkin, file, "check it in")+" first, then run the command again; if that checkout lost its lock, "+
-				command(v.Discard, file, "discard it")+" and create the document again")
+			command(v.Checkin, "check it in", file)+" first, then run the command again; if that checkout lost its lock, "+
+				command(v.Discard, "discard it", file)+" and create the document again")
 	}
 	message := fmt.Sprintf("%s was added outside the store's tools and has no id yet", label)
 	// Only a checkout gives an id, whatever the policy.
@@ -131,7 +131,7 @@ func (s *Stores) errUnregistered(ctx context.Context, doc Document, isNew bool) 
 	if err != nil && !configUnusable(err) {
 		return err
 	}
-	fix := command(v.Checkout, label, "check out "+label) + ", then " + command(v.Checkin, "<path>", "check it in") +
+	fix := command(v.Checkout, "check out "+label, arg(label)) + ", then " + command(v.Checkin, "check it in", choice("<path>")) +
 		", which gives it an id even with no edit, then run the command again"
 	if policy == docformat.PolicyReadonly {
 		fix = "the store's policy makes the document read-only, so it cannot get an id yet; ask the user to change the policy"
@@ -339,7 +339,7 @@ func (o *oneShot) attempt(ctx context.Context) (bool, error) {
 	}
 	label := o.label()
 	landed, stored, err := w.submit(ctx, head, commit, "the change to "+label,
-		command(s.settings.Vocabulary.MetaGet, label, "read the metadata of "+label)+" to see whether it did, and run the command again if not")
+		command(s.settings.Vocabulary.MetaGet, "read the metadata of "+label, arg(label))+" to see whether it did, and run the command again if not")
 	if landed {
 		o.commit = stored
 	}

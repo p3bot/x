@@ -362,7 +362,7 @@ func (s *Stores) errReplaced(st Store, id string) error {
 		fmt.Sprintf("%s is no longer the repository of store %s: its id on the host is %s, and the store's is %s, so the store's repository was renamed, transferred, or deleted, and another took its address",
 			st.Repo, st.AddressName, id, st.Repo.ID),
 		"ask the user where the repository of store "+st.AddressName+" is now, then "+
-			command(s.settings.Vocabulary.StoreRegister, "<host>/<owner>/<repo>", "register that address"),
+			command(s.settings.Vocabulary.StoreRegister, "register that address", choice("<host>/<owner>/<repo>")),
 	).WithDetails([2]string{"repo", st.Repo.String()}, [2]string{"repo_id", id}, [2]string{"store_repo_id", st.Repo.ID})
 }
 

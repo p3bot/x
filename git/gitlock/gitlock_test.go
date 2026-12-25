@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -802,6 +804,7 @@ func testFixWording(t *testing.T, hk hostKind) {
 	}{
 		{"zero vocabulary names no command", gitlock.Vocabulary{}, label, nil, "kb"},
 		{"vocabulary with a label", vocab, label, []string{"kb lock release " + label + " --force", "kb get " + label + " first"}, ""},
+		{"a label that a shell would read", vocab, "s:it's $(x)/e", []string{`kb lock release 's:it'\''s $(x)/e' --force`, `kb get 's:it'\''s $(x)/e' first`}, ""},
 		{"vocabulary without a label names the id", vocab, "", []string{"kb lock release doc --force", "kb get doc first"}, ""},
 	}
 	for _, tc := range tests {
@@ -846,6 +849,44 @@ func testFixWording(t *testing.T, hk hostKind) {
 }
 
 func TestFixWording(t *testing.T) { eachHost(t, testFixWording) }
+
+func TestTemplateExpand(t *testing.T) {
+	order := gitlock.Template{Words: []string{"kb", "order"}, Flags: []string{"<position>"}}
+	for want, args := range map[string][]gitlock.Arg{
+		"kb order <position>":                nil,
+		"kb order s:d/e <position>":          {gitlock.Literal("s:d/e")},
+		"kb order <a> '<a>' <position>":      {gitlock.Placeholder("<a>"), gitlock.Literal("<a>")},
+		"kb order s:café/e@v1 '' <position>": {gitlock.Literal("s:café/e@v1"), gitlock.Literal("")},
+	} {
+		if got := order.Expand(args...); got != want {
+			t.Errorf("Expand = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestLiteralIsOneShellWord(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no POSIX shell")
+	}
+	words := []string{"", "'", "''", "a'b", "~", "~/x", "s:Bad Dir/e", "s:Bad $(touch pwned);x/e", "`id`", "$HOME", `a\b`, "a\nb", "a\u00a0b", "s:café/e"}
+	for r := rune(1); r < 128; r++ {
+		words = append(words, string(r)+"x", "x"+string(r)+"y")
+	}
+	args := make([]gitlock.Arg, len(words))
+	for i, w := range words {
+		args[i] = gitlock.Literal(w)
+	}
+	cmd := exec.CommandContext(t.Context(), sh, "-c", gitlock.Template{Words: []string{"printf", `'%s\0'`}}.Expand(args...))
+	cmd.Dir = t.TempDir()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); !slices.Equal(got, words) {
+		t.Errorf("the shell read %q, want %q", got, words)
+	}
+}
 
 func testListAndRead(t *testing.T, hk hostKind) {
 	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)

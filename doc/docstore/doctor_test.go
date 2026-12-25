@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/p3bot/x/doc/docindex"
 	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/git/githost"
+	"github.com/p3bot/x/git/gitlock"
 	"github.com/p3bot/x/internal/gittest"
 )
 
@@ -209,7 +211,7 @@ func TestDoctorContent(t *testing.T) {
 			},
 			"unregistered with a bad name": {
 				files: map[string]string{"notes/My File.md": "x"},
-				code:  "UNREGISTERED", subject: "scratch:notes/My File", fix: []string{"run kb checkout scratch:notes/My File, then rename the file in the checkout to <id>-my-file.md"},
+				code:  "UNREGISTERED", subject: "scratch:notes/My File", fix: []string{"run kb checkout 'scratch:notes/My File', then rename the file in the checkout to <id>-my-file.md"},
 			},
 			"ownerless": {
 				files: map[string]string{"notes/My Pic.PNG": "x"},
@@ -245,7 +247,7 @@ func TestDoctorContent(t *testing.T) {
 			},
 			"row with a bad order key": {
 				files: map[string]string{rowPath(t, idA): row("!")},
-				code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"run kb order scratch:notes/plan"}, absent: []string{"checkout", "git"},
+				code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"run kb order scratch:notes/plan --last"}, absent: []string{"checkout", "git"},
 			},
 			"row with every kind of violation": {
 				files: map[string]string{rowPath(t, idA): "created: \"then\"\nchanged: 3\naliases: \"a\"\norder: \"!\"\nstatus: \"lost\"\nsummary: 5\narea: [\"cli\", \"moon\"]\ntags: \"x\"\nrelated: [\"nope\"]\n"},
@@ -253,7 +255,7 @@ func TestDoctorContent(t *testing.T) {
 				fix: []string{"ask the user to correct created, changed, aliases, tags in", "with git", "then run kb checkout scratch:notes/plan, then ",
 					"run kb meta set scratch:notes/plan status <value>", "run kb meta set scratch:notes/plan summary <value>",
 					"run kb meta remove scratch:notes/plan area <value>", "run kb meta remove scratch:notes/plan related <value>",
-					"run kb order scratch:notes/plan, then run kb checkin <path>"},
+					"run kb order scratch:notes/plan --last, then run kb checkin <path>"},
 			},
 			"list item that no command can name": {
 				files: map[string]string{rowPath(t, idA): "order: \"a0\"\ntags: [5]\n"},
@@ -261,12 +263,12 @@ func TestDoctorContent(t *testing.T) {
 			},
 			"no row": {
 				files: map[string]string{docC: "x"},
-				code:  CheckRowMissing, subject: "scratch:notes/third", fix: []string{"run kb order scratch:notes/third"},
+				code:  CheckRowMissing, subject: "scratch:notes/third", fix: []string{"run kb order scratch:notes/third --last, which writes its row"},
 			},
 			"equal order keys": {
 				files: map[string]string{docC: "x", rowPath(t, idC): row("a0")},
 				code:  CheckEqualOrderKeys, subject: "scratch:notes", problem: []string{"a0", "scratch:notes/plan", "scratch:notes/third"},
-				fix: []string{"order one of the documents again: run kb order scratch:notes/third"},
+				fix: []string{"order one of the documents again: run kb order --after scratch:notes/plan scratch:notes/third"},
 			},
 			"dangling relation": {
 				files: map[string]string{rowPath(t, idA): "order: \"a0\"\nrelated: [\"" + idC + "\", \"" + idC + "\", \"" + idB + "\"]\n"},
@@ -1326,10 +1328,97 @@ func TestDoctorSeveralEqualOrderKeys(t *testing.T) {
 		"notes/" + idC + "-third.md": "x", rowPath(t, idC): "order: \"a0\"\n", rowPath(t, idB): "order: \"a0\"\n",
 	})
 	fix := resultOf(t, doctorOf(t, s), CheckEqualOrderKeys).Fix
-	wantHolds(t, "fix", fix, "order these documents again, one at a time", "for scratch:notes/other, run kb order scratch:notes/other",
-		"for scratch:notes/third, run kb order scratch:notes/third")
-	if strings.Contains(fix, "kb order scratch:notes/plan") {
+	wantHolds(t, "fix", fix, "order these documents again, one at a time", "for scratch:notes/other, run kb order --after scratch:notes/plan scratch:notes/other",
+		"for scratch:notes/third, run kb order --after scratch:notes/other scratch:notes/third")
+	if strings.Contains(fix, "for scratch:notes/plan") {
 		t.Errorf("fix = %q, want the first document kept", fix)
+	}
+}
+
+// Running the order commands of the fixes as printed clears the results, and
+// keeps the documents in the order they were listed in.
+func TestDoctorOrderFixesClear(t *testing.T) {
+	order := regexp.MustCompile(`kb order (?:--after ([\w:/-]+) ([\w:/-]+)|([\w:/-]+) --last)`)
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		for name, tc := range map[string]struct {
+			keys     map[string]string
+			commands int
+		}{
+			"two equal keys":   {map[string]string{"a": "a0", "b": "a0", "c": "a1"}, 1},
+			"three equal keys": {map[string]string{"a": "a0", "b": "a0", "c": "a0", "d": "a1"}, 2},
+			"no valid keys":    {map[string]string{"a": "", "b": "!", "c": "", "d": "a0"}, 3},
+		} {
+			t.Run(name, func(t *testing.T) {
+				s, _, _ := b.orderStore(t, tc.keys)
+				before := listed(t, s)
+				commands := 0
+				for _, r := range doctorOf(t, s).Results() {
+					for _, m := range order.FindAllStringSubmatch(r.Fix, -1) {
+						commands++
+						doc, place := m[3], Place{Rank: RankLast}
+						if m[1] != "" {
+							doc, place = m[2], Place{Rank: RankAfter, Target: Input{Text: m[1]}}
+						}
+						if _, err := s.Order(t.Context(), Input{Text: doc}, place); err != nil {
+							t.Fatalf("%s: %v", m[0], err)
+						}
+					}
+				}
+				if commands != tc.commands {
+					t.Errorf("%d commands, want %d", commands, tc.commands)
+				}
+				wantCodes(t, doctorOf(t, s))
+				if after := listed(t, s); !slices.Equal(after, before) {
+					t.Errorf("listed = %v, want %v", after, before)
+				}
+			})
+		}
+	})
+}
+
+func TestDoctorOrderFixesWithoutAPosition(t *testing.T) {
+	s, _, _ := (&backend{}).orderStore(t, map[string]string{"a": "a0", "b": "a0", "c": "", "d": "!"})
+	s.settings.Vocabulary.OrderLast, s.settings.Vocabulary.OrderAfter = gitlock.Template{}, gitlock.Template{}
+	h := doctorOf(t, s)
+	wantHolds(t, "fix", resultOf(t, h, CheckEqualOrderKeys).Fix, "list scratch:notes/b just after scratch:notes/a")
+	for _, code := range []string{CheckRowMissing, CodeSchemaInvalid.String(), CheckEqualOrderKeys} {
+		fix := resultOf(t, h, code).Fix
+		if code != CheckEqualOrderKeys {
+			wantHolds(t, "fix", fix, "list the document last in its directory")
+		}
+		if strings.Contains(fix, "kb ") {
+			t.Errorf("fix = %q, want no command", fix)
+		}
+	}
+}
+
+func TestDoctorEqualOrderKeysAfterASharedID(t *testing.T) {
+	s, st := doctorStore(t, docformat.PolicyExclusive)
+	commitDocs(t, s, st, map[string]string{
+		"notes/" + idA + "-other.md": "x", "notes/plan.md": "x", rowPath(t, idB): "order: \"a0\"\n",
+	})
+	wantInOrder(t, resultOf(t, doctorOf(t, s), CheckEqualOrderKeys).Fix,
+		"settle the documents that share the id "+idA, "run kb order --after "+idA+" "+idB)
+}
+
+func TestDoctorQuotesCommittedNames(t *testing.T) {
+	for dir, want := range map[string]string{
+		"Bad Dir":              "'s:Bad Dir/e'",
+		"Bad $(touch pwned);x": "'s:Bad $(touch pwned);x/e'",
+		"it's":                 `'s:it'\''s/e'`,
+		"<value>":              "'s:<value>/e'",
+	} {
+		t.Run(dir, func(t *testing.T) {
+			b := &backend{}
+			s := b.stores(t)
+			s.settings.Vocabulary = kbVocabulary
+			st := b.init(t, s, "s", "")
+			commitDocs(t, s, st, map[string]string{dir + "/" + idA + "-e.md": "x"})
+			fix := resultOf(t, doctorOf(t, s), CheckRowMissing).Fix
+			if fix != "run kb order "+want+" --last, which writes its row" {
+				t.Errorf("fix = %q", fix)
+			}
+		})
 	}
 }
 
@@ -1387,7 +1476,7 @@ func TestDoctorFixesWithACheckout(t *testing.T) {
 		commitDocs(t, s, st, map[string]string{rowPath(t, idB): "order: \"a0\"\n"})
 		co := checkOut(t, s, "other")
 		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), CheckEqualOrderKeys).Fix,
-			condition+"run kb order scratch:notes/other, then run kb checkin "+co.Path+otherwise)
+			condition+"run kb order --after scratch:notes/plan scratch:notes/other, then run kb checkin "+co.Path+otherwise)
 	})
 	t.Run("duplicate id", func(t *testing.T) {
 		s, st := doctorStore(t, docformat.PolicyExclusive)
