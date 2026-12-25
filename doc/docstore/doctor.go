@@ -69,6 +69,9 @@ const (
 	CheckOldCheckout = "OLD_CHECKOUT"
 	// CheckStaleCheckout: a checkout on this machine lost its lock or its claim.
 	CheckStaleCheckout = "STALE_CHECKOUT"
+	// CheckMissingCheckout: a checkout on this machine has lost its document file,
+	// or its config.cue, and still blocks others.
+	CheckMissingCheckout = "MISSING_CHECKOUT"
 	// CheckIndexCorrupt: the index file is damaged.
 	CheckIndexCorrupt = "INDEX_CORRUPT"
 	// CheckIndexFilesystem: the index is on a filesystem that it cannot be used on.

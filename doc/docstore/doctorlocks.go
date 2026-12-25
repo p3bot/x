@@ -24,6 +24,10 @@ type foundCheckout struct {
 	rec record
 	// stale reports that it is known to have lost its lock or its claim.
 	stale bool
+	// missing reports that it finished starting and its file is gone.
+	missing bool
+	// left names what the directory of a missing one still holds.
+	left []string
 	// lock is the lock it holds, or nil when it holds none or that is not known.
 	lock *lockInfo
 }
@@ -64,11 +68,15 @@ func (e *exam) successor(rec record) *foundCheckout {
 	return e.holder(rec.ID, rec.Path)
 }
 
+func (e *exam) checkout(s *Stores, rec record) *checkout {
+	return &checkout{st: e.st, rec: rec, dir: s.layout.copyDir(e.st.Key, rec)}
+}
+
 // checkoutFile is the path that names a checkout in a result: its file, or its
 // directory when a result cannot hold the name of its file as it is. Commands
 // take either.
 func (d *doctor) checkoutFile(e *exam, rec record) string {
-	co := &checkout{st: e.st, rec: rec, dir: d.stores.layout.copyDir(e.st.Key, rec)}
+	co := e.checkout(d.stores, rec)
 	if file := co.file(); shown(file) == file {
 		return file
 	}
@@ -156,8 +164,9 @@ func (e *exam) judge(s *Stores, rec record, listed bool) {
 			lost = true
 		}
 	}
-	if lost {
-		// A checkout that just ended released its lock first.
+	_, found.missing, found.left = e.checkout(s, rec).locate()
+	if lost || found.missing {
+		// A checkout that just ended lost its lock and its files before its record.
 		if _, err := s.readRecord(e.st.Key, rec.name()); errors.Is(err, fs.ErrNotExist) {
 			return
 		}
@@ -211,29 +220,65 @@ func (d *doctor) releaseFix(e *exam, id string) string {
 	return steps(append(d.obstacles(e, ""), command(d.vocab.LockRelease, "force-release the lock of "+id, arg(id)))...)
 }
 
-// checkCheckouts reports each checkout that can no longer be checked in, and each
-// other one that is old.
+// checkCheckouts reports each checkout that cannot be checked in as it is, and
+// each other one that is old.
 func (d *doctor) checkCheckouts(e *exam) []CheckResult {
 	var out []CheckResult
 	for _, c := range e.checkouts {
 		file, age := d.checkoutFile(e, c.rec), d.stores.age(c.rec)
-		unfinished := ""
-		if c.rec.Base == "" {
-			unfinished = ", and it never finished starting, so its files are not whole"
+		files := ""
+		switch {
+		case c.rec.Base == "":
+			files = ", and it never finished starting, so its files are not whole"
+		case c.missing:
+			files = ", and its file is gone"
+			if len(c.left) > 0 {
+				files = ", and it has no file of that name, but its directory still holds " + shownNames(c.left)
+			}
 		}
 		switch {
 		case c.stale:
 			out = append(out, warning(CheckStaleCheckout, e.checkoutSubject(c.rec),
-				"the checkout at "+file+" lost its lock, or another checkout took its place"+unfinished, d.staleFix(e, c.rec, file)))
+				"the checkout at "+file+" lost its lock, or another checkout took its place"+files, d.staleFix(e, c, file)))
+		case c.missing:
+			problem := "the file of the checkout at " + file + " is gone"
+			if len(c.left) > 0 {
+				problem = "the checkout at " + file + " has no file of that name, but its directory still holds " + shownNames(c.left)
+			}
+			if c.rec.Kind == kindNew {
+				problem += ", and its text was never checked in"
+			}
+			if c.lock != nil {
+				problem += "; the checkout still has its lock, " + heldBy(*c.lock)
+			}
+			subject := e.checkoutSubject(c.rec)
+			out = append(out, warning(CheckMissingCheckout, subject, problem, ifHeld(subject, file, d.missingAction(e, c, file))))
 		case d.isOld(age):
 			problem := "the checkout at " + file + " is " + duration.Format(age) + " old"
 			if c.lock != nil {
 				problem += ", with its lock " + heldBy(*c.lock)
 			}
-			out = append(out, warning(CheckOldCheckout, e.checkoutSubject(c.rec), problem+unfinished, d.oldFix(e, c.rec, file)))
+			out = append(out, warning(CheckOldCheckout, e.checkoutSubject(c.rec), problem+files, d.oldFix(e, c.rec, file)))
 		}
 	}
 	return out
+}
+
+// missingAction is what the holder of a checkout whose file is gone can do.
+func (d *doctor) missingAction(e *exam, c foundCheckout, file string) string {
+	action := e.checkout(d.stores, c.rec).restoreOr(c.left, command(d.vocab.Discard, "discard the checkout", arg(file)))
+	if c.rec.StagedRow != "" {
+		action += ", which also drops the metadata staged in it"
+	}
+	return action
+}
+
+func shownNames(names []string) string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = shown(name)
+	}
+	return strings.Join(out, ", ")
 }
 
 func (e *exam) checkoutSubject(rec record) string {
@@ -281,8 +326,7 @@ func (d *doctor) oldFix(e *exam, rec record, file string) string {
 // newNameTaken reports that checking in a new document would be refused because
 // another file in its directory already has the name of the file in the checkout.
 func (d *doctor) newNameTaken(e *exam, rec record) bool {
-	co := &checkout{st: e.st, rec: rec, dir: d.stores.layout.copyDir(e.st.Key, rec)}
-	base := filepath.Base(co.file())
+	base := filepath.Base(e.checkout(d.stores, rec).file())
 	c := docformat.Classify(base)
 	name := c.Name
 	if c.Class != docformat.ClassDocument {
@@ -314,17 +358,22 @@ func (e *exam) fileOf(rec record) (viewFile, bool) {
 
 // staleFix keeps the edit of a checkout, which exists nowhere else, before it is
 // discarded.
-func (d *doctor) staleFix(e *exam, rec record, file string) string {
+func (d *doctor) staleFix(e *exam, c foundCheckout, file string) string {
+	rec := c.rec
 	discard := command(d.vocab.Discard, "discard it", arg(file))
 	staged, ok := d.stagedNote(e, rec, false)
 	if !ok {
 		return staged.note
 	}
-	if rec.Base == "" {
-		if staged.note != "" {
-			return steps(staged.note, "report it to the user", discard)
+	if rec.Base == "" || c.missing {
+		var before []string
+		if len(c.left) > 0 {
+			before = append(before, e.checkout(d.stores, rec).copyOut())
 		}
-		return discard
+		if staged.note != "" {
+			before = append(before, staged.note, "report it to the user")
+		}
+		return steps(append(before, discard)...)
 	}
 	see := command(d.vocab.Diff, "compare it with its base", arg(file)) + " to see its edit"
 	if staged.note != "" {

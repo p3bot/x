@@ -456,27 +456,51 @@ func resolveExisting(p string) string {
 // file is the path of the checkout's document or config file, or its directory
 // while there may be none.
 func (co *checkout) file() string {
+	file, _, _ := co.locate()
+	return file
+}
+
+// locate returns file's path, and whether a checkout that finished starting has
+// no such file. left then names what its directory still holds, which can be the
+// document under a name that is not its own. A failure to look is not a missing
+// file. Unless the caller holds the store's lock, the checkout may be ending,
+// which removes its record last.
+func (co *checkout) locate() (file string, missing bool, left []string) {
 	if co.rec.Base == "" {
-		return co.dir
+		return co.dir, false, nil
 	}
-	file := filepath.Join(co.dir, path.Base(co.rec.Path))
-	if co.rec.Kind != kindNew && co.rec.Kind != kindUnregistered {
-		return file
+	file = filepath.Join(co.dir, path.Base(co.rec.Path))
+	if _, err := os.Lstat(file); !errors.Is(err, fs.ErrNotExist) {
+		return file, false, nil
 	}
-	if _, err := os.Lstat(file); err == nil {
-		return file
-	}
-	// The holder may have renamed a document that has no committed name.
+	// The holder, or a pending rebase, may have renamed the document.
 	entries, err := os.ReadDir(co.dir)
 	if err != nil {
-		return file
+		return file, errors.Is(err, fs.ErrNotExist), nil
 	}
 	for _, e := range entries {
 		if c := docformat.Classify(e.Name()); c.Class == docformat.ClassDocument && c.ID == co.rec.ID {
-			return filepath.Join(co.dir, e.Name())
+			return filepath.Join(co.dir, e.Name()), false, nil
 		}
+		left = append(left, e.Name())
 	}
-	return file
+	return file, true, left
+}
+
+// restoreOr is how to settle a checkout whose file is missing: get the file back,
+// or discard, once nothing that is left, as locate found it, is still needed.
+func (co *checkout) restoreOr(left []string, discard string) string {
+	name := shown(path.Base(co.rec.Path))
+	if len(left) == 0 {
+		return "restore " + name + ", or " + discard
+	}
+	return "rename the document back to " + name + " if it is one of the files left in " + co.dir +
+		", or restore it, or " + co.copyOut() + ", then " + discard
+}
+
+// copyOut is the step that keeps what a discard would delete.
+func (co *checkout) copyOut() string {
+	return "copy out any file in " + co.dir + " that is still needed"
 }
 
 // end removes a checkout whose lock is settled, and returns what it had staged

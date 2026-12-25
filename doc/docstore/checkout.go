@@ -555,8 +555,12 @@ type CheckoutStatus struct {
 	// Unfinished reports a checkout that died while starting. Its files are not
 	// whole, and Path is its directory.
 	Unfinished bool
-	Started    time.Time
-	Age        time.Duration
+	// Missing reports a checkout that finished starting and has lost its document
+	// file, or its config.cue. Path is where the file was. The checkout blocks
+	// others as before, and may be Stale too.
+	Missing bool
+	Started time.Time
+	Age     time.Duration
 }
 
 // ListCheckouts returns every checkout on this machine, of documents and of
@@ -582,8 +586,15 @@ func (s *Stores) ListCheckouts(ctx context.Context) ([]CheckoutStatus, error) {
 				}
 				stale, err = false, fmt.Errorf("store %s: %w", st.AddressName, err)
 			}
+			co := s.checkout(reg, st, rec)
+			_, missing, _ := co.locate()
+			if missing {
+				if _, err := s.readRecord(st.Key, rec.name()); errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+			}
 			out = append(out, CheckoutStatus{
-				CheckoutInfo: s.checkout(reg, st, rec).info(), Stale: stale, StaleErr: err, Unfinished: rec.Base == "",
+				CheckoutInfo: co.info(), Stale: stale, StaleErr: err, Unfinished: rec.Base == "", Missing: missing,
 				Started: rec.Started, Age: s.age(rec),
 			})
 		}

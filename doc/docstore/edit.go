@@ -243,7 +243,8 @@ func (s *Stores) errUnfinished(co *checkout) *fault.Error {
 
 func (s *Stores) errDocumentMissing(co *checkout) *fault.Error {
 	v := s.settings.Vocabulary
-	fix := "restore " + path.Base(co.rec.Path) + ", or " + command(v.Discard, "discard the checkout", arg(co.dir))
+	_, _, left := co.locate()
+	fix := co.restoreOr(left, command(v.Discard, "discard the checkout", arg(co.dir)))
 	// Only a document that the head holds can be deleted.
 	if co.rec.Kind == kindDocument || co.rec.Kind == kindUnregistered {
 		fix += ", and then " + command(v.Delete, "delete the document", arg(co.label())) + " if the document should go"
