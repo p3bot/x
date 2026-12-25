@@ -10,9 +10,10 @@
 // Discard drops it. Both take the checkout's path, never an address, so that a
 // session can end only the checkout it was given.
 //
-// Every consumer on one machine, kb and tk included, must use one Layout. A
-// document has at most one live checkout per machine, and that holds only
-// across processes that share one set of checkout claims.
+// Tools that use one Layout share its stores, and a document has at most one
+// live checkout among them. Tools with separate Layouts are to each other as
+// separate machines: a hosted store's locks hold between them, and neither sees
+// the other's local stores. Layouts must not share only some directories.
 //
 // Results are data. Anything worth telling a user besides the result is a
 // field of it, never text, and a failed operation that still has a result

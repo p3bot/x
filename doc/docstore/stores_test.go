@@ -445,7 +445,7 @@ func TestTwoStoresOfOneName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := filepath.Join(s.layout.AgentRoot, "kb", "reads", st.Key, idA, idA+"-att-diagram.png"); att.Path != want {
+		if want := filepath.Join(s.layout.AgentRoot, "reads", st.Key, idA, idA+"-att-diagram.png"); att.Path != want {
 			t.Errorf("attachment path = %s, want %s", att.Path, want)
 		}
 		if b, err := os.ReadFile(att.Path); err != nil || string(b) != "image of "+st.Key {

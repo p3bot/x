@@ -196,22 +196,27 @@ func TestDeadlineBoundsTheLockWaits(t *testing.T) {
 func TestDefaultLayout(t *testing.T) {
 	home := t.TempDir()
 	env := xdg.Env{HomeDir: func() (string, error) { return home, nil }}
-	got, err := DefaultLayout(env)
+	got, err := DefaultLayout(env, "tool")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Layout{
-		Config:    filepath.Join(home, ".config", "kb"),
-		Data:      filepath.Join(home, ".local", "share", "kb"),
-		State:     filepath.Join(home, ".local", "state", "kb"),
-		Cache:     filepath.Join(home, ".cache", "kb"),
-		AgentRoot: filepath.Join(home, ".agents", "p3bot"),
+		Config:    filepath.Join(home, ".config", "tool"),
+		Data:      filepath.Join(home, ".local", "share", "tool"),
+		State:     filepath.Join(home, ".local", "state", "tool"),
+		Cache:     filepath.Join(home, ".cache", "tool"),
+		AgentRoot: filepath.Join(home, ".agents", "p3bot", "tool"),
 	}
 	if got != want {
 		t.Errorf("DefaultLayout = %+v, want %+v", got, want)
 	}
-	_, err = DefaultLayout(xdg.Env{})
+	_, err = DefaultLayout(xdg.Env{}, "tool")
 	wantCode(t, err, "CONFIG_INVALID", 78)
+	for _, name := range []string{"", "..", "a/b"} {
+		if l, err := DefaultLayout(env, name); err == nil {
+			t.Errorf("DefaultLayout accepted the name %q as %+v", name, l)
+		}
+	}
 }
 
 func TestNewRefusesARelativeLayout(t *testing.T) {

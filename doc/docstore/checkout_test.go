@@ -243,7 +243,7 @@ func TestCheckoutAndCheckin(t *testing.T) {
 				})
 				base := tipOf(t, s, st)
 				co := checkOut(t, s, "plan")
-				wantDir := filepath.Join(s.layout.AgentRoot, "kb", "checkouts", st.Key, idA, co.Ckid)
+				wantDir := filepath.Join(s.layout.AgentRoot, "checkouts", st.Key, idA, co.Ckid)
 				if co.Path != filepath.Join(wantDir, idA+"-plan.md") || co.Base != base || co.Policy != policy ||
 					co.Address.String() != "scratch:notes/plan" || !co.ByFragment || co.New || co.Config {
 					t.Errorf("checkout = %+v", co)

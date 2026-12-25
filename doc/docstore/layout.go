@@ -25,10 +25,11 @@ type Layout struct {
 	AgentRoot string
 }
 
-// DefaultLayout returns the Layout every p3bot tool shares: kb's XDG
-// directories, and .agents/p3bot in the home directory as the agent root.
-func DefaultLayout(env xdg.Env) (Layout, error) {
-	dirs, err := xdg.New("kb", env)
+// DefaultLayout returns the Layout called name, which must be a single path
+// element: its XDG directories, and .agents/p3bot/<name> in the home directory
+// as the agent root. Tools that pass one name share its stores.
+func DefaultLayout(env xdg.Env, name string) (Layout, error) {
+	dirs, err := xdg.New(name, env)
 	if err != nil {
 		return Layout{}, err
 	}
@@ -46,7 +47,7 @@ func DefaultLayout(env xdg.Env) (Layout, error) {
 		return Layout{}, fault.CodeConfigInvalid.New("cannot locate the agent root: "+err.Error(),
 			"set the home directory environment variable to an absolute path").WithCause(err)
 	}
-	l.AgentRoot = filepath.Join(home, ".agents", "p3bot")
+	l.AgentRoot = filepath.Join(home, ".agents", "p3bot", name)
 	return l, nil
 }
 
@@ -122,13 +123,13 @@ func (l Layout) scratchDir(key string) string { return filepath.Join(l.recordsDi
 
 // copiesRoot holds the copies of every store's checkouts, as
 // <store key>/<id or .config>/<ckid>.
-func (l Layout) copiesRoot() string { return filepath.Join(l.AgentRoot, "kb", "checkouts") }
+func (l Layout) copiesRoot() string { return filepath.Join(l.AgentRoot, "checkouts") }
 
 func (l Layout) copyDir(key string, rec record) string {
 	return filepath.Join(l.copiesRoot(), key, rec.subject(), rec.Ckid)
 }
 
 // readsRoot holds the files copied out of every store for reading.
-func (l Layout) readsRoot() string { return filepath.Join(l.AgentRoot, "kb", "reads") }
+func (l Layout) readsRoot() string { return filepath.Join(l.AgentRoot, "reads") }
 
 func (l Layout) readsDir(key string) string { return filepath.Join(l.readsRoot(), key) }
