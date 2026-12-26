@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/p3bot/x/clikit/duration"
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/filelock"
 	"github.com/p3bot/x/clikit/namematch"
@@ -326,12 +327,34 @@ func (ses *session) resolve(ctx context.Context, q query) (Resolution, error) {
 		if q.accept == AcceptExact {
 			message = fmt.Sprintf("no document has the address, id, or alias %q", q.Text)
 		}
-		return Resolution{}, fault.CodeNotFound.New(message, ses.stores.settings.Vocabulary.findFix())
+		return Resolution{}, fault.CodeNotFound.New(message, ses.orSync(ses.stores.settings.Vocabulary.findFix(), ses.covered...))
 	case 1:
 		d := found[0]
 		return Resolution{Store: d.Store, Address: d.Address, Document: &d, ByFragment: byFragment}, nil
 	}
 	return Resolution{}, ambiguous(q.Text, q.Remote, found)
+}
+
+// orSync adds to the fix of a lookup that found nothing in stores a sync of each
+// that the read served from its clone without asking the host. A store that
+// failed to reach its host's head is left to its notice, which has the cause.
+func (ses *session) orSync(fix string, stores ...Store) string {
+	var syncs []string
+	for _, st := range stores {
+		last, unasked := ses.rd.unasked[st.Key]
+		if _, failed := ses.rd.causes[st.Key]; !unasked || failed {
+			continue
+		}
+		// A sync just now is 1s ago, since an age of zero reads as no time at all.
+		age := max(ses.stores.now().Sub(last), time.Second)
+		syncs = append(syncs, fmt.Sprintf("store %s last synced %s ago, %s",
+			st.AddressName, duration.Format(age), ses.stores.settings.Vocabulary.syncFix(st)))
+	}
+	if len(syncs) == 0 {
+		return fix
+	}
+	return fix + "; if another machine may have added or changed it since the last sync, sync the store and run the command again: " +
+		strings.Join(syncs, "; ")
 }
 
 // exact returns the documents with q's address, or its id, or its alias.
@@ -493,7 +516,7 @@ func (s *Stores) ResolveIDPrefix(ctx context.Context, dir, prefix string) (Resol
 			return err
 		case len(found) == 0:
 			return fault.CodeNotFound.New(fmt.Sprintf("no document in %s has an id starting with %q", addr, prefix),
-				s.settings.Vocabulary.findFix())
+				ses.orSync(s.settings.Vocabulary.findFix(), ses.covered...))
 		case len(found) > 1:
 			return ambiguous(prefix, "", found)
 		}

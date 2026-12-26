@@ -152,7 +152,7 @@ func (ses *session) attachment(ctx context.Context, res Resolution, name string)
 		return *found, nil
 	}
 	missing := fault.CodeNotFound.New(fmt.Sprintf("%s has no attachment %q", documentLabel(*doc), name),
-		"name an attachment with its extension, without the document's id")
+		ses.orSync("name an attachment with its extension, without the document's id", res.Store))
 	if len(names) == 0 {
 		return docindex.Attachment{}, missing
 	}

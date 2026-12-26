@@ -113,6 +113,9 @@ func (s *Stores) bringHead(ctx context.Context, rd *reading, st Store) (branchHe
 	if st.hosted() {
 		synced, err := s.syncClone(ctx, st, 0)
 		rd.moved(synced.Store, synced.MovedFrom)
+		if err == nil {
+			rd.synced(st)
+		}
 		return branchHead{ref: synced.Branch, head: synced.Head}, err
 	}
 	r := s.repo(st)

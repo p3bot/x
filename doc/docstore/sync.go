@@ -566,12 +566,14 @@ func (s *Stores) dropIndexedWrite(ctx context.Context, st Store, head string) er
 
 // syncDue reports whether a read must sync a hosted store first: when its last
 // sync is as old as its TTL, or the clone's branch lacks this machine's own write.
-func (s *Stores) syncDue(ctx context.Context, reg registry, st Store) (due bool, err error) {
+// It also returns when that last sync was, or zero for never.
+func (s *Stores) syncDue(ctx context.Context, reg registry, st Store) (last time.Time, due bool, err error) {
 	err = s.withStore(ctx, st.Key, func() error {
 		rec, err := s.readSync(st.Key)
 		if err != nil {
 			return err
 		}
+		last = rec.Synced
 		age := s.now().Sub(rec.Synced)
 		if rec.Synced.IsZero() || age < 0 || age >= s.settings.syncTTL(s.settings.store(reg, st)) {
 			due = true
@@ -589,7 +591,7 @@ func (s *Stores) syncDue(ctx context.Context, reg registry, st Store) (due bool,
 		due = !contains
 		return err
 	})
-	return due, err
+	return last, due, err
 }
 
 // Notice says what an operation found of a hosted store that its caller is to
@@ -632,6 +634,10 @@ type OwnWrite struct {
 type reading struct {
 	// tried is the stores whose sync is no longer due in this read.
 	tried map[string]bool
+	// unasked is when each store, by key, last synced, for those served from the
+	// clone because no sync was due. A store that the operation then syncs is
+	// removed.
+	unasked map[string]time.Time
 	// causes is why each store was served without reaching its host's head.
 	causes map[string]error
 	// spared is the blobs, by store key, that the read does without.
@@ -647,7 +653,7 @@ type reading struct {
 
 func newReading() *reading {
 	return &reading{
-		tried: map[string]bool{}, causes: map[string]error{},
+		tried: map[string]bool{}, unasked: map[string]time.Time{}, causes: map[string]error{},
 		spared: map[string]map[string]bool{}, unreached: map[string]error{}, replaced: map[string]error{},
 	}
 }
@@ -681,6 +687,14 @@ func (rd *reading) unavailable(st Store) error {
 		return &fetchError{cause}
 	}
 	return nil
+}
+
+// synced records that the operation synced a store after a lookup had served it
+// from its clone.
+func (rd *reading) synced(st Store) {
+	if rd != nil {
+		delete(rd.unasked, st.Key)
+	}
 }
 
 // moved adds the notice of a store whose repository moved from the address from,
@@ -723,9 +737,13 @@ func (rd *reading) syncFirst(ctx context.Context, s *Stores, reg registry, st St
 		return nil
 	}
 	rd.tried[st.Key] = true
-	due, err := s.syncDue(ctx, reg, st)
-	if err != nil || !due {
+	last, due, err := s.syncDue(ctx, reg, st)
+	if err != nil {
 		return err
+	}
+	if !due {
+		rd.unasked[st.Key] = last
+		return nil
 	}
 	if cause, ok := rd.unreached[st.Repo.Host]; ok {
 		rd.fail(st.Key, cause)

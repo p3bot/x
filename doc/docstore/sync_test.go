@@ -13,6 +13,7 @@ import (
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/git/githost"
+	"github.com/p3bot/x/git/gitlock"
 	"github.com/p3bot/x/internal/gittest"
 )
 
@@ -941,4 +942,125 @@ func TestReadWaitsOnceForAHostThatHangs(t *testing.T) {
 		t.Errorf("the host was asked for %d repositories, want one before it was known to hang", asked)
 	}
 	fetches.want(t, "a read of a host that hangs")
+}
+
+func TestNotFoundOffersASyncOfWhatWasNotAsked(t *testing.T) {
+	const find = "run kb search <terms>, or run kb list, to find its address"
+	const since = "; if another machine may have added or changed it since the last sync, sync the store and run the command again: "
+
+	lookups := map[string]func(*Stores) error{
+		"find": func(s *Stores) error {
+			_, err := s.Resolve(t.Context(), Input{Text: "team:new"}, AcceptFind)
+			return err
+		},
+		"exact": func(s *Stores) error {
+			_, err := s.Resolve(t.Context(), Input{Text: "team:new"}, AcceptExact)
+			return err
+		},
+		"prefix": func(s *Stores) error {
+			_, err := s.ResolveIDPrefix(t.Context(), "team:", idB[:4])
+			return err
+		},
+	}
+	wantFix := func(t *testing.T, err error, want string) {
+		t.Helper()
+		if p := wantCode(t, err, "NOT_FOUND", 3); p.Fix != want {
+			t.Errorf("fix = %q\nwant  %q", p.Fix, want)
+		}
+	}
+	for name, lookup := range lookups {
+		t.Run(name, func(t *testing.T) {
+			b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
+			clock.add(3 * time.Minute)
+			wantFix(t, lookup(s), find+since+"store team last synced 3m ago, run kb sync team")
+
+			s.settings.Vocabulary.Sync = gitlock.Template{}
+			wantFix(t, lookup(s), find+since+"store team last synced 3m ago, sync store team")
+			s.settings.Vocabulary = kbVocabulary
+
+			syncAll(t, s, "team")
+			wantFix(t, lookup(s), find+since+"store team last synced 1s ago, run kb sync team")
+
+			clock.add(DefaultSyncTTL)
+			wantFix(t, lookup(s), find)
+
+			clock.add(DefaultSyncTTL)
+			b.down(true)
+			err := lookup(s)
+			wantFix(t, err, find)
+			wantNotice(t, noticesOf(t, err), st, clock.now().Add(-DefaultSyncTTL), "")
+			b.down(false)
+
+			hostCommit(t, b, st, map[string]string{idB + "-new.md": "new\n"})
+			syncAll(t, s, "team")
+			if err := lookup(s); err != nil {
+				t.Errorf("after a sync: %v", err)
+			}
+		})
+	}
+
+	t.Run("content that cannot be fetched", func(t *testing.T) {
+		b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
+		hostCommit(t, b, st, map[string]string{idB + "-new.md": "new\n"})
+		lost := b.blobs(t, s, st, idB+"-new.md")
+		s.hook(hooks{fetch: func(ids []string, call func() error) error {
+			if slices.Contains(ids, lost[0]) {
+				return errors.New("unreachable")
+			}
+			return call()
+		}})
+		clock.add(time.Minute)
+		if out := syncAll(t, s, "team"); out[0].Err == nil || !out[0].LastSync.Equal(clock.now()) {
+			t.Fatalf("Sync = %+v, want an error and the new sync time", out)
+		}
+		_, err := s.Resolve(t.Context(), Input{Text: "team:new"}, AcceptFind)
+		wantFix(t, err, find)
+		wantNotice(t, noticesOf(t, err), st, clock.now(), "")
+	})
+
+	t.Run("an attachment", func(t *testing.T) {
+		const name = "name an attachment with its extension, without the document's id"
+		b, s, _, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
+		b.init(t, s, "work", "")
+		clock.add(time.Minute)
+		// The id is looked up in both stores, and only the document's own can have the file.
+		_, err := s.GetAttachment(t.Context(), Input{Text: idA}, "flow.png")
+		wantFix(t, err, name+since+"store team last synced 1m ago, run kb sync team")
+		clock.add(DefaultSyncTTL)
+		_, err = s.GetAttachment(t.Context(), Input{Text: idA}, "flow.png")
+		wantFix(t, err, name)
+	})
+
+	t.Run("several stores", func(t *testing.T) {
+		b, s, _, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
+		clock.add(time.Minute)
+		b.init(t, s, "work", "")
+		if _, err := s.InitLocal(t.Context(), NewLocalStore{Name: "scratch"}); err != nil {
+			t.Fatal(err)
+		}
+		clock.add(time.Minute)
+		_, err := s.Resolve(t.Context(), Input{Text: "nothere"}, AcceptFind)
+		wantFix(t, err, find+since+"store team last synced 2m ago, run kb sync team; store work last synced 1m ago, run kb sync work")
+		_, err = s.Resolve(t.Context(), Input{Text: "scratch:nothere"}, AcceptFind)
+		wantFix(t, err, find)
+	})
+
+	t.Run("a write that synced the store", func(t *testing.T) {
+		b, s, _, clock := syncedStore(t, map[string]string{
+			planFile:     "plan\n",
+			"config.cue": configWith("team", docformat.PolicyOptimistic, "related: {type: \"relation\"}"),
+		})
+		b.init(t, s, "work", "")
+		doc := Input{Text: "team:notes/plan"}
+		clock.add(time.Minute)
+		_, err := s.MetaAdd(t.Context(), doc, "related", "team:nothere")
+		wantFix(t, err, find)
+		clock.add(time.Minute)
+		_, err = s.Order(t.Context(), doc, Place{Rank: RankBefore, Target: Input{Text: "team:nothere"}})
+		wantFix(t, err, find)
+		clock.add(time.Minute)
+		// An id is looked up in both stores, and the write synced only the document's.
+		_, err = s.MetaAdd(t.Context(), doc, "related", idB)
+		wantFix(t, err, find+since+"store work last synced 3m ago, run kb sync work")
+	})
 }
