@@ -361,11 +361,13 @@ func TestHostedCheckinWhoseOutcomeIsUnknown(t *testing.T) {
 	}
 }
 
+// cappedConfig is the config.cue of the store hostedTeam makes, with a size cap.
+func cappedConfig(policy docformat.Policy, size string) string {
+	return "size_cap: \"" + size + "\"\n" + configWith("team", policy, testFields)
+}
+
 func TestHostedSizeCapIsJudgedAtTheHead(t *testing.T) {
-	capped := func(size string) string {
-		return "size_cap: \"" + size + "\"\n" + configWith("team", docformat.PolicyExclusive, testFields)
-	}
-	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, map[string]string{docformat.ConfigFile: capped("1KiB")})
+	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, map[string]string{docformat.ConfigFile: cappedConfig(docformat.PolicyExclusive, "1KiB")})
 	co := checkOut(t, s, "team:notes/plan")
 	big := filepath.Join(t.TempDir(), "big.txt")
 	writeFile(t, big, strings.Repeat("b", 2000))
@@ -374,7 +376,7 @@ func TestHostedSizeCapIsJudgedAtTheHead(t *testing.T) {
 
 	_, err := s.Attach(t.Context(), co.Path, big, "")
 	wantCode(t, err, "TOO_LARGE", 2)
-	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: capped("4KiB")})
+	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: cappedConfig(docformat.PolicyExclusive, "4KiB")})
 	if _, err := s.Attach(t.Context(), co.Path, big, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -389,11 +391,11 @@ func TestHostedSizeCapIsJudgedAtTheHead(t *testing.T) {
 	}
 
 	// A file put in the checkout is judged at the head too.
-	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: capped("1KiB")})
+	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: cappedConfig(docformat.PolicyExclusive, "1KiB")})
 	co = checkOut(t, s, "team:notes/plan")
 	writeFile(t, filepath.Join(filepath.Dir(co.Path), idA+"-att-bigger.txt"), strings.Repeat("c", 3000))
 	refuseCheckin(t, s, st, co.Path, "TOO_LARGE", 2, "")
-	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: capped("4KiB")})
+	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: cappedConfig(docformat.PolicyExclusive, "4KiB")})
 	checkIn(t, s, co.Path)
 	if got := committed(t, s, st, "notes/"+idA+"-att-bigger.txt"); len(got) != 3000 {
 		t.Errorf("bigger attachment holds %d bytes", len(got))
@@ -602,9 +604,6 @@ func TestHostedCreateWithMetadataBringsTheHeadInOnce(t *testing.T) {
 // A size cap that could not be read from the host is the clone's, and the
 // refusal says why.
 func TestHostedSizeCapThatCouldNotBeRead(t *testing.T) {
-	capped := func(size string) string {
-		return "size_cap: \"" + size + "\"\n" + configWith("team", docformat.PolicyOptimistic, testFields)
-	}
 	for name, tc := range map[string]struct {
 		cut  func(*backend, *Stores)
 		want string
@@ -613,9 +612,9 @@ func TestHostedSizeCapThatCouldNotBeRead(t *testing.T) {
 		"no token":  {func(_ *backend, s *Stores) { s.gitHub.Env = githost.Env{} }, "GITHUB_TOKEN"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, map[string]string{docformat.ConfigFile: capped("1KiB")})
+			b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, map[string]string{docformat.ConfigFile: cappedConfig(docformat.PolicyOptimistic, "1KiB")})
 			co := checkOut(t, s, "team:notes/plan")
-			hostCommit(t, b, st, map[string]string{docformat.ConfigFile: capped("4KiB")})
+			hostCommit(t, b, st, map[string]string{docformat.ConfigFile: cappedConfig(docformat.PolicyOptimistic, "4KiB")})
 			big := filepath.Join(t.TempDir(), "big.txt")
 			writeFile(t, big, strings.Repeat("b", 2000))
 			tc.cut(b, s)

@@ -42,6 +42,10 @@ type Attached struct {
 // directory, names. name is the attachment's name, or empty for source's own;
 // either is normalised. Attach only adds: a different file under that name is
 // NAME_TAKEN.
+//
+// source can be a pipe. When ctx ends while it is being opened or read, Attach
+// returns at once and attaches nothing, but a goroutine that is blocked on it can
+// stay until a writer opens the pipe, writes to it, or closes it.
 func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, error) {
 	co, err := s.openCheckout(ctx, p)
 	if err != nil {
@@ -114,32 +118,44 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 // head. A file over it is judged again at the head of a hosted store's host,
 // which the checkin enforces the cap at, as an old clone would refuse it on every
 // try. With the host down, the clone's cap stands.
-func (s *Stores) readAttachment(ctx context.Context, st Store, source string) ([]byte, error) {
-	read := func() ([]byte, error) {
-		var cfg docformat.Config
-		err := s.withStore(ctx, st.Key, func() error {
-			head, err := s.repo(st).head(ctx)
-			if err != nil {
-				return fmt.Errorf("store %s: %w", st.AddressName, err)
-			}
-			src, err := s.config(ctx, st, head)
-			if err == nil {
-				cfg, err = s.decodeConfig(st, src)
-			}
-			return err
-		})
+func (s *Stores) readAttachment(ctx context.Context, st Store, source string) (_ []byte, err error) {
+	sizeCap, err := s.attachmentCap(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	f, err := openSource(ctx, source)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = join(err, f.Close()) }()
+	name := filepath.Base(source)
+	data, err := readSource(ctx, f, name, sizeCap)
+	raised, err := s.raisedCap(ctx, nil, st, err)
+	if !raised {
+		return data, err
+	}
+	if sizeCap, err = s.attachmentCap(ctx, st); err != nil {
+		return nil, err
+	}
+	// A pipe gives its bytes only once, so this goes on from those already read.
+	return readSource(ctx, io.MultiReader(bytes.NewReader(data), f), name, sizeCap)
+}
+
+// attachmentCap is the size cap at the head of the store's clone.
+func (s *Stores) attachmentCap(ctx context.Context, st Store) (int64, error) {
+	var cfg docformat.Config
+	err := s.withStore(ctx, st.Key, func() error {
+		head, err := s.repo(st).head(ctx)
 		if err != nil {
-			return nil, err
+			return fmt.Errorf("store %s: %w", st.AddressName, err)
 		}
-		return readSource(source, cfg.SizeCap)
-	}
-	data, err := read()
-	if raised, capErr := s.raisedCap(ctx, nil, st, err); raised {
-		data, err = read()
-	} else {
-		err = capErr
-	}
-	return data, err
+		src, err := s.config(ctx, st, head)
+		if err == nil {
+			cfg, err = s.decodeConfig(st, src)
+		}
+		return err
+	})
+	return cfg.SizeCap, err
 }
 
 func (v Vocabulary) attachNameFix() string {
@@ -149,26 +165,32 @@ func (v Vocabulary) attachNameFix() string {
 	return "give the attachment another name with " + v.AttachNameFlag + " <name>.<extension>"
 }
 
-// readSource reads a file to attach, and no more of it than the cap allows.
-func readSource(source string, sizeCap int64) (_ []byte, err error) {
-	f, err := os.Open(source)
+// openSource opens a file to attach, or returns the cause of ctx when that ends
+// first.
+func openSource(ctx context.Context, source string) (*os.File, error) {
+	f, err := untilDone(ctx, func() (*os.File, error) { return os.Open(source) }, func(f *os.File) { _ = f.Close() })
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fault.CodeNotFound.New(fmt.Sprintf("there is no file %s to attach", source), "check the path of the file")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("docstore: read attachment: %w", err)
 	}
-	defer func() { err = join(err, f.Close()) }()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("docstore: read attachment: %w", err)
+		return nil, join(fmt.Errorf("docstore: read attachment: %w", err), f.Close())
 	}
 	if info.IsDir() {
-		return nil, invalidArgument(fmt.Sprintf("%s is a directory", source), "attach one file at a time")
+		return nil, join(invalidArgument(fmt.Sprintf("%s is a directory", source), "attach one file at a time"), f.Close())
 	}
-	data, err := readAtMost(f, filepath.Base(source), sizeCap, sizeCap)
+	return f, nil
+}
+
+// readSource reads a file to attach as readAtMost does, or returns the cause of
+// ctx when that ends first.
+func readSource(ctx context.Context, r io.Reader, name string, sizeCap int64) ([]byte, error) {
+	data, err := untilDone(ctx, func() ([]byte, error) { return readAtMost(r, name, sizeCap, sizeCap) }, nil)
 	if _, ok := errors.AsType[*fault.Error](err); ok {
-		return nil, err
+		return data, err
 	}
 	if err != nil {
 		return nil, fmt.Errorf("docstore: read attachment: %w", err)
@@ -176,15 +198,44 @@ func readSource(source string, sizeCap int64) (_ []byte, err error) {
 	return data, nil
 }
 
+// untilDone returns what work returns, or the cause of ctx when that ends first.
+// Opening or reading a pipe cannot always be stopped, so work is then left to
+// end on its own, and discard, unless nil, is given what it returns with no error.
+func untilDone[T any](ctx context.Context, work func() (T, error), discard func(T)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	// Unbuffered, so that a result is either received or discarded.
+	done := make(chan result)
+	go func() {
+		value, err := work()
+		select {
+		case done <- result{value, err}:
+		case <-ctx.Done():
+			if err == nil && discard != nil {
+				discard(value)
+			}
+		}
+	}()
+	select {
+	case got := <-done:
+		return got.value, got.err
+	case <-ctx.Done():
+		var none T
+		return none, context.Cause(ctx)
+	}
+}
+
 // readAtMost reads at most one byte more than limit. A longer read is TOO_LARGE
-// for name, and the message names sizeCap, the store's cap.
+// for name, with what was read, and the message names sizeCap, the store's cap.
 func readAtMost(r io.Reader, name string, limit, sizeCap int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, errTooLarge(name, sizeCap)
+		return data, errTooLarge(name, sizeCap)
 	}
 	return data, nil
 }
