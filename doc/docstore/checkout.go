@@ -131,8 +131,9 @@ func (s *Stores) CheckoutConfig(ctx context.Context, store string) (Checkout, er
 
 // Create starts a checkout of a document that does not exist yet, at an exact
 // new address, holding a scaffold. Nothing is committed before its checkin, and
-// until then only its id names it. meta is its first metadata, checked as MetaSet
-// and MetaAdd check theirs before anything is made, and staged in the checkout.
+// until then only its id names it. meta is its first metadata, read and checked
+// as MetaSet and MetaAdd do theirs before anything is made, and staged in the
+// checkout.
 func (s *Stores) Create(ctx context.Context, address string, meta ...FieldValue) (Checkout, error) {
 	res, err := s.resolveNew(ctx, address)
 	if err != nil {

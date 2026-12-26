@@ -459,15 +459,18 @@ func (s *Stores) MetaUnset(ctx context.Context, in Input, field string) (Written
 
 // MetaAdd adds items to a list or relation field in one write, as MetaSet does.
 // A relation item is the exact address, id, or alias of a committed document,
-// and is kept as its id.
+// and is kept as its id. A list item is kept without the whitespace around it,
+// and one that is then empty is INVALID_VALUE.
 func (s *Stores) MetaAdd(ctx context.Context, in Input, field string, values ...string) (Written, error) {
 	return s.writeField(ctx, in, fieldWrite{op: opAdd, field: field, values: values})
 }
 
 // MetaRemove removes items from a list or relation field in one write, as
 // MetaSet does. An item the field holds is removed as it is, so a relation to a
-// document that is gone can be removed by its id. Any other is read as MetaAdd
-// reads it.
+// document that is gone can be removed by its id, and a list item that is blank
+// or padded by its exact text. Any other is read as MetaAdd reads it, except
+// that a blank one given to a list field is refused only where the field has a
+// closed set of values.
 func (s *Stores) MetaRemove(ctx context.Context, in Input, field string, values ...string) (Written, error) {
 	return s.writeField(ctx, in, fieldWrite{op: opRemove, field: field, values: values})
 }
@@ -547,7 +550,11 @@ func (s *Stores) prepareField(ctx context.Context, rd *reading, label gitlock.Ar
 			items[i] = doc.ID
 			continue
 		}
-		if err := checkValues(docformat.Schema{spec}, w.field, docformat.StringListValue(value), "give items the field accepts, each as one value"); err != nil {
+		items[i] = strings.TrimSpace(value)
+		if w.op == opAdd && items[i] == "" {
+			return nil, CodeInvalidValue.New(fmt.Sprintf("an item given to %s is empty", w.field), "leave the empty item out, or check the command that gives it")
+		}
+		if err := checkValues(docformat.Schema{spec}, w.field, docformat.StringListValue(items[i]), "give items the field accepts, each as one value"); err != nil {
 			return nil, err
 		}
 	}

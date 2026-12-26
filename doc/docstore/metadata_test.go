@@ -239,6 +239,62 @@ func TestListWrites(t *testing.T) {
 	})
 }
 
+func TestListItemsAreTrimmed(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.doctorStore(t, docformat.PolicyExclusive)
+		doc := Input{Text: idA}
+		add := func(items ...string) func() (Written, error) {
+			return func() (Written, error) { return s.MetaAdd(t.Context(), doc, "tags", items...) }
+		}
+		remove := func(items ...string) func() (Written, error) {
+			return func() (Written, error) { return s.MetaRemove(t.Context(), doc, "tags", items...) }
+		}
+		wantTags := func(want string) {
+			t.Helper()
+			if got := fields(t, s, st, idA)["tags"]; got != want {
+				t.Errorf("tags = %s, want %s", got, want)
+			}
+		}
+		write(t, s, st, WriteUnchanged, add(" x ", "y\n"))
+		write(t, s, st, WriteCommitted, add("a", " b ", "b", "\thas space\r\n"))
+		wantTags(`["x", "y", "a", "b", "has space"]`)
+		write(t, s, st, WriteCommitted, remove(" x ", "y "))
+		wantTags(`["a", "b", "has space"]`)
+
+		// Items written outside docstore keep their text, and are removed by it.
+		setRow(t, s, st, strings.Replace(planRow, `["x", "y"]`, `["pad", " pad ", " ", ""]`, 1))
+		if h := doctorOf(t, s); len(h.Results()) != 0 {
+			t.Errorf("doctor = %+v", h.Results())
+		}
+		write(t, s, st, WriteCommitted, remove(" pad "))
+		wantTags(`["pad", " ", ""]`)
+		write(t, s, st, WriteCommitted, remove(" "))
+		wantTags(`["pad", ""]`)
+		write(t, s, st, WriteCommitted, remove("  "))
+		wantTags(`["pad"]`)
+		write(t, s, st, WriteUnchanged, remove("  ", ""))
+
+		co := checkOut(t, s, "plan")
+		write(t, s, st, WriteUnchanged, add(" pad "))
+		_, err := add("z", " ")()
+		wantCode(t, err, "INVALID_VALUE", 2)
+		if got := stagedNames(metaGet(t, s, idA)); got != nil {
+			t.Errorf("staged = %v", got)
+		}
+		write(t, s, st, WriteStaged, add(" z "))
+		checkIn(t, s, co.Path)
+		wantTags(`["pad", "z"]`)
+
+		out, err := s.CreateWithBody(t.Context(), "scratch:notes/new", []byte("body\n"), FieldValue{"tags", " a "}, FieldValue{"tags", "a"}, FieldValue{"area", " cli "})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fields(t, s, st, out.ID); got["tags"] != `["a"]` || got["area"] != `["cli"]` {
+			t.Errorf("row = %v", got)
+		}
+	})
+}
+
 func TestRefusedFieldTypes(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, _ := b.metaStore(t, docformat.PolicyExclusive)
@@ -291,6 +347,9 @@ func TestRefusedValues(t *testing.T) {
 			"unset a relation":       {func() (Written, error) { return s.MetaUnset(ctx, doc, "related") }, "INVALID_ARGUMENT", 2, nil, "add or remove"},
 			"add to a scalar":        {add("summary", "a"), "INVALID_ARGUMENT", 2, nil, "set or unset"},
 			"remove from a scalar":   {remove("status", "draft"), "INVALID_ARGUMENT", 2, nil, "set or unset"},
+			"blank item":             {add("tags", "a", " \t\n"), "INVALID_VALUE", 2, nil, "leave the empty item out"},
+			"empty item":             {add("tags", ""), "INVALID_VALUE", 2, nil, "leave the empty item out"},
+			"remove a blank item":    {remove("area", " "), "INVALID_VALUE", 2, []string{"cli", "web"}, ""},
 			"no items":               {add("tags"), "INVALID_ARGUMENT", 2, nil, ""},
 			"relation to nothing":    {add("related", "scratch:notes/none"), "NOT_FOUND", 3, nil, ""},
 			"relation by a fragment": {add("related", "othe"), "NOT_FOUND", 3, nil, "kb search"},
@@ -1124,6 +1183,7 @@ func TestCreateWithBodyAndMetadata(t *testing.T) {
 			exit int
 		}{
 			"bad value":          {[]FieldValue{{"tags", "a"}, {"status", "odd"}}, "INVALID_VALUE", 2},
+			"blank item":         {[]FieldValue{{"tags", "a"}, {"tags", " "}}, "INVALID_VALUE", 2},
 			"unknown field":      {[]FieldValue{{"owner", "a"}}, "INVALID_ARGUMENT", 2},
 			"order":              {[]FieldValue{{"order", "a1"}}, "INVALID_ARGUMENT", 2},
 			"scalar given twice": {[]FieldValue{{"status", "draft"}, {"status", "draft"}}, "INVALID_ARGUMENT", 2},
