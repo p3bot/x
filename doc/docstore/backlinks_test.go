@@ -63,6 +63,7 @@ func wantUnread(t *testing.T, err error, store string) {
 }
 
 func TestMetaGetBesideABrokenStore(t *testing.T) {
+	t.Parallel()
 	s, _, far := linkedStores(t)
 	read := func(want string) Metadata {
 		t.Helper()
@@ -87,6 +88,7 @@ func TestMetaGetBesideABrokenStore(t *testing.T) {
 }
 
 func TestDeleteBesideABrokenStore(t *testing.T) {
+	t.Parallel()
 	s, _, far := linkedStores(t)
 	hide(t, s, far)
 	out, err := s.Delete(t.Context(), Input{Text: "scratch:notes/plan"})
@@ -97,6 +99,7 @@ func TestDeleteBesideABrokenStore(t *testing.T) {
 }
 
 func TestDeleteThatItsOwnIndexCannotFollow(t *testing.T) {
+	t.Parallel()
 	s, st, _ := linkedStores(t)
 	restore := func() {}
 	s.hook(hooks{transact: func(tx githost.Transaction, call func() (string, githost.Usage, error)) (string, githost.Usage, error) {
@@ -118,6 +121,7 @@ func TestDeleteThatItsOwnIndexCannotFollow(t *testing.T) {
 }
 
 func TestBackLinksBesideAHostedStore(t *testing.T) {
+	t.Parallel()
 	s, _, _ := linkedStores(t)
 	b := newHostedBackend(t)
 	s = b.open(t, s.layout, s.settings, nil)
@@ -168,6 +172,7 @@ func TestBackLinksBesideAHostedStore(t *testing.T) {
 }
 
 func TestBackLinksEndWithTheirContext(t *testing.T) {
+	t.Parallel()
 	s, _, _ := linkedStores(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

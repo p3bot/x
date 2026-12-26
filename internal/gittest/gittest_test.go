@@ -44,6 +44,33 @@ func TestHermeticReplacesInheritedGitEnv(t *testing.T) {
 	Run(t, repo, "commit", "--quiet", "--allow-empty", "-m", "unsigned")
 }
 
+func TestMainEnvironmentLetsHermeticTestsRunInParallel(t *testing.T) {
+	Hermetic(t) // restores what runHermetic changes
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "elsewhere.git"))
+	t.Setenv("GIT_CONFIG_GLOBAL", "hostile")
+	if isHermetic() {
+		t.Error("a hostile environment is taken as hermetic")
+	}
+	var templates string
+	err := runHermetic(func() int {
+		templates = os.Getenv("GIT_TEMPLATE_DIR")
+		if !isHermetic() {
+			t.Error("the environment is not hermetic")
+		}
+		Hermetic(t)
+		if got := os.Getenv("GIT_TEMPLATE_DIR"); got != templates {
+			t.Errorf("Hermetic changed the environment: templates in %q, want %q", got, templates)
+		}
+		return 0
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(templates); !os.IsNotExist(err) {
+		t.Errorf("template directory left behind: %v", err)
+	}
+}
+
 func TestHelpersIgnoreProcessGitEnv(t *testing.T) {
 	Hermetic(t)
 	repo := t.TempDir()

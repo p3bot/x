@@ -13,6 +13,7 @@ func (s *Stores) alias(t *testing.T, doc string, aliases ...string) func() (Writ
 }
 
 func TestAliasThatNamesAnotherDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		far := b.init(t, s, "far", "")
@@ -47,6 +48,7 @@ func TestAliasThatNamesAnotherDocument(t *testing.T) {
 }
 
 func TestAliasStagedForAnotherDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "other")
@@ -74,6 +76,7 @@ func TestAliasStagedForAnotherDocument(t *testing.T) {
 
 // A staged row repeats the aliases of the row it was made from.
 func TestAliasThatACheckoutOnlyCopied(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		commitDocs(t, s, st, map[string]string{rowPath(t, idB): "order: \"a1\"\naliases: [\"abc-1\"]\n"})
@@ -85,6 +88,7 @@ func TestAliasThatACheckoutOnlyCopied(t *testing.T) {
 }
 
 func TestAliasBesideABrokenStore(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		far := b.init(t, s, "far", "")

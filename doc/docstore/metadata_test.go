@@ -157,6 +157,7 @@ func stagedNames(m Metadata) []string {
 }
 
 func TestOneShotSet(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
 			t.Run(string(policy), func(t *testing.T) {
@@ -193,6 +194,7 @@ func TestOneShotSet(t *testing.T) {
 }
 
 func TestUnchangedWrites(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, op := range map[string]func(*Stores) (Written, error){
 			"set":    func(s *Stores) (Written, error) { return s.MetaSet(t.Context(), Input{Text: idA}, "status", "draft") },
@@ -216,6 +218,7 @@ func TestUnchangedWrites(t *testing.T) {
 }
 
 func TestListWrites(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		doc := Input{Text: "scratch:notes/plan"}
@@ -240,6 +243,7 @@ func TestListWrites(t *testing.T) {
 }
 
 func TestListItemsAreTrimmed(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyExclusive)
 		doc := Input{Text: idA}
@@ -296,6 +300,7 @@ func TestListItemsAreTrimmed(t *testing.T) {
 }
 
 func TestRefusedFieldTypes(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, _ := b.metaStore(t, docformat.PolicyExclusive)
 		ctx, doc := t.Context(), Input{Text: idA}
@@ -314,6 +319,7 @@ func TestRefusedFieldTypes(t *testing.T) {
 }
 
 func TestRefusedValues(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		// An item written before the schema was closed.
@@ -391,6 +397,7 @@ func TestRefusedValues(t *testing.T) {
 }
 
 func TestRelations(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		far := b.init(t, s, "far", "")
@@ -423,6 +430,7 @@ func TestRelations(t *testing.T) {
 }
 
 func TestOneShotMerge(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		outside := func(from, to string) string { return strings.Replace(planRow, from, to, 1) }
 		set := func(s *Stores) (Written, error) {
@@ -484,6 +492,7 @@ func TestOneShotMerge(t *testing.T) {
 // A request for the value first read is not dropped when another writer changed
 // that value before the write was planned.
 func TestOneShotAfterTheRowChanged(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		outside := func(from, to string) string { return strings.Replace(planRow, from, to, 1) }
 		field := func(w fieldWrite) func(*Stores, context.Context, docformat.Schema, docformat.Row) (rowEdit, error) {
@@ -550,6 +559,7 @@ func TestOneShotAfterTheRowChanged(t *testing.T) {
 // A commit that lands while a staged write resolves its target is visible to
 // the head the record is saved under.
 func TestStagedWriteSeesTheHeadItSaves(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		orderBefore := func(s *Stores) func(context.Context, *reading, Document, docformat.Schema, docformat.Row) (rowEdit, error) {
 			return func(ctx context.Context, rd *reading, _ Document, _ docformat.Schema, _ docformat.Row) (rowEdit, error) {
@@ -634,6 +644,7 @@ func TestStagedWriteSeesTheHeadItSaves(t *testing.T) {
 }
 
 func TestStagedMetadata(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "plan")
@@ -662,6 +673,7 @@ func TestStagedMetadata(t *testing.T) {
 }
 
 func TestPuttingAValueBackLeavesNothingStaged(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, steps := range map[string][]func(*Stores, Input) (Written, error){
 			"set": {
@@ -699,6 +711,7 @@ func TestPuttingAValueBackLeavesNothingStaged(t *testing.T) {
 }
 
 func TestRowConflictAtCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
 			t.Run(string(policy), func(t *testing.T) {
@@ -731,6 +744,7 @@ func TestRowConflictAtCheckin(t *testing.T) {
 // Once a conflict has moved the row base to the head, taking the head's value
 // does not move it back, so the first value can be staged again.
 func TestSetAfterTakingTheHeadValue(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "plan")
@@ -749,6 +763,7 @@ func TestSetAfterTakingTheHeadValue(t *testing.T) {
 }
 
 func TestStagedRowFollowsABodyRebase(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		theirs := strings.NewReplacer("draft", "dropped", "old", "theirs").Replace(planRow)
 		for name, tc := range map[string]struct {
@@ -798,6 +813,7 @@ func TestStagedRowFollowsABodyRebase(t *testing.T) {
 // A rebase that a process died in moves the staged row when it is finished, with
 // what was staged in between.
 func TestInterruptedRebaseKeepsStagedMetadata(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for n := 1; ; n++ {
 			s, st := b.metaStore(t, docformat.PolicyExclusive)
@@ -823,6 +839,7 @@ func TestInterruptedRebaseKeepsStagedMetadata(t *testing.T) {
 
 // What is staged after a checkin read the checkout is not lost with it.
 func TestStagingDuringCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, stagedBefore := range map[string]bool{"a later value": true, "a first value": false} {
 			t.Run(name, func(t *testing.T) {
@@ -868,6 +885,7 @@ func TestStagingDuringCheckin(t *testing.T) {
 }
 
 func TestResultsNameTheStagedFields(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		both := []string{"status", "tags"}
 		stageBoth := func(t *testing.T, s *Stores, st Store) {
@@ -961,6 +979,7 @@ func TestResultsNameTheStagedFields(t *testing.T) {
 }
 
 func TestDiscardOfACreateThatDiedNamesItsMetadata(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		create := func(s *Stores) error {
@@ -1005,6 +1024,7 @@ func duringRelease(s *Stores, f func()) {
 }
 
 func TestDiscardReportsWhatItRemoved(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, tc := range map[string]struct {
 			meanwhile func(t *testing.T, s, other *Stores, st Store, co Checkout)
@@ -1042,6 +1062,7 @@ func TestDiscardReportsWhatItRemoved(t *testing.T) {
 }
 
 func TestDiscardWithTheHostDownNamesTheStagedFields(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s, st := b.metaStore(t, docformat.PolicyOptimistic)
 	co := checkOut(t, s, "plan")
@@ -1055,6 +1076,7 @@ func TestDiscardWithTheHostDownNamesTheStagedFields(t *testing.T) {
 
 // A staged value that another writer commits first leaves nothing to commit.
 func TestStagedValueAlreadyAtTheHead(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "plan")
@@ -1070,6 +1092,7 @@ func TestStagedValueAlreadyAtTheHead(t *testing.T) {
 }
 
 func TestMetaGet(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		far := b.init(t, s, "far", "")
@@ -1136,6 +1159,7 @@ func TestMetaGet(t *testing.T) {
 }
 
 func TestMetadataOfANewDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		co, err := s.Create(t.Context(), "scratch:notes/new", FieldValue{"tags", "a"}, FieldValue{"status", "draft"}, FieldValue{"tags", "b"}, FieldValue{"related", "scratch:notes/plan"})
@@ -1163,6 +1187,7 @@ func TestMetadataOfANewDocument(t *testing.T) {
 }
 
 func TestCreateWithBodyAndMetadata(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		before := headOf(t, s, st)
@@ -1237,6 +1262,7 @@ func writes(t *testing.T) map[string]func(*Stores, string) error {
 func staging(name string) bool { return name == "set" || name == "order" || name == "alias" }
 
 func TestWritesOfDocumentsWithNoRow(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, op := range writes(t) {
 			t.Run(name, func(t *testing.T) {
@@ -1272,6 +1298,7 @@ func TestWritesOfDocumentsWithNoRow(t *testing.T) {
 }
 
 func TestWritesBesideAStaleCheckout(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, op := range writes(t) {
 			t.Run(name, func(t *testing.T) {
@@ -1330,6 +1357,7 @@ func TestWritesBesideAStaleCheckout(t *testing.T) {
 }
 
 func TestWritesBesideAnUnfinishedCheckout(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, op := range writes(t) {
 			t.Run(name, func(t *testing.T) {
@@ -1356,6 +1384,7 @@ func TestWritesBesideAnUnfinishedCheckout(t *testing.T) {
 }
 
 func TestPolicyOfWrites(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		config := func(notes, live string) string {
 			return "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: {notes: \"" + notes + "\", live: \"" + live + "\"}}\nfields: {" + testFields + "}\n"
@@ -1421,6 +1450,7 @@ func TestPolicyOfWrites(t *testing.T) {
 }
 
 func TestCommandLockThatEnds(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, op := range writes(t) {
 			t.Run(name, func(t *testing.T) {
@@ -1472,6 +1502,7 @@ func TestCommandLockThatEnds(t *testing.T) {
 }
 
 func TestContendedOneShot(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		s.sleep = func(context.Context, time.Duration) error { return nil }
@@ -1491,6 +1522,7 @@ func TestContendedOneShot(t *testing.T) {
 }
 
 func TestUnresolvedOneShot(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, lands := range map[string]bool{"landed": true, "did not land": false} {
 			t.Run(name, func(t *testing.T) {
@@ -1512,6 +1544,7 @@ func TestUnresolvedOneShot(t *testing.T) {
 }
 
 func TestRowThatCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		setRow(t, s, st, "status: \"odd\"\ntags: \"text\"\n")
@@ -1533,6 +1566,7 @@ func TestRowThatCannotBeWritten(t *testing.T) {
 
 // A head row that cannot be read keeps the staged row and its base.
 func TestStagedRowOverAnUnreadableHead(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "plan")
@@ -1550,6 +1584,7 @@ func TestStagedRowOverAnUnreadableHead(t *testing.T) {
 }
 
 func TestMergeRows(t *testing.T) {
+	t.Parallel()
 	row := func(src string) docformat.Row {
 		r, err := docformat.DecodeRow([]byte(src))
 		if err != nil {

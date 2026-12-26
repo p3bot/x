@@ -44,6 +44,7 @@ func (c *agingClock) after(tx githost.Transaction) {
 
 // A wait that outlasts the hold's deadline starts no other write.
 func TestOneShotPastItsDeadline(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		clock := ageLocks(s, 47*time.Second)
@@ -69,6 +70,7 @@ func TestOneShotPastItsDeadline(t *testing.T) {
 }
 
 func TestMetadataOfADocumentDeletedMeanwhile(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		meanwhile(s, func() { commitDocs(t, s, st, map[string]string{planFile: gone}) })
@@ -80,6 +82,7 @@ func TestMetadataOfADocumentDeletedMeanwhile(t *testing.T) {
 
 // A checkout that ends before a change is staged in it is looked for again.
 func TestStagingInACheckoutThatEnded(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, _ := b.metaStore(t, docformat.PolicyOptimistic)
 		co := checkOut(t, s, "plan")
@@ -99,6 +102,7 @@ func TestStagingInACheckoutThatEnded(t *testing.T) {
 }
 
 func TestUnresolvedReleases(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, _ := b.metaStore(t, docformat.PolicyExclusive)
 		// Only the writes after the lock is taken go unanswered.
@@ -133,6 +137,7 @@ func TestUnresolvedReleases(t *testing.T) {
 
 // A commit that landed is reported even when the index could not follow it.
 func TestWriteReportsAnUncleanEnd(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		s.hook(hooks{transact: func(tx githost.Transaction, call func() (string, githost.Usage, error)) (string, githost.Usage, error) {
@@ -152,6 +157,7 @@ func TestWriteReportsAnUncleanEnd(t *testing.T) {
 }
 
 func TestMoveOntoADifferentAttachment(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.movable(t)
 		commitDocs(t, s, st, map[string]string{"live/" + idA + "-att-x.png": "another"})
@@ -162,6 +168,7 @@ func TestMoveOntoADifferentAttachment(t *testing.T) {
 }
 
 func TestStagedBuiltinsKeepTheirPlace(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		checkOut(t, s, "other")
@@ -177,6 +184,7 @@ func TestStagedBuiltinsKeepTheirPlace(t *testing.T) {
 }
 
 func TestConflictDetails(t *testing.T) {
+	t.Parallel()
 	err := errRowConflict("scratch:plan", "fix it", []FieldConflict{
 		{Field: "status", Staged: docformat.StringValue("a\nb")},
 		{Field: "tags", Head: docformat.StringListValue("x")},

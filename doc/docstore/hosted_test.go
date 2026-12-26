@@ -111,6 +111,7 @@ func wantOnly(t *testing.T, s *Stores, names ...string) {
 }
 
 func TestParseRepo(t *testing.T) {
+	t.Parallel()
 	for address, want := range map[string]Repo{
 		"github.com/Owner/repo.js":            {Host: gitHubHost, Owner: "Owner", Name: "repo.js"},
 		"GitHub.com/o/r":                      {Host: gitHubHost, Owner: "o", Name: "r"},
@@ -161,6 +162,7 @@ func TestParseRepo(t *testing.T) {
 }
 
 func TestRegister(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{configPath: teamConfig, "main.go": "package main\n"})
 	got := register(t, s, hostedAddress, "t")
 	want := Store{
@@ -194,6 +196,7 @@ func TestRegister(t *testing.T) {
 }
 
 func TestHostedStoreConfigNeedsNoHost(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	st := register(t, s, hostedAddress, "").Store
 	fake.Close()
@@ -214,6 +217,7 @@ func TestHostedStoreConfigNeedsNoHost(t *testing.T) {
 }
 
 func TestForgetHosted(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	st := register(t, s, hostedAddress, "").Store
 	head := hostHead(t, fake)
@@ -229,6 +233,7 @@ func TestForgetHosted(t *testing.T) {
 }
 
 func TestHostedStoreWithABrokenClone(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	st := register(t, s, hostedAddress, "t").Store
 	if err := os.RemoveAll(s.layout.repoDir(st.Key)); err != nil {
@@ -270,6 +275,7 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 // A machine set read-only refuses every write with no checkout to a hosted
 // store, before it asks the host anything.
 func TestHostedWritesOnAReadOnlyMachine(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{
 		configPath:                      "name: \"team\"\nfields: {status: {type: \"text\"}}\n",
 		".docstore/" + idA + "-plan.md": "plan\n", ".docstore/" + rowPath(t, idA): "order: \"a0\"\naliases: [\"old-1\"]\nstatus: \"draft\"\n",
@@ -316,6 +322,7 @@ func documentedStores(t *testing.T) *Stores {
 }
 
 func TestReadsBesideAHostedStore(t *testing.T) {
+	t.Parallel()
 	s := documentedStores(t)
 	ctx := t.Context()
 	commitDocs(t, s, registered(t, s)[0], map[string]string{
@@ -354,6 +361,7 @@ func TestReadsBesideAHostedStore(t *testing.T) {
 }
 
 func TestReadsThatNameAHostedStore(t *testing.T) {
+	t.Parallel()
 	s := documentedStores(t)
 	ctx := t.Context()
 	if got := body(t, s, "team:plan"); got != "plan\n" {
@@ -374,6 +382,7 @@ func TestReadsThatNameAHostedStore(t *testing.T) {
 }
 
 func TestReadsWithOnlyAHostedStore(t *testing.T) {
+	t.Parallel()
 	s := documentedStores(t)
 	ctx := t.Context()
 	if _, err := s.Forget(ctx, "other"); err != nil {
@@ -417,6 +426,7 @@ func storelessRepo(t *testing.T, files map[string]string, link string) (*gittest
 }
 
 func TestRegisterWithoutAStore(t *testing.T) {
+	t.Parallel()
 	for name, tc := range storeless {
 		t.Run(name, func(t *testing.T) {
 			_, s := storelessRepo(t, tc.files, tc.link)
@@ -435,6 +445,7 @@ func TestRegisterWithoutAStore(t *testing.T) {
 }
 
 func TestRegisterRefusals(t *testing.T) {
+	t.Parallel()
 	store := map[string]string{configPath: teamConfig}
 	for name, tc := range map[string]struct {
 		files          map[string]string
@@ -476,6 +487,7 @@ func TestRegisterRefusals(t *testing.T) {
 }
 
 func TestRegisterWithAnAliasForATakenName(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{configPath: "name: \"other\"\nfields: {}\n"})
 	if got := register(t, s, hostedAddress, "theirs"); got.Store.AddressName != "theirs" {
 		t.Errorf("registered %+v", got)
@@ -484,6 +496,7 @@ func TestRegisterWithAnAliasForATakenName(t *testing.T) {
 }
 
 func TestRegisterTwice(t *testing.T) {
+	t.Parallel()
 	fake := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{Owner: "Owner", Repo: "Repo", Files: map[string]string{configPath: teamConfig}})
 	s := storesOn(t, fake, testLayout(t), nil)
 	first := register(t, s, "github.com/Owner/Repo", "")
@@ -498,6 +511,7 @@ func TestRegisterTwice(t *testing.T) {
 }
 
 func TestConcurrentRegisters(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	// Each is held after its clone until both have one.
 	var cloned, done sync.WaitGroup
@@ -531,6 +545,7 @@ func (m meetAfterClone) Clone(ctx context.Context, dir string) error {
 }
 
 func TestRegisterWithARepeatingRandomSource(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	s.rand = constantReader{}
 	key, err := s.makeRepoDir(registry{}, "team")
@@ -546,6 +561,7 @@ func TestRegisterWithARepeatingRandomSource(t *testing.T) {
 }
 
 func TestHostedTrace(t *testing.T) {
+	t.Parallel()
 	fake := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{Files: map[string]string{"main.go": "x"}})
 	// git carries the token as basic credentials.
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + fake.Token()))
@@ -573,6 +589,7 @@ func TestHostedTrace(t *testing.T) {
 }
 
 func TestInitHosted(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.FixedZone("", 10*3600))
 	schema := docformat.Schema{{Name: "summary", Type: docformat.FieldText}}
 	for name, files := range map[string]map[string]string{
@@ -628,6 +645,7 @@ func TestInitHosted(t *testing.T) {
 }
 
 func TestInitHostedReportsAPublicRepository(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, nil)
 	fake.ReplyNext("GET "+fake.RepoPath(), gittest.Reply{
 		Status: 200, Body: `{"id":7,"node_id":"R_fake","name":"repo","owner":{"login":"owner"},"default_branch":"main","visibility":"public","private":false}`,
@@ -640,6 +658,7 @@ func TestInitHostedReportsAPublicRepository(t *testing.T) {
 
 // A repository can hold commits on other branches alone.
 func TestHostedRepositoryWithoutItsDefaultBranch(t *testing.T) {
+	t.Parallel()
 	fake := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{Files: map[string]string{configPath: teamConfig}, SeedBranch: "dev"})
 	s := storesOn(t, fake, testLayout(t), nil)
 	dev := hostHead(t, fake)
@@ -655,6 +674,7 @@ func TestHostedRepositoryWithoutItsDefaultBranch(t *testing.T) {
 }
 
 func TestInitHostedWhoseBranchIsDeletedMeanwhile(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{"main.go": "x"})
 	deleted := false
 	s.hook(hooks{push: func(call func() (githost.Usage, error)) (githost.Usage, error) {
@@ -674,6 +694,7 @@ func TestInitHostedWhoseBranchIsDeletedMeanwhile(t *testing.T) {
 }
 
 func TestInitHostedWhereThereIsAnEntry(t *testing.T) {
+	t.Parallel()
 	for name, tc := range storeless {
 		t.Run(name, func(t *testing.T) {
 			fake, s := storelessRepo(t, tc.files, tc.link)
@@ -697,6 +718,7 @@ func TestInitHostedWhereThereIsAnEntry(t *testing.T) {
 }
 
 func TestInitHostedRefusals(t *testing.T) {
+	t.Parallel()
 	code := map[string]string{"main.go": "x"}
 	noIdentity := func(_ *testing.T, _ *gittest.FakeGitHub, s *Stores) { s.settings.Identity = gitcli.Identity{} }
 	for name, tc := range map[string]struct {
@@ -742,6 +764,7 @@ func TestInitHostedRefusals(t *testing.T) {
 }
 
 func TestInitHostedOfARegisteredRepository(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	register(t, s, hostedAddress, "")
 	commitTo(t, fake.Dir(), map[string]string{configPath: gone, "main.go": "x"})
@@ -756,6 +779,7 @@ func TestInitHostedOfARegisteredRepository(t *testing.T) {
 }
 
 func TestInitHostedThatLosesItsLease(t *testing.T) {
+	t.Parallel()
 	for name, files := range map[string]map[string]string{"empty": nil, "code": {"main.go": "1"}} {
 		t.Run(name, func(t *testing.T) {
 			fake, s := hostedStores(t, files)
@@ -788,6 +812,7 @@ func TestInitHostedThatLosesItsLease(t *testing.T) {
 // The reply to the push is lost, and another writer builds on the commit, or
 // replaces config.cue, before the branch is read back.
 func TestInitHostedWhoseCommitIsBuiltOn(t *testing.T) {
+	t.Parallel()
 	for name, theirs := range map[string]map[string]string{
 		"another file": {"late.go": "2"},
 		"its config":   {configPath: "name: \"owner\"\nfields: {}\nsize_cap: \"1MiB\"\n"},
@@ -819,6 +844,7 @@ func TestInitHostedWhoseCommitIsBuiltOn(t *testing.T) {
 }
 
 func TestInitHostedBeatenToTheStore(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{"main.go": "1"})
 	s.hook(hooks{push: func(call func() (githost.Usage, error)) (githost.Usage, error) {
 		commitTo(t, fake.Dir(), map[string]string{configPath: teamConfig})
@@ -835,6 +861,7 @@ func TestInitHostedBeatenToTheStore(t *testing.T) {
 }
 
 func TestInitHostedContended(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{"main.go": "0"})
 	pushes := 0
 	s.hook(hooks{push: func(call func() (githost.Usage, error)) (githost.Usage, error) {
@@ -850,6 +877,7 @@ func TestInitHostedContended(t *testing.T) {
 }
 
 func TestInitHostedUnresolved(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{"main.go": "x"})
 	lost := errors.New("connection lost")
 	s.hook(hooks{
@@ -872,6 +900,7 @@ func TestInitHostedUnresolved(t *testing.T) {
 }
 
 func TestInitHostedThatClashesAfterItsPush(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		name, alias string
 		fix         string
@@ -910,6 +939,7 @@ func TestInitHostedThatClashesAfterItsPush(t *testing.T) {
 }
 
 func TestInitHostedWhoseAliasIsTakenAfterItsPush(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{"main.go": "x"})
 	afterPush(s, func() { takeName(t, s, "third", "mine") })
 	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Alias: "mine"})
@@ -919,6 +949,7 @@ func TestInitHostedWhoseAliasIsTakenAfterItsPush(t *testing.T) {
 }
 
 func TestInitHostedRegisteredByAnotherProcess(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{"main.go": "x"})
 	theirs := storesOn(t, fake, s.layout, nil)
 	var other RegisteredStore
@@ -938,6 +969,7 @@ func TestInitHostedRegisteredByAnotherProcess(t *testing.T) {
 }
 
 func TestInitHostedInterruptedAfterItsPush(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{"main.go": "x"})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -954,6 +986,7 @@ func TestInitHostedInterruptedAfterItsPush(t *testing.T) {
 }
 
 func TestInitHostedInterruptedBeforeItsPush(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{"main.go": "x"})
 	head, before := hostHead(t, fake), hostedSnapshot(t, s.layout)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -971,6 +1004,7 @@ func TestInitHostedInterruptedBeforeItsPush(t *testing.T) {
 }
 
 func TestInitHostedThatCannotReadTheRegistryAfterItsPush(t *testing.T) {
+	t.Parallel()
 	register := "run kb store register " + hostedAddress
 	for code, tc := range map[string]struct {
 		exit    int
@@ -998,6 +1032,7 @@ func TestInitHostedThatCannotReadTheRegistryAfterItsPush(t *testing.T) {
 }
 
 func TestHostedStoresReportAnUnsyncedRegistry(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{"main.go": "x"})
 	unsyncedConfig(t, s)
 	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
@@ -1016,6 +1051,7 @@ func TestHostedStoresReportAnUnsyncedRegistry(t *testing.T) {
 }
 
 func TestRegisterLeavesNoTemporaryClone(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	s.wrapDriver = func(d githost.Driver) githost.Driver { return failingClone{d} }
 	if _, err := s.Register(t.Context(), hostedAddress, ""); err == nil {
@@ -1035,6 +1071,7 @@ func (failingClone) Clone(_ context.Context, dir string) error {
 // A clone that git could not write names the directory of the stores' clones,
 // as its own is gone once the command fails, and the init pushes nothing.
 func TestRegisterAndInitOfACloneThatCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	for name, run := range map[string]func(*Stores) error{
 		"register": func(s *Stores) error { _, err := s.Register(t.Context(), hostedAddress, ""); return err },
 		"init": func(s *Stores) error {
@@ -1066,6 +1103,7 @@ func (unwritableClone) Clone(context.Context, string) error {
 }
 
 func TestHostedFixesWithoutAVocabulary(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{"main.go": "x"})
 	s.settings.Vocabulary = Vocabulary{}
 	_, err := s.Register(t.Context(), hostedAddress, "")
@@ -1083,6 +1121,7 @@ func TestHostedFixesWithoutAVocabulary(t *testing.T) {
 }
 
 func TestDoctorJudgesTheDocumentsOfAHostedStore(t *testing.T) {
+	t.Parallel()
 	row, err := docformat.RowPath(idA)
 	if err != nil {
 		t.Fatal(err)
@@ -1109,6 +1148,7 @@ func TestDoctorJudgesTheDocumentsOfAHostedStore(t *testing.T) {
 
 // The documents of a hosted store and of a local one are judged together.
 func TestDoctorOfLocalDocumentsBesideAHostedStore(t *testing.T) {
+	t.Parallel()
 	rowA, rowB, rowC := rowPath(t, idA), rowPath(t, idB), rowPath(t, idC)
 	_, s := hostedStores(t, map[string]string{
 		configPath:                       teamConfig,
@@ -1131,6 +1171,7 @@ func TestDoctorOfLocalDocumentsBesideAHostedStore(t *testing.T) {
 }
 
 func TestDoctorOfAHostedStoreItCannotUse(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		change, code string
 	}{
@@ -1164,6 +1205,7 @@ func TestDoctorOfAHostedStoreItCannotUse(t *testing.T) {
 }
 
 func TestDoctorOfAHostedStoreWithoutItsClone(t *testing.T) {
+	t.Parallel()
 	_, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	st := register(t, s, hostedAddress, "").Store
 	if err := os.RemoveAll(s.layout.repoDir(st.Key)); err != nil {

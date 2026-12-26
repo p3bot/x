@@ -26,6 +26,7 @@ func entries(t *testing.T, path string) string {
 }
 
 func TestCheck(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	for name, tc := range map[string]struct {
 		change func(t *testing.T, path string)
@@ -57,6 +58,7 @@ func TestCheck(t *testing.T) {
 }
 
 func TestCheckReadsWhatTheLogHolds(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path := filepath.Join(t.TempDir(), "index.db")
 	x := openIndex(t, path)
@@ -70,6 +72,7 @@ func TestCheckReadsWhatTheLogHolds(t *testing.T) {
 }
 
 func TestCheckOfNoIndexCreatesNothing(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "index.db")
 	nfs := func(string) string { return "NFS" }
 	if err := Check(t.Context(), path); err != nil || entries(t, path) != "" {
@@ -87,6 +90,7 @@ func TestCheckOfNoIndexCreatesNothing(t *testing.T) {
 }
 
 func TestCheckDoesNotOpenWhatItCannotWrite(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
 		t.Skip("needs file modes that stop a write")
 	}
@@ -115,6 +119,7 @@ func TestCheckDoesNotOpenWhatItCannotWrite(t *testing.T) {
 }
 
 func TestCheckThatCannotRunIsNotDamage(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path, _ := closedIndex(t, r, head)
 	exec(t, path, `PRAGMA journal_mode=DELETE`)

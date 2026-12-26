@@ -21,6 +21,7 @@ func onlyCheckout(t *testing.T, s *Stores) CheckoutStatus {
 }
 
 func TestMissingCheckouts(t *testing.T) {
+	t.Parallel()
 	kinds := map[string]struct {
 		start   func(*testing.T, *Stores) CheckoutInfo
 		subject func(CheckoutInfo) string
@@ -57,6 +58,7 @@ func TestMissingCheckouts(t *testing.T) {
 	for kind, k := range kinds {
 		for loss, lose := range losses {
 			t.Run(kind+" "+loss, func(t *testing.T) {
+				t.Parallel()
 				onEachBackend(t, func(t *testing.T, b *backend) {
 					s, st := b.aged(t, docformat.PolicyExclusive)
 					co := k.start(t, s)
@@ -103,6 +105,7 @@ func TestMissingCheckouts(t *testing.T) {
 }
 
 func TestMissingCheckoutWithStagedMetadata(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.aged(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "plan")
@@ -119,6 +122,7 @@ func TestMissingCheckoutWithStagedMetadata(t *testing.T) {
 }
 
 func TestMissingStaleCheckout(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.aged(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "plan")
@@ -144,6 +148,7 @@ func TestMissingStaleCheckout(t *testing.T) {
 
 // What is left in the directory may be the only copy, and a discard deletes it.
 func TestMissingCheckoutWithFilesLeft(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for what, lose := range map[string]func(*testing.T, *Stores, CheckoutInfo) string{
 			"document under another name": func(t *testing.T, _ *Stores, co CheckoutInfo) string {
@@ -193,6 +198,7 @@ func TestMissingCheckoutWithFilesLeft(t *testing.T) {
 // A renamed document, as a pending rebase leaves it, still holds the edit, which
 // a discard would lose.
 func TestRenamedCheckoutIsNotMissing(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, _ := b.aged(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "plan")
@@ -208,6 +214,7 @@ func TestRenamedCheckoutIsNotMissing(t *testing.T) {
 }
 
 func TestUnreadableCheckoutIsNotMissing(t *testing.T) {
+	t.Parallel()
 	// Without search permission no file can be looked up, and without read
 	// permission no renamed one can be found.
 	for _, mode := range []os.FileMode{0o000, 0o100} {
@@ -225,6 +232,7 @@ func TestUnreadableCheckoutIsNotMissing(t *testing.T) {
 }
 
 func TestUnfinishedCheckoutIsNotMissing(t *testing.T) {
+	t.Parallel()
 	s, st := aged(t, docformat.PolicyExclusive)
 	s.settings.LockAgeWarning = new(time.Hour)
 	co := checkOut(t, s, "plan")
@@ -247,6 +255,7 @@ func TestUnfinishedCheckoutIsNotMissing(t *testing.T) {
 }
 
 func TestCheckoutThatEndsMeanwhileIsNotMissing(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, look := range []func(*Stores){
 			func(s *Stores) {

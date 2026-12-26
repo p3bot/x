@@ -17,6 +17,7 @@ import (
 )
 
 func TestRecoversACorruptIndex(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, offset := range map[string]int64{"cannot be opened": 0, "damaged inside": 4096} {
 			t.Run(name, func(t *testing.T) {
@@ -52,6 +53,7 @@ func TestRecoversACorruptIndex(t *testing.T) {
 // Recovery reads the version again, as a newer binary may have replaced the
 // damaged file.
 func TestRecoveryStopsAtANewerState(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		b.init(t, s, "one", "")
@@ -67,6 +69,7 @@ func TestRecoveryStopsAtANewerState(t *testing.T) {
 }
 
 func TestSecondCorruptionIsReturned(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		b.init(t, s, "one", "")
@@ -82,6 +85,7 @@ func TestSecondCorruptionIsReturned(t *testing.T) {
 }
 
 func TestReindexReportsEachStore(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		b.init(t, s, "good", "")
@@ -108,6 +112,7 @@ func TestReindexReportsEachStore(t *testing.T) {
 }
 
 func TestListNamesAMissingRepository(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -126,6 +131,7 @@ func TestListNamesAMissingRepository(t *testing.T) {
 
 // Cancellation is the operation's failure, not that of the stores left.
 func TestReindexStopsWhenCancelled(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		one := b.init(t, s, "one", "")
@@ -167,6 +173,7 @@ func TestReindexStopsWhenCancelled(t *testing.T) {
 // The index can move on between a resolution and the read of the body, which
 // must then come from the commit the path was found at.
 func TestGetFollowsAMovedIndex(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -202,6 +209,7 @@ func TestGetFollowsAMovedIndex(t *testing.T) {
 // A lookup that fails over an index that moved meanwhile is run again, and one
 // that fails over an index that held still is not.
 func TestAFailedLookupFollowsAMovedIndex(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		b.init(t, s, "another", "")
@@ -249,6 +257,7 @@ func TestAFailedLookupFollowsAMovedIndex(t *testing.T) {
 // While a document is read, no other process can move its store's index or
 // forget the store, so what the index names is in git at the commit read.
 func TestAStoreHoldsStillWhileADocumentIsRead(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -290,6 +299,7 @@ func TestAStoreHoldsStillWhileADocumentIsRead(t *testing.T) {
 }
 
 func TestForgottenStoreUnderAnOpenOperation(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -311,6 +321,7 @@ func TestForgottenStoreUnderAnOpenOperation(t *testing.T) {
 }
 
 func TestConcurrentUse(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -339,6 +350,7 @@ func TestConcurrentUse(t *testing.T) {
 }
 
 func TestTraceReachesEveryGitRun(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	var mu sync.Mutex
 	names := map[string]bool{}

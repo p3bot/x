@@ -18,6 +18,7 @@ import (
 // A write inside the TTL plans on the host's head, not the clone's, so another
 // machine's commit costs it no second attempt.
 func TestHostedOneShotLandsOnTheFirstAttempt(t *testing.T) {
+	t.Parallel()
 	for name, op := range map[string]func(*Stores) (Written, error){
 		"meta set": func(s *Stores) (Written, error) {
 			return s.MetaSet(t.Context(), Input{Text: idA}, "status", "accepted")
@@ -44,6 +45,7 @@ func TestHostedOneShotLandsOnTheFirstAttempt(t *testing.T) {
 // A delete refused for another machine's edit brings that edit into the clone,
 // so a read shows it, and the delete run again lands.
 func TestHostedDeleteOfADocumentEditedElsewhere(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	hostCommit(t, b, st, map[string]string{planFile: "theirs\n"})
 	_, err := s.Delete(t.Context(), Input{Text: "team:notes/plan"})
@@ -62,6 +64,7 @@ func TestHostedDeleteOfADocumentEditedElsewhere(t *testing.T) {
 
 // A move takes an attachment by its blob, which the clone need not hold.
 func TestHostedMoveLeavesAnAttachmentItLacks(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	big := strings.Repeat("big attachment\n", 1<<16)
 	hostCommit(t, b, st, map[string]string{"notes/" + idA + "-att-big.txt": big})
@@ -88,6 +91,7 @@ func TestHostedMoveLeavesAnAttachmentItLacks(t *testing.T) {
 // The policy is the host's, so one made exclusive there takes a lock though the
 // clone, inside its TTL, still has the old one.
 func TestHostedOneShotTakesALockTheHostsPolicyAsksFor(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: configWith("team", docformat.PolicyExclusive, testFields)})
 	locked := -1
@@ -108,6 +112,7 @@ func TestHostedOneShotTakesALockTheHostsPolicyAsksFor(t *testing.T) {
 // for each head it plans on: the first, and the one another writer moved the
 // branch to before its write landed.
 func TestHostedOrderFetchesOnceAHead(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	// docs commits n documents with rows on the host from the alphabet's index
 	// from, and returns the paths of their rows.
@@ -166,6 +171,7 @@ func TestHostedOrderFetchesOnceAHead(t *testing.T) {
 }
 
 func TestHostedOneShotWithTheHostDown(t *testing.T) {
+	t.Parallel()
 	doc := Input{Text: idA}
 	for name, op := range map[string]func(*Stores) error{
 		"meta set": func(s *Stores) error { _, err := s.MetaSet(t.Context(), doc, "status", "accepted"); return err },
@@ -205,6 +211,7 @@ func TestHostedOneShotWithTheHostDown(t *testing.T) {
 
 // A write that landed stands when the host goes down before the index follows.
 func TestHostedOneShotThatLandsAsTheHostGoesDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	// The index after the write lacks this, which the host is then down for.
 	hostCommit(t, b, st, map[string]string{"notes/" + idB + "-other.md": "other, later\n"})
@@ -228,6 +235,7 @@ func TestHostedOneShotThatLandsAsTheHostGoesDown(t *testing.T) {
 // A write whose outcome githost could not tell is this machine's own, so the
 // read its fix asks for syncs, though inside the TTL, and shows it.
 func TestHostedOneShotWhoseOutcomeIsUnknown(t *testing.T) {
+	t.Parallel()
 	_, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	dropReply(s, true)
 	_, err := s.MetaSet(t.Context(), Input{Text: idA}, "status", "accepted")
@@ -246,6 +254,7 @@ func TestHostedOneShotWhoseOutcomeIsUnknown(t *testing.T) {
 // A write the host refuses is not tried again, and frees the command lock it
 // took.
 func TestHostedOneShotRefusedByABranchRule(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	b.host.repo(st.Repo.Owner).SetClassicRule("main", gittest.ClassicRule{Locked: true, EnforceAdmins: true})
 	tip := tipOf(t, s, st)
@@ -263,6 +272,7 @@ func TestHostedOneShotRefusedByABranchRule(t *testing.T) {
 // A write to a local store carries the notice of a hosted store that a lookup
 // read without reaching its host.
 func TestOneShotCarriesTheNoticesOfItsLookups(t *testing.T) {
+	t.Parallel()
 	local, st := metaStore(t, docformat.PolicyOptimistic)
 	b := newHostedBackend(t)
 	s := b.open(t, local.layout, local.settings, nil)
@@ -288,6 +298,7 @@ func TestOneShotCarriesTheNoticesOfItsLookups(t *testing.T) {
 // Each one-shot write reads the host's head to prepare, and again at each
 // attempt; only a lock adds one, read after it is taken.
 func TestHostedOneShotHeadReads(t *testing.T) {
+	t.Parallel()
 	for policy, want := range map[docformat.Policy]int{docformat.PolicyOptimistic: 2, docformat.PolicyExclusive: 3} {
 		t.Run(string(policy), func(t *testing.T) {
 			_, s, st, _ := hostedTeam(t, policy, nil)
@@ -305,6 +316,7 @@ func TestHostedOneShotHeadReads(t *testing.T) {
 // A write that is refused, or has nothing to change, needs no commit identity:
 // only a commit or a lock reads it.
 func TestOneShotNeedsAnIdentityOnlyToWrite(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		s.settings.Identity = gitcli.Identity{}
@@ -319,6 +331,7 @@ func TestOneShotNeedsAnIdentityOnlyToWrite(t *testing.T) {
 
 // A write that lands and cannot then update the clone is still reported whole.
 func TestHostedWriteThatItsCloneCannotFollow(t *testing.T) {
+	t.Parallel()
 	broken := func(t *testing.T) (*Stores, Store, func()) {
 		_, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 		restore := func() {}

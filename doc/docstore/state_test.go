@@ -33,6 +33,7 @@ func writeNewerState(t *testing.T, s *Stores) {
 // raise both numbers here. Version 2 added the sync records, version 3 the
 // repository ids of hosted stores, and version 4 the names of staged fields.
 func TestStateVersionCoversTheIndexSchema(t *testing.T) {
+	t.Parallel()
 	const state, schema = 4, 1
 	if got := len(stateMigrations()) + 1; got != state || docindex.SchemaVersion != schema {
 		t.Errorf("state version %d with index schema %d, want the pair %d and %d", got, docindex.SchemaVersion, state, schema)
@@ -40,6 +41,7 @@ func TestStateVersionCoversTheIndexSchema(t *testing.T) {
 }
 
 func TestNewerStateIsRefusedUntouched(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	writeFile(t, s.layout.versionFile(), "7\n")
 	before := snapshot(t, s.layout)
@@ -80,6 +82,7 @@ func TestNewerStateIsRefusedUntouched(t *testing.T) {
 }
 
 func TestMalformedStateVersion(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	for _, content := range []string{"", "one", "0", "-1"} {
 		writeFile(t, s.layout.versionFile(), content)
@@ -89,6 +92,7 @@ func TestMalformedStateVersion(t *testing.T) {
 }
 
 func TestMigrationRunsOnceInOrderAndResumes(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	var ran []string
 	fail := true
@@ -124,6 +128,7 @@ func TestMigrationRunsOnceInOrderAndResumes(t *testing.T) {
 
 // The marker can turn newer while an operation waits for the Layout lock.
 func TestVersionIsReadAgainUnderTheLock(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	initStore(t, s, "scratch", "")
 	held, err := filelock.Acquire(t.Context(), s.layout.layoutLock())
@@ -151,6 +156,7 @@ func TestVersionIsReadAgainUnderTheLock(t *testing.T) {
 }
 
 func TestNewerIndexSchema(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	initStore(t, s, "scratch", "")
 	// Only the header matters: user_version is the big-endian word at 60.
@@ -181,6 +187,7 @@ func TestNewerIndexSchema(t *testing.T) {
 }
 
 func TestDeadlineBoundsTheLockWaits(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	for _, path := range []string{s.layout.layoutLock(), s.layout.storeLock(st.Key)} {
@@ -214,6 +221,7 @@ func openUnbuilt(t *testing.T, s *Stores, st Store) *docindex.Index {
 }
 
 func TestUnwritableStateIsCoded(t *testing.T) {
+	t.Parallel()
 	remove := func(t *testing.T, p string) {
 		t.Helper()
 		if err := os.RemoveAll(p); err != nil {
@@ -295,6 +303,7 @@ func TestUnwritableStateIsCoded(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			onEachBackend(t, func(t *testing.T, b *backend) {
 				s, st := b.doctorStore(t, docformat.PolicyExclusive)
 				at, mend := tc.change(t, s, st)
@@ -316,6 +325,7 @@ func TestUnwritableStateIsCoded(t *testing.T) {
 }
 
 func TestForgetWithAnUnwritableIndexIsCoded(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyExclusive)
 		index := s.layout.indexFile()
@@ -330,6 +340,7 @@ func TestForgetWithAnUnwritableIndexIsCoded(t *testing.T) {
 // Within one process SQLite shares its handle on the -shm file, so a read here
 // cannot meet one that it may not write.
 func TestIndexErrorNamesTheFileRefused(t *testing.T) {
+	t.Parallel()
 	s, _ := doctorStore(t, docformat.PolicyExclusive)
 	for _, side := range docindex.SideFiles(s.layout.indexFile()) {
 		writeFile(t, side, "")
@@ -344,6 +355,7 @@ func TestIndexErrorNamesTheFileRefused(t *testing.T) {
 
 // A build also reads the store's repository, whose failure is not the index's.
 func TestCodedFailureOfABuildKeepsItsCode(t *testing.T) {
+	t.Parallel()
 	s, _ := doctorStore(t, docformat.PolicyExclusive)
 	chmod(t, s.layout.indexFile(), 0o400)
 	unreadable := CodeStoreUnreadable.New("no repository", "restore it")
@@ -353,6 +365,7 @@ func TestCodedFailureOfABuildKeepsItsCode(t *testing.T) {
 }
 
 func TestMissingStateDirectoryIsAskedForItself(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	state := s.layout.State
 	if err := os.RemoveAll(state); err != nil {
@@ -375,6 +388,7 @@ func TestMissingStateDirectoryIsAskedForItself(t *testing.T) {
 // A sandbox can refuse a write to a path whose modes allow it, which a test
 // cannot provoke, so the refusal is given to stateErr.
 func TestRefusalOfAPathJudgedWritable(t *testing.T) {
+	t.Parallel()
 	refusal := func(p string) error {
 		return fmt.Errorf("docstore: %w", &fs.PathError{Op: "open", Path: p, Err: syscall.EACCES})
 	}
@@ -408,6 +422,7 @@ func TestRefusalOfAPathJudgedWritable(t *testing.T) {
 
 // A read-only filesystem needs a mount to provoke, so its error is judged here.
 func TestWriteRefused(t *testing.T) {
+	t.Parallel()
 	for cause, want := range map[error]bool{
 		syscall.EROFS: true, syscall.EACCES: true, syscall.ENOSPC: false, syscall.ENOTDIR: false,
 	} {
@@ -418,6 +433,7 @@ func TestWriteRefused(t *testing.T) {
 }
 
 func TestOtherStateFailuresKeepTheirError(t *testing.T) {
+	t.Parallel()
 	t.Run("ended context", func(t *testing.T) {
 		s, _ := doctorStore(t, docformat.PolicyExclusive)
 		chmod(t, s.layout.layoutLock(), 0o400)
@@ -450,6 +466,7 @@ func TestOtherStateFailuresKeepTheirError(t *testing.T) {
 }
 
 func TestDefaultLayout(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	env := xdg.Env{HomeDir: func() (string, error) { return home, nil }}
 	got, err := DefaultLayout(env, "tool")
@@ -476,6 +493,7 @@ func TestDefaultLayout(t *testing.T) {
 }
 
 func TestNewRefusesARelativeLayout(t *testing.T) {
+	t.Parallel()
 	l := testLayout(t)
 	l.State = "state"
 	if _, err := New(Options{Layout: l}); err == nil {
@@ -484,6 +502,7 @@ func TestNewRefusesARelativeLayout(t *testing.T) {
 }
 
 func TestGitUnavailable(t *testing.T) {
+	t.Parallel()
 	gittest.Hermetic(t)
 	s, err := New(Options{Layout: testLayout(t), Settings: Settings{Identity: testIdentity}})
 	if err != nil {

@@ -38,6 +38,7 @@ func hostedTeam(t *testing.T, policy docformat.Policy, files map[string]string) 
 func (b *backend) down(down bool) { b.host.down.Store(down) }
 
 func TestHostedCheckoutFetchesTheDocumentInOneBatch(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	hostCommit(t, b, st, map[string]string{
 		planFile: "theirs\n", rowPath(t, idA): planRow + "area: \"x\"\n", "notes/" + idA + "-att-x.txt": "new x",
@@ -55,6 +56,7 @@ func TestHostedCheckoutFetchesTheDocumentInOneBatch(t *testing.T) {
 }
 
 func TestHostedPolicyIsReadAtTheHead(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	for _, policy := range []docformat.Policy{docformat.PolicyOptimistic, docformat.PolicyExclusive} {
 		hostCommit(t, b, st, map[string]string{docformat.ConfigFile: configWith("team", policy, testFields)})
@@ -73,6 +75,7 @@ func TestHostedPolicyIsReadAtTheHead(t *testing.T) {
 }
 
 func TestHostedCheckinBuildsOnTheHostsHead(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	writeFile(t, co.Path, "mine\n")
@@ -88,6 +91,7 @@ func TestHostedCheckinBuildsOnTheHostsHead(t *testing.T) {
 }
 
 func TestHostedConfigThatIsInvalid(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: "name: 3\n"})
@@ -122,6 +126,7 @@ func TestHostedConfigThatIsInvalid(t *testing.T) {
 }
 
 func TestHostedCreateChecksTheSchemaAtTheHead(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: configWith("team", docformat.PolicyOptimistic, testFields+"region: {type: \"text\"}\n")})
 	co, err := s.Create(t.Context(), "team:notes/fresh", FieldValue{"region", "north"})
@@ -135,6 +140,7 @@ func TestHostedCreateChecksTheSchemaAtTheHead(t *testing.T) {
 }
 
 func TestHostedCheckinStoredUnderAnotherID(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	writeFile(t, co.Path, "mine\n")
@@ -155,6 +161,7 @@ func TestHostedCheckinStoredUnderAnotherID(t *testing.T) {
 // A refusal for another machine's commit brings that commit into the clone,
 // whose next read inside the TTL shows it.
 func TestHostedRefusalShowsTheHostsCommit(t *testing.T) {
+	t.Parallel()
 	t.Run("rebased", func(t *testing.T) {
 		b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 		co := checkOut(t, s, "team:notes/plan")
@@ -193,6 +200,7 @@ func TestHostedRefusalShowsTheHostsCommit(t *testing.T) {
 }
 
 func TestHostedCheckoutWithTheHostDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	unchanged := checkOut(t, s, "team:notes/plan")
 	discarded := checkOut(t, s, "team:notes/other")
@@ -210,6 +218,7 @@ func TestHostedCheckoutWithTheHostDown(t *testing.T) {
 }
 
 func TestHostedCheckinWithTheHostDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	writeFile(t, co.Path, "mine\n")
@@ -240,6 +249,7 @@ func TestHostedCheckinWithTheHostDown(t *testing.T) {
 }
 
 func TestHostedCheckinRefusedByABranchRule(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	writeFile(t, co.Path, "mine\n")
@@ -264,6 +274,7 @@ func TestHostedCheckinRefusedByABranchRule(t *testing.T) {
 }
 
 func TestHostedDefaultBranchRenamed(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	gittest.Run(t, b.repoDir(s, st), "branch", "-m", "main", "trunk")
 	co := checkOut(t, s, "team:notes/plan")
@@ -283,6 +294,7 @@ func TestHostedDefaultBranchRenamed(t *testing.T) {
 }
 
 func TestHostedDocumentMovedToAReadOnlyDirectory(t *testing.T) {
+	t.Parallel()
 	config := "name: \"team\"\npolicy: paths: archive: \"readonly\"\nfields: {" + testFields + "}\n"
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, map[string]string{docformat.ConfigFile: config})
 	hostCommit(t, b, st, map[string]string{planFile: gone, "archive/" + idA + "-plan.md": planText})
@@ -292,6 +304,7 @@ func TestHostedDocumentMovedToAReadOnlyDirectory(t *testing.T) {
 }
 
 func TestHostedCheckinRunsNoSyncAfterItsWrite(t *testing.T) {
+	t.Parallel()
 	b, s, st, clock := hostedTeam(t, docformat.PolicyExclusive, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	writeFile(t, co.Path, "mine\n")
@@ -321,6 +334,7 @@ func TestHostedCheckinRunsNoSyncAfterItsWrite(t *testing.T) {
 }
 
 func TestHostedCheckinThatLandsAsTheHostGoesDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	writeFile(t, co.Path, "mine\n")
@@ -344,6 +358,7 @@ func TestHostedCheckinThatLandsAsTheHostGoesDown(t *testing.T) {
 }
 
 func TestHostedCheckinWhoseOutcomeIsUnknown(t *testing.T) {
+	t.Parallel()
 	_, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	writeFile(t, co.Path, "mine\n")
@@ -367,6 +382,7 @@ func cappedConfig(policy docformat.Policy, size string) string {
 }
 
 func TestHostedSizeCapIsJudgedAtTheHead(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, map[string]string{docformat.ConfigFile: cappedConfig(docformat.PolicyExclusive, "1KiB")})
 	co := checkOut(t, s, "team:notes/plan")
 	big := filepath.Join(t.TempDir(), "big.txt")
@@ -403,6 +419,7 @@ func TestHostedSizeCapIsJudgedAtTheHead(t *testing.T) {
 }
 
 func TestHostedDetailsReportTheDriver(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	for _, config := range []string{configWith("team", docformat.PolicyExclusive, ""), "name: 3\n"} {
 		hostCommit(t, b, st, map[string]string{docformat.ConfigFile: config})
@@ -421,6 +438,7 @@ func TestHostedDetailsReportTheDriver(t *testing.T) {
 }
 
 func TestHostedLockOfADeletedDocument(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	lockElsewhere(t, s, st, idB)
 	hostCommit(t, b, st, map[string]string{"notes/" + idB + "-other.md": gone, rowPath(t, idB): gone})
@@ -437,6 +455,7 @@ func TestHostedLockOfADeletedDocument(t *testing.T) {
 }
 
 func TestHostedSearchThatCouldNotSyncCarriesANotice(t *testing.T) {
+	t.Parallel()
 	b, s, st, clock := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	clock.add(DefaultSyncTTL + time.Minute)
 	b.down(true)
@@ -453,6 +472,7 @@ func TestHostedSearchThatCouldNotSyncCarriesANotice(t *testing.T) {
 // A checkout kept for a change made during its checkin is based on the commit
 // made here, which has the tree of the one the host stored under another id.
 func TestHostedCheckoutKeptAfterTheHostRewroteItsCommit(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	writeFile(t, co.Path, "mine\n")
@@ -489,6 +509,7 @@ func TestHostedCheckoutKeptAfterTheHostRewroteItsCommit(t *testing.T) {
 }
 
 func TestHostedWritesStageIntoTheCheckout(t *testing.T) {
+	t.Parallel()
 	_, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
 	ctx, doc := t.Context(), Input{Text: idA}
 	co := checkOut(t, s, "team:notes/plan")
@@ -514,6 +535,7 @@ func TestHostedWritesStageIntoTheCheckout(t *testing.T) {
 // A checkout whose search could not reach the host refuses at once: it does
 // not wait for the host a second time.
 func TestHostedCheckoutAsksAnUnreachableHostOnce(t *testing.T) {
+	t.Parallel()
 	b, s, _, clock := hostedTeam(t, docformat.PolicyExclusive, nil)
 	clock.add(DefaultSyncTTL + time.Minute)
 	b.down(true)
@@ -532,6 +554,7 @@ func TestHostedCheckoutAsksAnUnreachableHostOnce(t *testing.T) {
 // An attempt's own NOT_FOUND keeps its fix: the fix of a repository the host
 // cannot find is for the host's answers alone.
 func TestHostedCheckinKeepsTheFixOfALocalNotFound(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	co := checkOut(t, s, "team:notes/plan")
 	writeFile(t, co.Path, "mine\n")
@@ -553,6 +576,7 @@ func TestHostedCheckinKeepsTheFixOfALocalNotFound(t *testing.T) {
 }
 
 func TestHostedCreateOnAReadOnlyMachine(t *testing.T) {
+	t.Parallel()
 	for name, cut := range map[string]func(*backend, *Stores){
 		"host down": func(b *backend, _ *Stores) { b.down(true) },
 		"no token":  func(_ *backend, s *Stores) { s.gitHub.Env = githost.Env{} },
@@ -579,6 +603,7 @@ func TestHostedCreateOnAReadOnlyMachine(t *testing.T) {
 // The metadata of a create is checked at the head its checkout plans from, so
 // it brings the host's head in no more often than a create without it.
 func TestHostedCreateWithMetadataBringsTheHeadInOnce(t *testing.T) {
+	t.Parallel()
 	_, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	asked := 0
 	s.hook(hooks{repoInfo: func() error { asked++; return nil }})
@@ -604,6 +629,7 @@ func TestHostedCreateWithMetadataBringsTheHeadInOnce(t *testing.T) {
 // A size cap that could not be read from the host is the clone's, and the
 // refusal says why.
 func TestHostedSizeCapThatCouldNotBeRead(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		cut  func(*backend, *Stores)
 		want string
@@ -635,6 +661,7 @@ func TestHostedSizeCapThatCouldNotBeRead(t *testing.T) {
 // A write staged into a hosted checkout first fetches the rows it reads, so
 // that a host that is down is a reason to retry, not a broken clone.
 func TestHostedStagedOrderFetchesTheRowsItReads(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyOptimistic, nil)
 	hostCommit(t, b, st, map[string]string{rowPath(t, idB): "order: \"a5\"\n"})
 	co := checkOut(t, s, "team:notes/plan")
@@ -666,6 +693,7 @@ func TestHostedStagedOrderFetchesTheRowsItReads(t *testing.T) {
 // A lock read whose search could not reach the host refuses at once, for a
 // document and for an id that names none: it does not wait for the host again.
 func TestHostedLockReadAsksAnUnreachableHostOnce(t *testing.T) {
+	t.Parallel()
 	for name, input := range map[string]string{"document": "team:notes/plan", "id of none": "zzzzzzzzz9"} {
 		t.Run(name, func(t *testing.T) {
 			b, s, _, clock := hostedTeam(t, docformat.PolicyExclusive, nil)

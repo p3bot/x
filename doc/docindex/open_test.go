@@ -64,6 +64,7 @@ func fixture(t *testing.T) (*repo, string) {
 }
 
 func TestOpenCreatesAnEmptyIndex(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"missing", "empty"} {
 		path := filepath.Join(t.TempDir(), "index.db")
 		if name == "empty" {
@@ -79,6 +80,7 @@ func TestOpenCreatesAnEmptyIndex(t *testing.T) {
 }
 
 func TestOpenPathWithURICharacters(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "a ?#%41&b")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -90,6 +92,7 @@ func TestOpenPathWithURICharacters(t *testing.T) {
 }
 
 func TestOpenRecreatesAnOlderSchema(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path, want := closedIndex(t, r, head)
 	exec(t, path, `PRAGMA user_version=0`, `CREATE TABLE left_over (a)`)
@@ -104,6 +107,7 @@ func TestOpenRecreatesAnOlderSchema(t *testing.T) {
 }
 
 func TestOpenRefusesANewerSchemaUnmodified(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path, _ := closedIndex(t, r, head)
 	for _, mode := range []string{"WAL", "DELETE"} {
@@ -119,6 +123,7 @@ func TestOpenRefusesANewerSchemaUnmodified(t *testing.T) {
 }
 
 func TestNotADatabaseIsCorruptUntilReset(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path := filepath.Join(t.TempDir(), "index.db")
 	if err := os.WriteFile(path, []byte(strings.Repeat("not a database ", 1000)), 0o600); err != nil {
@@ -164,6 +169,7 @@ func damage(t *testing.T, path, table string) {
 }
 
 func TestDamagedPageIsCorruptUntilReset(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path, want := closedIndex(t, r, head)
 	damage(t, path, "documents")
@@ -196,6 +202,7 @@ func TestDamagedPageIsCorruptUntilReset(t *testing.T) {
 // Some damage SQLite only reports in the rows of the integrity check, which
 // then succeeds.
 func TestResetDeletesWhatTheCheckOnlyReports(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path, _ := closedIndex(t, r, head)
 	exec(t, path, `DELETE FROM fts_data WHERE id > 10`)
@@ -210,6 +217,7 @@ func TestResetDeletesWhatTheCheckOnlyReports(t *testing.T) {
 // A handle left on the deleted file must not disturb the new one when it
 // writes and closes.
 func TestResetUnderAnOpenIndex(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path, _ := closedIndex(t, r, head)
 	damage(t, path, "attachments")
@@ -233,6 +241,7 @@ func TestResetUnderAnOpenIndex(t *testing.T) {
 }
 
 func TestResetLeavesASoundIndexAlone(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path, want := closedIndex(t, r, head)
 	before := readFile(t, path)
@@ -256,6 +265,7 @@ func TestResetLeavesASoundIndexAlone(t *testing.T) {
 }
 
 func TestResetReturnsAnUnrelatedFailureAndDeletesNothing(t *testing.T) {
+	t.Parallel()
 	r, head := fixture(t)
 	path, _ := closedIndex(t, r, head)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -270,6 +280,7 @@ func TestResetReturnsAnUnrelatedFailureAndDeletesNothing(t *testing.T) {
 }
 
 func TestOpenUnderAWriteLockDiscardsNothing(t *testing.T) {
+	t.Parallel()
 	const busy = 50 * time.Millisecond
 	none := func(string) string { return "" }
 	r, head := fixture(t)
@@ -313,6 +324,7 @@ func TestOpenUnderAWriteLockDiscardsNothing(t *testing.T) {
 }
 
 func TestOpenRefusesANonLocalFilesystem(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "index.db")
 	_, err := open(t.Context(), path, busyTimeout, func(string) string { return "NFS" })
 	if err == nil || !strings.Contains(err.Error(), "NFS") {

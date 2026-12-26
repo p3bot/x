@@ -161,6 +161,7 @@ func syncAll(t *testing.T, s *Stores, stores ...string) []SyncOutcome {
 }
 
 func TestReadSyncsAfterTheTTL(t *testing.T) {
+	t.Parallel()
 	b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	hostCommit(t, b, st, map[string]string{idB + "-new.md": "new\n"})
 	clock.add(DefaultSyncTTL - time.Second)
@@ -191,6 +192,7 @@ func TestReadSyncsAfterTheTTL(t *testing.T) {
 }
 
 func TestZeroTTLSyncsBeforeEveryRead(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	zero := time.Duration(0)
 	s.settings.Stores = map[string]StoreSettings{"team": {SyncTTL: &zero}}
@@ -201,6 +203,7 @@ func TestZeroTTLSyncsBeforeEveryRead(t *testing.T) {
 }
 
 func TestRequestedSyncServesTheHostDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, clock := syncedStore(t, planWithAttachments(t))
 	hostCommit(t, b, st, map[string]string{planFile: "changed\n", rowPath(t, idA): "order: \"a9\"\n"})
 	if out := syncAll(t, s); len(out) != 1 || out[0].Err != nil {
@@ -219,6 +222,7 @@ func TestRequestedSyncServesTheHostDown(t *testing.T) {
 }
 
 func TestSyncOfLocalAndHostedStores(t *testing.T) {
+	t.Parallel()
 	b, s, team, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	crew := b.init(t, s, "crew", "")
 	local := initStore(t, s, "scratch", "")
@@ -258,6 +262,7 @@ func TestSyncOfLocalAndHostedStores(t *testing.T) {
 // A clone that git cannot write fails its own store's sync, not its host's: the
 // other store on that host still syncs in the same read, after it.
 func TestReadOfACloneThatCannotTakeAFetch(t *testing.T) {
+	t.Parallel()
 	b, s, team, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	crew := b.init(t, s, "crew", "")
 	listAll(t, s)
@@ -284,6 +289,7 @@ func TestReadOfACloneThatCannotTakeAFetch(t *testing.T) {
 // A clone that cannot take the content of the head it synced to serves the
 // commit its index was built at, and leaves the host asked for its other store.
 func TestReadOfACloneThatCannotTakeTheHeadsContent(t *testing.T) {
+	t.Parallel()
 	b, s, team, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	crew := b.init(t, s, "crew", "")
 	b.commit(t, s, crew, map[string]string{idB + "-crew.md": "crew\n"})
@@ -318,6 +324,7 @@ func TestReadOfACloneThatCannotTakeTheHeadsContent(t *testing.T) {
 }
 
 func TestGetWithTheHostDownServesTheClone(t *testing.T) {
+	t.Parallel()
 	b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	b.host.down.Store(true)
 	clock.add(DefaultSyncTTL)
@@ -367,6 +374,7 @@ func TestGetWithTheHostDownServesTheClone(t *testing.T) {
 }
 
 func TestConfigReadsFallBackWithTheHostDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	indexed := headOf(t, s, st)
 	// The clone's head then has a config.cue whose blob it lacks.
@@ -391,6 +399,7 @@ func teamConfigOf(t *testing.T, b *backend, st Store, commit string) string {
 }
 
 func TestSyncToABranchWithNoCommit(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	gittest.Run(t, b.repoDir(s, st), "update-ref", "-d", "refs/heads/main")
 	out := syncAll(t, s)
@@ -406,6 +415,7 @@ func TestSyncToABranchWithNoCommit(t *testing.T) {
 }
 
 func TestGetThatMustSyncWithTheHostDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	hostCommit(t, b, st, map[string]string{idB + "-new.md": "new\n"})
 	b.host.down.Store(true)
@@ -416,6 +426,7 @@ func TestGetThatMustSyncWithTheHostDown(t *testing.T) {
 }
 
 func TestNotFoundInsideTheTTLHasNoNotice(t *testing.T) {
+	t.Parallel()
 	b, s, _, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	b.host.down.Store(true)
 	_, err := get(t, s, "team:new")
@@ -426,6 +437,7 @@ func TestNotFoundInsideTheTTLHasNoNotice(t *testing.T) {
 }
 
 func TestIndexBehindTheCloneWithTheHostDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	b.commit(t, s, st, map[string]string{idB + "-new.md": "new\n"})
 	b.host.down.Store(true)
@@ -441,6 +453,7 @@ func TestIndexBehindTheCloneWithTheHostDown(t *testing.T) {
 }
 
 func TestHostDownBetweenTheCommitAndTheBlobs(t *testing.T) {
+	t.Parallel()
 	config := configWith("team", docformat.PolicyExclusive, testFields)
 	files := planWithAttachments(t)
 	files[docformat.ConfigFile] = config
@@ -471,6 +484,7 @@ func TestHostDownBetweenTheCommitAndTheBlobs(t *testing.T) {
 }
 
 func TestMetaGetWithAnAttachmentThatCannotBeFetched(t *testing.T) {
+	t.Parallel()
 	b, s, st, clock := syncedStore(t, planWithAttachments(t))
 	b.host.down.Store(true)
 	clock.add(DefaultSyncTTL)
@@ -495,6 +509,7 @@ func TestMetaGetWithAnAttachmentThatCannotBeFetched(t *testing.T) {
 }
 
 func TestOwnWriteTheCloneLacks(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	from := headOf(t, s, st)
 	stored := hostCommit(t, b, st, map[string]string{planFile: "written\n"})
@@ -526,6 +541,7 @@ func TestOwnWriteTheCloneLacks(t *testing.T) {
 }
 
 func TestNoticeWithNoCommitJudgesTheClone(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		write func(head string) string
@@ -557,6 +573,7 @@ func TestNoticeWithNoCommitJudgesTheClone(t *testing.T) {
 }
 
 func TestOwnWriteInTheBranchWhoseBlobsCannotBeFetched(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	from := headOf(t, s, st)
 	written := hostCommit(t, b, st, map[string]string{planFile: "written\n"})
@@ -583,6 +600,7 @@ func TestOwnWriteInTheBranchWhoseBlobsCannotBeFetched(t *testing.T) {
 }
 
 func TestUncertainWriteSyncsFirst(t *testing.T) {
+	t.Parallel()
 	for name, landed := range map[string]bool{"landed": true, "lost": false} {
 		t.Run(name, func(t *testing.T) {
 			b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
@@ -613,6 +631,7 @@ func TestUncertainWriteSyncsFirst(t *testing.T) {
 }
 
 func TestUncertainWriteWithTheHostDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	sent := strings.Repeat("3", 40)
 	if err := s.settleWrite(t.Context(), st, hostedWrite{from: headOf(t, s, st), commit: sent, unresolved: true}); err != nil {
@@ -629,6 +648,7 @@ func TestUncertainWriteWithTheHostDown(t *testing.T) {
 }
 
 func TestSettleWrite(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		// moved is where another process moved the branch: "" for nowhere, or
 		// "past" the written commit, "before" it, or "beside" it.
@@ -671,6 +691,7 @@ func TestSettleWrite(t *testing.T) {
 }
 
 func TestSyncThatLosesTheBranch(t *testing.T) {
+	t.Parallel()
 	b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	other := hostCommit(t, b, st, map[string]string{planFile: "other\n"})
 	head := hostCommit(t, b, st, map[string]string{planFile: "head\n"})
@@ -697,6 +718,7 @@ func TestSyncThatLosesTheBranch(t *testing.T) {
 }
 
 func TestSyncNeedsNoLock(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	hostCommit(t, b, st, map[string]string{planFile: "changed\n"})
 	locked := 0
@@ -728,6 +750,7 @@ func TestSyncNeedsNoLock(t *testing.T) {
 }
 
 func TestSyncToARenamedDefaultBranch(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	hostCommit(t, b, st, map[string]string{planFile: "renamed\n"})
 	gittest.Run(t, b.repoDir(s, st), "branch", "--move", "main", "trunk")
@@ -747,6 +770,7 @@ func TestSyncToARenamedDefaultBranch(t *testing.T) {
 }
 
 func TestReindexWithTheHostDown(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	b.host.down.Store(true)
 	outcomes, err := s.Reindex(t.Context())
@@ -769,6 +793,7 @@ func TestReindexWithTheHostDown(t *testing.T) {
 }
 
 func TestSyncToAnInvalidConfig(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: "name: 3\n", planFile: "invalid\n"})
 	if out := syncAll(t, s); out[0].Err != nil {
@@ -804,6 +829,7 @@ func TestSyncToAnInvalidConfig(t *testing.T) {
 }
 
 func TestSyncFetchesAChangedConfig(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	config := configWith("team", docformat.PolicyReadonly, "")
 	head := hostCommit(t, b, st, map[string]string{docformat.ConfigFile: config})
@@ -819,6 +845,7 @@ func TestSyncFetchesAChangedConfig(t *testing.T) {
 }
 
 func TestSyncWhoseConfigCannotBeFetched(t *testing.T) {
+	t.Parallel()
 	b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	from := headOf(t, s, st)
 	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: configWith("team", docformat.PolicyReadonly, "")})
@@ -833,6 +860,7 @@ func TestSyncWhoseConfigCannotBeFetched(t *testing.T) {
 }
 
 func TestSyncThatStartedBeforeAWrite(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	sent := strings.Repeat("4", 40)
 	once := sync.OnceFunc(func() {
@@ -862,6 +890,7 @@ func TestSyncThatStartedBeforeAWrite(t *testing.T) {
 }
 
 func TestStateOfVersionOneIsMovedOn(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	writeFile(t, s.layout.versionFile(), "1\n")
 	if got := body(t, s, idA); got != "plan\n" {
@@ -883,6 +912,7 @@ func TestStateOfVersionOneIsMovedOn(t *testing.T) {
 }
 
 func TestInitHostedCountsAsASync(t *testing.T) {
+	t.Parallel()
 	fake, s := hostedStores(t, nil)
 	clock := &testClock{t: syncedAt}
 	s.now = clock.now
@@ -901,6 +931,7 @@ func TestInitHostedCountsAsASync(t *testing.T) {
 }
 
 func TestReadWaitsOnceForAHostThatHangs(t *testing.T) {
+	t.Parallel()
 	b, s, team, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	crew := b.init(t, s, "crew", "")
 	b.commit(t, s, crew, map[string]string{idB + "-crew.md": "crew\n"})
@@ -945,6 +976,7 @@ func TestReadWaitsOnceForAHostThatHangs(t *testing.T) {
 }
 
 func TestNotFoundOffersASyncOfWhatWasNotAsked(t *testing.T) {
+	t.Parallel()
 	const find = "run kb search <terms>, or run kb list, to find its address"
 	const since = "; if another machine may have added or changed it since the last sync, sync the store and run the command again: "
 

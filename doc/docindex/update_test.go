@@ -77,6 +77,7 @@ func assertFresh(t testing.TB, x *Index, s Store, head string, r *repo) {
 func lastSince(r *repo) string { return r.sinces[len(r.sinces)-1] }
 
 func TestUpdateAfterRenameAndRowEditMatchesFreshBuild(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	base := r.commit("", edit{
 		"designs/" + idA + "-old.md": "# Old\nbody",
@@ -101,6 +102,7 @@ func TestUpdateAfterRenameAndRowEditMatchesFreshBuild(t *testing.T) {
 // to the index a merge is one commit that writes and removes several paths.
 // Real merge behaviour belongs to the tests of docstore's source.
 func TestUpdateAcrossMultiPathCommitMatchesFreshBuild(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	base := r.commit("", edit{idA + "-a.md": "base", idB + "-b.md": "base"})
 	x := built(t, alpha, base, r)
@@ -113,6 +115,7 @@ func TestUpdateAcrossMultiPathCommitMatchesFreshBuild(t *testing.T) {
 }
 
 func TestUpdateFromAnotherHistoryBuildsInFull(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	old := r.commit("", edit{idA + "-a.md": "old history", rowPath(t, idA): `status: "draft"`})
 	x := built(t, alpha, old, r)
@@ -129,6 +132,7 @@ func TestUpdateFromAnotherHistoryBuildsInFull(t *testing.T) {
 }
 
 func TestFullBuildRequestsOnlyPresentDocumentAndRowBlobs(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	base := r.commit("", edit{
 		idA + "-a.md": "first version", idB + "-b.md": "removed later",
@@ -148,6 +152,7 @@ func TestFullBuildRequestsOnlyPresentDocumentAndRowBlobs(t *testing.T) {
 }
 
 func TestFailedRebuildKeepsPreviousBuild(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	base := r.commit("", edit{idA + "-a.md": "# Kept\noriginal"})
 	x := built(t, alpha, base, r)
@@ -182,6 +187,7 @@ BEGIN SELECT RAISE(ABORT, 'injected'); END`)
 }
 
 func TestUpdateRereadsWhenAnotherWriterMovesTheStore(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	base := r.commit("", edit{idA + "-a.md": "one"})
 	x := built(t, alpha, base, r)
@@ -198,6 +204,7 @@ func TestUpdateRereadsWhenAnotherWriterMovesTheStore(t *testing.T) {
 // Ranking weighs a document's length against the average, which must not keep
 // the length of text since replaced.
 func TestRankingMatchesAFreshBuildAfterManyUpdates(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	short, long, other := idA+"-short.md", idB+"-long.md", idC+"-other.md"
 	head := r.commit("", edit{
@@ -226,6 +233,7 @@ func TestRankingMatchesAFreshBuildAfterManyUpdates(t *testing.T) {
 }
 
 func TestStoreNameChangeRebuildsAndIsSearchable(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	head := r.commit("", edit{idA + "-a.md": "text"})
 	x := built(t, alpha, head, r)
@@ -236,6 +244,7 @@ func TestStoreNameChangeRebuildsAndIsSearchable(t *testing.T) {
 }
 
 func TestUpdateToTheSameHeadReadsNothing(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	head := r.commit("", edit{idA + "-a.md": "text"})
 	x := built(t, alpha, head, r)
@@ -247,6 +256,7 @@ func TestUpdateToTheSameHeadReadsNothing(t *testing.T) {
 }
 
 func TestForgetAndRebuildAreIndependentPerStore(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	head := r.commit("", edit{idA + "-a.md": "shared text"})
 	x := built(t, alpha, head, r)
@@ -263,6 +273,7 @@ func TestForgetAndRebuildAreIndependentPerStore(t *testing.T) {
 }
 
 func TestModifiedFollowsTheLatestChange(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	doc, att := "notes/"+idA+"-a.md", idA+"-att-x.png"
 	c1 := r.commit("", edit{doc: "body", att: "png", rowPath(t, idA): `status: "draft"`})
@@ -294,6 +305,7 @@ func TestModifiedFollowsTheLatestChange(t *testing.T) {
 // Any Source time is read back as the same instant, or as no time when RFC 3339
 // cannot write it, whether the body or an attachment was the latest change.
 func TestModifiedIsAlwaysReadable(t *testing.T) {
+	t.Parallel()
 	zone := func(hours int) *time.Location { return time.FixedZone("", hours*3600) }
 	last := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 	for name, tc := range map[string]struct{ in, want time.Time }{
@@ -337,9 +349,11 @@ func TestModifiedIsAlwaysReadable(t *testing.T) {
 // Random histories of every kind of change, updated at random points, must
 // always match a fresh build.
 func TestUpdatesMatchFreshBuilds(t *testing.T) {
+	t.Parallel()
 	ids := []string{idA, idB, idC}
 	for seed := range uint64(12) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
 			rng := rand.New(rand.NewPCG(seed, 1))
 			pick := func(s []string) string { return s[rng.IntN(len(s))] }
 			var paths []string

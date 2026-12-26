@@ -26,11 +26,17 @@ import (
 type backend struct{ host *fakeHost }
 
 // onEachBackend runs test over local stores, and over blobless clones of hosted
-// ones.
+// ones, in parallel, and returns before either has run.
 func onEachBackend(t *testing.T, test func(t *testing.T, b *backend)) {
 	t.Helper()
-	t.Run("local", func(t *testing.T) { test(t, &backend{}) })
-	t.Run("github", func(t *testing.T) { test(t, newHostedBackend(t)) })
+	t.Run("local", func(t *testing.T) {
+		t.Parallel()
+		test(t, &backend{})
+	})
+	t.Run("github", func(t *testing.T) {
+		t.Parallel()
+		test(t, newHostedBackend(t))
+	})
 }
 
 // fakeHost is github.com with a repository for each owner. A moved repository

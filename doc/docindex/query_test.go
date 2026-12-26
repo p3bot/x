@@ -48,6 +48,7 @@ func assertPaths(t testing.TB, what string, docs []Document, err error, want ...
 }
 
 func TestContentWrittenOutsideKbNeverFailsABuild(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	broken := "status: string"
 	head := r.commit("", edit{
@@ -91,6 +92,7 @@ func TestContentWrittenOutsideKbNeverFailsABuild(t *testing.T) {
 }
 
 func TestSearchRanksStoresTogetherAndBackLinksCrossThem(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	a := r.commit("", edit{
 		idA + "-a.md":   "narwhal appears once in this long body of other words and words and words",
@@ -121,6 +123,7 @@ func TestSearchRanksStoresTogetherAndBackLinksCrossThem(t *testing.T) {
 }
 
 func TestBackLinksCoverEveryListFieldButAliases(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	head := r.commit("", edit{
 		idA + "-a.md": "a",
@@ -145,6 +148,7 @@ func TestBackLinksCoverEveryListFieldButAliases(t *testing.T) {
 }
 
 func TestSearchFindsAddressFilenameAndName(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	file := "designs/" + idA + "-checkin-flow.md"
 	head := r.commit("", edit{
@@ -175,6 +179,7 @@ func TestSearchFindsAddressFilenameAndName(t *testing.T) {
 }
 
 func TestSearchTitles(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	head := r.commit("", edit{
 		idA + "-kestrel.md": "no heading here",
@@ -191,6 +196,7 @@ func TestSearchTitles(t *testing.T) {
 }
 
 func TestEmptyFiles(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	head := r.commit("", edit{idA + "-a.md": "", rowPath(t, idA): ""})
 	x := built(t, alpha, head, r)
@@ -202,6 +208,7 @@ func TestEmptyFiles(t *testing.T) {
 }
 
 func TestByIDPrefix(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	one, two := "abcd222222", "abcd333333"
 	head := r.commit("", edit{
@@ -225,6 +232,7 @@ func TestByIDPrefix(t *testing.T) {
 }
 
 func TestCandidatesAndAttachments(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	head := r.commit("", edit{
 		"d/" + idA + "-a.md": "a", "d/" + idB + "-a.md": "b", "plain.md": "p",
@@ -312,6 +320,7 @@ func listFixture(t *testing.T) (*Index, *repo, string) {
 }
 
 func TestListPagesSubdirectoriesThenDocumentsInOrder(t *testing.T) {
+	t.Parallel()
 	x, _, _ := listFixture(t)
 	want := []string{
 		"alpha:d/a/", "alpha:d/a-z/", "alpha:d/b/",
@@ -331,6 +340,7 @@ func TestListPagesSubdirectoriesThenDocumentsInOrder(t *testing.T) {
 }
 
 func TestListBreaksEmptyOrderKeyTiesByID(t *testing.T) {
+	t.Parallel()
 	// The no-row id sorts after both empty keys. A missing row is NULL and a
 	// rejected or absent order field is stored as "", so the raw column would
 	// put the no-row document first.
@@ -358,6 +368,7 @@ func TestListBreaksEmptyOrderKeyTiesByID(t *testing.T) {
 }
 
 func TestListStoresInNameOrder(t *testing.T) {
+	t.Parallel()
 	x, r, head := listFixture(t)
 	// The key sorts after alpha's, the name before it.
 	early := Store{Key: "k-zz", Name: "aardvark"}
@@ -394,6 +405,7 @@ func assertCursorInvalid(t testing.TB, what string, err error) {
 }
 
 func TestCursorIsBoundToItsQueryAndBuild(t *testing.T) {
+	t.Parallel()
 	x, r, head := listFixture(t)
 	ctx, stores := t.Context(), []string{alpha.Key}
 	searchPage := func(q SearchQuery) (Page[Document], error) {
@@ -440,6 +452,7 @@ func TestCursorIsBoundToItsQueryAndBuild(t *testing.T) {
 // Ranking draws on every store in the file, so an update of an uncovered store
 // can reorder results while the covered builds stay the same.
 func TestSearchCursorIsBoundToItsMatchOrder(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	filler := edit{
 		"short.md": "zebra x x x x x",
@@ -479,6 +492,7 @@ func TestSearchCursorIsBoundToItsMatchOrder(t *testing.T) {
 }
 
 func TestSearchCursorSurvivesARebuild(t *testing.T) {
+	t.Parallel()
 	r := newRepo()
 	head := r.commit("", edit{"once.md": "zebra x x", "thrice.md": "zebra zebra zebra"})
 	x := built(t, alpha, head, r)
@@ -501,6 +515,7 @@ func TestSearchCursorSurvivesARebuild(t *testing.T) {
 }
 
 func TestTitle(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct{ name, body, want string }{
 		{"atx", "# Hello", "Hello"},
 		{"closing hashes", "#  Hello ##  ", "Hello"},

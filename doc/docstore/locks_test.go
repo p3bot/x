@@ -12,6 +12,7 @@ import (
 )
 
 func TestLocks(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		if all, err := s.ListLocks(t.Context(), "scratch"); err != nil || len(all.Locks) != 0 || all.Notices != nil {
@@ -89,6 +90,7 @@ func TestLocks(t *testing.T) {
 }
 
 func TestLockOfAnUnregisteredDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		commitDocs(t, s, st, map[string]string{"loose.md": "x"})
@@ -109,6 +111,7 @@ func TestLockOfAnUnregisteredDocument(t *testing.T) {
 }
 
 func TestLockOfADocumentWithNoAddress(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		commitDocs(t, s, st, map[string]string{"odd\tdir/" + idC + "-odd.md": "x"})

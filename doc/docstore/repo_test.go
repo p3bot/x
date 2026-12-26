@@ -61,6 +61,7 @@ func wantUnreadable(t *testing.T, what string, err error, dir string) {
 }
 
 func TestUnreadableRepository(t *testing.T) {
+	t.Parallel()
 	remove := func(t *testing.T, dir string) {
 		if err := os.RemoveAll(dir); err != nil {
 			t.Fatal(err)
@@ -119,6 +120,7 @@ func TestUnreadableRepository(t *testing.T) {
 }
 
 func TestContentLostAfterIndexing(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "bad", "")
 	commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan", idA + "-att-x.png": "x"})
@@ -135,6 +137,7 @@ func TestContentLostAfterIndexing(t *testing.T) {
 // Only a config that is not committed is missing. One whose content is lost is
 // damage to the repository.
 func TestLostConfigIsNotAMissingOne(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "bad", "")
 	commitDocs(t, s, st, map[string]string{"config.cue": "name: \"bad\"\nfields: {}\n// edited\n"})
@@ -155,6 +158,7 @@ func TestLostConfigIsNotAMissingOne(t *testing.T) {
 // A symlink is no config, and the fix names the last commit that held a real
 // one, however often the symlink changed since.
 func TestASymlinkIsNotAConfig(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	dir := s.layout.repoDir(st.Key)
@@ -187,6 +191,7 @@ func TestASymlinkIsNotAConfig(t *testing.T) {
 
 // The repository is not at fault when the read never ran to its end.
 func TestReadErrorsThatAreNotTheRepositorys(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	ctx, cancel := context.WithCancel(t.Context())

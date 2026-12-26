@@ -3,13 +3,15 @@
 // environment of their own.
 //
 // Hermetic changes the process environment with t.Setenv, so a test that
-// calls it must not call t.Parallel. The helpers never change the process
+// calls it must not call t.Parallel, unless its package's TestMain calls Main,
+// which makes the environment hermetic once. The helpers never change the process
 // environment: whatever a test sets, before or after Hermetic, cannot reach
 // their git or be undone by them.
 package gittest
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -40,7 +42,8 @@ const (
 // directory, and GIT_NO_LAZY_FETCH=1, so a read of a blob a partial clone
 // lacks fails instead of fetching it). Some git versions the module supports
 // ignore that variable and still fetch; BloblessClone skips the test on one.
-// It skips t when git is not on PATH.
+// It skips t when git is not on PATH, and changes nothing when the process
+// environment is already hermetic, as it is under Main.
 //
 // gitcli strips every GIT_ variable from its runs but two, so only these
 // reach production git: GIT_NO_LAZY_FETCH on every run, and
@@ -50,6 +53,9 @@ const (
 func Hermetic(t testing.TB) {
 	t.Helper()
 	requireGit(t)
+	if isHermetic() {
+		return
+	}
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		if isGitVariable(name) {
@@ -59,10 +65,62 @@ func Hermetic(t testing.TB) {
 			}
 		}
 	}
-	for _, kv := range isolation(t) {
+	for _, kv := range isolation(t.TempDir()) {
 		name, value, _ := strings.Cut(kv, "=")
 		t.Setenv(name, value)
 	}
+}
+
+// Main runs a package's tests in a process environment that is hermetic from
+// the start, so that they can call t.Parallel. Call it as the whole of TestMain.
+// A test that changes the process environment itself must still be serial.
+func Main(m *testing.M) {
+	if err := runHermetic(m.Run); err != nil {
+		fmt.Fprintln(os.Stderr, "gittest:", err)
+		os.Exit(1)
+	}
+}
+
+func runHermetic(run func() int) (err error) {
+	templates, err := os.MkdirTemp("", "gittest-templates-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(templates)) }()
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); isGitVariable(name) {
+			if err := os.Unsetenv(name); err != nil {
+				return err
+			}
+		}
+	}
+	for _, kv := range isolation(templates) {
+		name, value, _ := strings.Cut(kv, "=")
+		if err := os.Setenv(name, value); err != nil {
+			return err
+		}
+	}
+	run()
+	return nil
+}
+
+// isHermetic reports whether the GIT_ variables of the process environment are
+// the isolation variables and no others.
+func isHermetic() bool {
+	templates := os.Getenv("GIT_TEMPLATE_DIR")
+	if entries, err := os.ReadDir(templates); err != nil || len(entries) != 0 {
+		return false
+	}
+	var have []string
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); isGitVariable(name) {
+			have = append(have, kv)
+		}
+	}
+	want := isolation(templates)
+	slices.Sort(have)
+	slices.Sort(want)
+	return slices.Equal(have, want)
 }
 
 // LocalZone makes the process's local time zone +05:45 until t ends, so a test
@@ -84,15 +142,14 @@ func requireGit(t testing.TB) {
 
 func isGitVariable(name string) bool { return strings.HasPrefix(strings.ToUpper(name), "GIT_") }
 
-// isolation is the hermetic git environment. The template directory is an
-// empty directory, not an empty value, since Windows may drop an empty
-// variable.
-func isolation(t testing.TB) []string {
+// isolation is the hermetic git environment. templates is an empty directory,
+// not an empty value, since Windows may drop an empty variable.
+func isolation(templates string) []string {
 	return []string{
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ATTR_NOSYSTEM=1",
-		"GIT_TEMPLATE_DIR=" + t.TempDir(),
+		"GIT_TEMPLATE_DIR=" + templates,
 		"GIT_NO_LAZY_FETCH=1",
 	}
 }
@@ -107,7 +164,7 @@ func helperEnv(t testing.TB) []string {
 			env = append(env, kv)
 		}
 	}
-	env = append(env, isolation(t)...)
+	env = append(env, isolation(t.TempDir())...)
 	return append(env,
 		"GIT_CONFIG_COUNT=2",
 		"GIT_CONFIG_KEY_0=core.attributesFile", "GIT_CONFIG_VALUE_0="+os.DevNull,

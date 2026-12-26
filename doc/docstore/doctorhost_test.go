@@ -38,6 +38,7 @@ func wantOnlyObjectsAdded(t *testing.T, s *Stores, st Store, before map[string]s
 }
 
 func TestDoctorJudgesTheHostsHead(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n", rowPath(t, idA): "order: \"a0\"\n"})
 	hostCommit(t, b, st, map[string]string{rowPath(t, idA): badRow})
 	before := snapshot(t, s.layout)
@@ -53,6 +54,7 @@ func TestDoctorJudgesTheHostsHead(t *testing.T) {
 }
 
 func TestDoctorOfAHealthyHostedStore(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "team", "")
@@ -77,6 +79,7 @@ func TestDoctorOfAHealthyHostedStore(t *testing.T) {
 }
 
 func TestDoctorOfAProtectedBranch(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "scratch", "")
@@ -107,6 +110,7 @@ func TestDoctorOfAProtectedBranch(t *testing.T) {
 }
 
 func TestDoctorOfATokenThatCannotWrite(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	s.settings.Vocabulary = kbVocabulary
@@ -151,6 +155,7 @@ func TestDoctorWithTheHostDown(t *testing.T) {
 }
 
 func TestDoctorOfANeverSyncedStoreWithTheHostDown(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "team", "")
@@ -162,6 +167,7 @@ func TestDoctorOfANeverSyncedStoreWithTheHostDown(t *testing.T) {
 }
 
 func TestDoctorReportsNamesTheAPICannotCarry(t *testing.T) {
+	t.Parallel()
 	const (
 		root   = `"caf\351.txt"`
 		top    = `".docstore/caf\351.md"`
@@ -215,6 +221,7 @@ func TestDoctorReportsNamesTheAPICannotCarry(t *testing.T) {
 
 // The name stops only writes, and this machine makes none.
 func TestDoctorOfAReadOnlyStoreAllowsNamesTheAPICannotCarry(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s, st := b.doctorStore(t, docformat.PolicyOptimistic)
 	commitTo(t, hostDir(t, s, st), map[string]string{`"caf\351.txt"`: "x"})
@@ -228,6 +235,7 @@ func TestDoctorOfAReadOnlyStoreAllowsNamesTheAPICannotCarry(t *testing.T) {
 // What stops a write is not looked for while a store is read-only here, so a fix
 // that writes has the checks run again first, and keeps its later steps.
 func TestDoctorFixesOfAReadOnlyStoreRunTheChecksAgain(t *testing.T) {
+	t.Parallel()
 	const again = "run the checks again and settle what stops a write"
 	b := newHostedBackend(t)
 	s, st := b.doctorStore(t, docformat.PolicyExclusive)
@@ -258,6 +266,7 @@ func TestDoctorFixesOfAReadOnlyStoreRunTheChecksAgain(t *testing.T) {
 // A fix puts a name that the API cannot carry before a command exactly when the
 // command would be refused for it.
 func TestDoctorFixesWaitForUnsendableNames(t *testing.T) {
+	t.Parallel()
 	const settle = "settle each name that the GitHub API cannot carry"
 	shard := filepath.ToSlash(filepath.Dir(rowPath(t, idB)))
 	register := func(s *Stores) error {
@@ -326,6 +335,7 @@ func TestDoctorFixesWaitForUnsendableNames(t *testing.T) {
 // The fixes that create a document again, delete a copy, or move a document
 // wait for a name in a directory that they write, and for no other.
 func TestDoctorFixesOfOtherWritesWaitForUnsendableNames(t *testing.T) {
+	t.Parallel()
 	const settle = "settle each name that the GitHub API cannot carry"
 	// doctorWith is Doctor on a hosted store with files committed to it, and
 	// with a name in dir that the API cannot carry.
@@ -392,6 +402,7 @@ func TestDoctorFixesOfOtherWritesWaitForUnsendableNames(t *testing.T) {
 // A checkin writes the document where the head has it, which another writer can
 // have changed since the checkout began.
 func TestDoctorFixesOfACheckinJudgeWhereItWrites(t *testing.T) {
+	t.Parallel()
 	const settle = "settle each name that the GitHub API cannot carry"
 	const file = idB + "-other.md"
 	// setup checks out notes/other, edits it, and commits files with a name in
@@ -487,6 +498,7 @@ func TestDoctorFixesOfACheckinJudgeWhereItWrites(t *testing.T) {
 }
 
 func TestDoctorFixOfABadConfigWaitsForUnsendableNames(t *testing.T) {
+	t.Parallel()
 	const settle = "settle each name that the GitHub API cannot carry"
 	for dir, blocked := range map[string]bool{"": true, ".docstore/notes/": false} {
 		b := newHostedBackend(t)
@@ -506,6 +518,7 @@ func TestDoctorFixOfABadConfigWaitsForUnsendableNames(t *testing.T) {
 }
 
 func TestCheckinBesideASubmodule(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s, st := b.metaStore(t, docformat.PolicyExclusive)
 	dir := hostDir(t, s, st)
@@ -523,6 +536,7 @@ func TestCheckinBesideASubmodule(t *testing.T) {
 }
 
 func TestDoctorWithAnExpiredToken(t *testing.T) {
+	t.Parallel()
 	b, s, _, _ := syncedStore(t, map[string]string{planFile: "plan\n", rowPath(t, idA): badRow})
 	s.settings.LockAgeWarning = new(time.Hour)
 	s.gitHub.Env = gittest.FakeGitHubEnv("expired")
@@ -537,6 +551,7 @@ func TestDoctorWithAnExpiredToken(t *testing.T) {
 }
 
 func TestDoctorOfAnUnwritableClone(t *testing.T) {
+	t.Parallel()
 	for _, readOnly := range []bool{false, true} {
 		b := newHostedBackend(t)
 		s := b.stores(t)
@@ -553,6 +568,7 @@ func TestDoctorOfAnUnwritableClone(t *testing.T) {
 }
 
 func TestDoctorOfALeftoverClone(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	initStore(t, s, "scratch", "")
 	old := filepath.Join(s.layout.reposDir(), cloneDirPrefix+"old")
@@ -623,6 +639,7 @@ func TestDoctorOfGitNetworkSettings(t *testing.T) {
 
 // A setting is ignored only where git would differ from the stores' network.
 func TestDiffersFromTheStoresNetwork(t *testing.T) {
+	t.Parallel()
 	github := &url.URL{Scheme: "https", Host: "github.com", Path: "/acme/repo.git"}
 	env := func(environ ...string) githost.Env { return githost.Env{Environ: environ} }
 	const proxy = "http://proxy.example:3128"
@@ -655,6 +672,7 @@ func TestDiffersFromTheStoresNetwork(t *testing.T) {
 }
 
 func TestDoctorOfAPublicStore(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		config string
 		warned bool
@@ -686,6 +704,7 @@ func TestDoctorOfAPublicStore(t *testing.T) {
 }
 
 func TestDoctorOfAHostThatCannotAnswer(t *testing.T) {
+	t.Parallel()
 	limited := func() error {
 		return fault.CodeRateLimited.New("the host limited the rate", "wait, then run the command again")
 	}
@@ -717,6 +736,7 @@ func TestDoctorOfAHostThatCannotAnswer(t *testing.T) {
 }
 
 func TestDoctorOfATokenThatCannotRead(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		code, fix string
 		set       func(b *backend, s *Stores, st Store)
@@ -741,6 +761,7 @@ func TestDoctorOfATokenThatCannotRead(t *testing.T) {
 }
 
 func TestDoctorOfACloneWithoutItsConfigAndTheHostDown(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "team", "")
@@ -759,6 +780,7 @@ func TestDoctorOfACloneWithoutItsConfigAndTheHostDown(t *testing.T) {
 // A staged row is compared at its base, which the clone can lack once the host's
 // head has moved on. Doctor does not have git fetch it.
 func TestDoctorOfAStagedRowWhoseBaseTheCloneLacks(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s, st := b.doctorStore(t, docformat.PolicyOptimistic)
 	checkOut(t, s, "plan")
@@ -788,6 +810,7 @@ func TestDoctorOfAStagedRowWhoseBaseTheCloneLacks(t *testing.T) {
 }
 
 func TestDoctorOfAHeadWhoseContentCannotBeFetched(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "team", "")
@@ -803,6 +826,7 @@ func TestDoctorOfAHeadWhoseContentCannotBeFetched(t *testing.T) {
 // A host that stopped answering is asked nothing more in the run, and each store
 // has one result for it.
 func TestDoctorAsksAnUnreachableHostNothingMore(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	s.settings.LockAgeWarning = new(time.Hour)
@@ -855,6 +879,7 @@ func TestDoctorAsksAnUnreachableHostNothingMore(t *testing.T) {
 // for the others, and the clone's directory is the one result for it, which says
 // what the run judged instead.
 func TestDoctorOfACloneThatCannotTakeAFetch(t *testing.T) {
+	t.Parallel()
 	for name, judged := range map[string]string{
 		"whole":   "so the store was judged at its clone's head",
 		"partial": "the store's documents were not judged, as its clone lacks some of their content",
@@ -886,6 +911,7 @@ func TestDoctorOfACloneThatCannotTakeAFetch(t *testing.T) {
 // A fetch that git could not write is its own result when the directory check
 // found another cause, which is not what the fetch writes.
 func TestDoctorOfAFetchTheCloneCannotTakeBesideAnotherDirectory(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "team", "")
@@ -916,6 +942,7 @@ func TestDoctorOfAFetchTheCloneCannotTakeBesideAnotherDirectory(t *testing.T) {
 // A fetch of the head's content that git could not write is the clone's result,
 // not the host's, which is still asked for the other store.
 func TestDoctorOfACloneThatCannotTakeTheHeadsContent(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	one := b.init(t, s, "one", "")
@@ -940,6 +967,7 @@ func TestDoctorOfACloneThatCannotTakeTheHeadsContent(t *testing.T) {
 // A fetch that the host could not answer stops the host being asked for the
 // other stores, as a head it could not give does.
 func TestDoctorAsksAHostWhoseFetchFailedNothingMore(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	one := b.init(t, s, "one", "")

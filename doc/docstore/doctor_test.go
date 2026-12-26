@@ -129,6 +129,7 @@ func (b *backend) doctorStore(t *testing.T, policy docformat.Policy) (*Stores, S
 }
 
 func TestDoctorOfSoundStoresFindsAndChangesNothing(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyExclusive)
 		initStore(t, s, "empty", "")
@@ -177,6 +178,7 @@ func wantSnapshot(t *testing.T, s *Stores, before, after map[string]string) {
 }
 
 func TestDoctorOfANewMachineCreatesNothing(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	wantCodes(t, doctorOf(t, s))
 	if len(snapshot(t, s.layout)) != 1 {
@@ -185,6 +187,7 @@ func TestDoctorOfANewMachineCreatesNothing(t *testing.T) {
 }
 
 func TestFoldChecks(t *testing.T) {
+	t.Parallel()
 	warning := CheckResult{Level: LevelWarning, Code: "X"}
 	if err := FoldChecks([]CheckResult{warning}); err != nil {
 		t.Error(err)
@@ -195,6 +198,7 @@ func TestFoldChecks(t *testing.T) {
 
 // The content rows of the table, each from one fault committed outside docstore.
 func TestDoctorContent(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		row := func(order string) string { return "order: \"" + order + "\"\n" }
 		docC := "notes/" + idC + "-third.md"
@@ -335,6 +339,7 @@ func commitMode(t *testing.T, s *Stores, st Store, mode, p, ref string) {
 }
 
 func TestDoctorOfEntriesThatAreNotRegularFiles(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyExclusive)
 		link := "notes/" + idC + "-link.md"
@@ -357,12 +362,14 @@ func TestDoctorOfEntriesThatAreNotRegularFiles(t *testing.T) {
 }
 
 func TestDoctorOfAConfigThatIsASymlink(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	commitMode(t, s, st, "120000", docformat.ConfigFile, "elsewhere.cue")
 	wantCodes(t, doctorOf(t, s), "STORE_CONFIG_MISSING", CheckNotRegularFile)
 }
 
 func TestDoctorOfSymlinksInDotDirectories(t *testing.T) {
+	t.Parallel()
 	for link, want := range map[string][]string{
 		".tools/link":                    nil,
 		"notes/.tools/link":              nil,
@@ -386,6 +393,7 @@ func TestDoctorOfSymlinksInDotDirectories(t *testing.T) {
 
 // Removing the files of a document that is only misnamed would lose them.
 func TestDoctorOfFilesWhoseDocumentIsMisnamed(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{"notes/" + idC + "-att-x.png": "x", rowPath(t, idC): "order: \"a5\"\n"}
 	for name, tc := range map[string]struct {
 		file, code string
@@ -428,6 +436,7 @@ func TestDoctorOfFilesWhoseDocumentIsMisnamed(t *testing.T) {
 }
 
 func TestDoctorOfAnUnregisteredStore(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	file := s.layout.registryFile()
 	backup, err := os.ReadFile(file)
@@ -462,6 +471,7 @@ func TestDoctorOfAnUnregisteredStore(t *testing.T) {
 }
 
 func TestDoctorOfARepositoryDirectoryWithAnotherName(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	dir := s.layout.repoDir(st.Key)
 	if err := os.Rename(dir, dir+".old"); err != nil {
@@ -473,6 +483,7 @@ func TestDoctorOfARepositoryDirectoryWithAnotherName(t *testing.T) {
 }
 
 func TestDoctorOfAnUnregisteredStoreBehindASymlink(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	dir, elsewhere := s.layout.repoDir(st.Key), filepath.Join(t.TempDir(), "repo")
 	if err := errors.Join(os.Rename(dir, elsewhere), os.Symlink(elsewhere, dir)); err != nil {
@@ -487,6 +498,7 @@ func TestDoctorOfAnUnregisteredStoreBehindASymlink(t *testing.T) {
 
 // The registry changes once the run has read it and is reading a store.
 func TestDoctorReadsTheRegistryAgainForTheRepositories(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		change func(other *Stores)
 		want   []string
@@ -514,6 +526,7 @@ func TestDoctorReadsTheRegistryAgainForTheRepositories(t *testing.T) {
 }
 
 func TestDoctorReportsEachOfThreeWarnings(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyExclusive)
 		commitDocs(t, s, st, map[string]string{
@@ -526,6 +539,7 @@ func TestDoctorReportsEachOfThreeWarnings(t *testing.T) {
 }
 
 func TestDoctorNameSharedWithAnUnregisteredDocument(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	commitDocs(t, s, st, map[string]string{"notes/plan.md": "x"})
 	h := doctorOf(t, s)
@@ -537,6 +551,7 @@ func TestDoctorNameSharedWithAnUnregisteredDocument(t *testing.T) {
 
 // A fix names what a command would be refused for, and the command then works.
 func TestDoctorFixesOfARefusedWrite(t *testing.T) {
+	t.Parallel()
 	equal := func(t *testing.T, s *Stores, st Store) {
 		commitDocs(t, s, st, map[string]string{rowPath(t, idB): "order: \"a0\"\n"})
 	}
@@ -574,6 +589,7 @@ func TestDoctorFixesOfARefusedWrite(t *testing.T) {
 
 // Following the fixes leaves nothing to find.
 func TestDoctorFixesWork(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	commitDocs(t, s, st, map[string]string{
 		"loose.md": "x", "notes/" + idC + "-third.md": "x", rowPath(t, idB): "order: \"a0\"\n",
@@ -601,6 +617,7 @@ func TestDoctorFixesWork(t *testing.T) {
 }
 
 func TestDoctorConfig(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		config, code, fix, readOnlyFix string
 	}{
@@ -632,6 +649,7 @@ func TestDoctorConfig(t *testing.T) {
 }
 
 func TestDoctorAcrossStores(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	far := initStore(t, s, "far", "")
 	commitDocs(t, s, st, map[string]string{rowPath(t, idA): "order: \"a0\"\nrelated: [\"" + idC + "\"]\n", "copies/" + idB + "-other.md": "x"})
@@ -666,6 +684,7 @@ func TestDoctorAcrossStores(t *testing.T) {
 }
 
 func TestDoctorFindsALostBlob(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{planFile, rowPath(t, idA)} {
 		s, st := doctorStore(t, docformat.PolicyExclusive)
 		loseObject(t, s.layout.repoDir(st.Key), "main:.docstore/"+file)
@@ -686,6 +705,7 @@ func withoutGit(t *testing.T, s *Stores) *Stores {
 }
 
 func TestDoctorWithoutGit(t *testing.T) {
+	t.Parallel()
 	s, _ := doctorStore(t, docformat.PolicyExclusive)
 	initStore(t, s, "far", "")
 	checkOut(t, s, "plan")
@@ -738,6 +758,7 @@ func TestDoctorIdentity(t *testing.T) {
 }
 
 func TestDoctorStateVersion(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	writeFile(t, s.layout.registryFile(), "not cue {")
 	hide(t, s, st)
@@ -755,6 +776,7 @@ func TestDoctorStateVersion(t *testing.T) {
 }
 
 func TestDoctorOlderStateIsNoFinding(t *testing.T) {
+	t.Parallel()
 	s, _ := doctorStore(t, docformat.PolicyExclusive)
 	s.migrations = append(s.migrations, func(context.Context, Layout) error { return errors.New("doctor migrated the state") })
 	before := snapshot(t, s.layout)
@@ -763,6 +785,7 @@ func TestDoctorOlderStateIsNoFinding(t *testing.T) {
 }
 
 func TestDoctorRegistry(t *testing.T) {
+	t.Parallel()
 	s, _ := doctorStore(t, docformat.PolicyExclusive)
 	corruptIndex(t, s, 0)
 	writeFile(t, s.layout.registryFile(), "stores: 5\n")
@@ -779,6 +802,7 @@ func TestDoctorRegistry(t *testing.T) {
 }
 
 func TestDoctorIndex(t *testing.T) {
+	t.Parallel()
 	sqlExec := func(t *testing.T, s *Stores, statement string) {
 		t.Helper()
 		db, err := sql.Open("sqlite", s.layout.indexFile())
@@ -847,6 +871,7 @@ func TestDoctorIndex(t *testing.T) {
 }
 
 func TestDoctorStatePaths(t *testing.T) {
+	t.Parallel()
 	l := func(s *Stores) Layout { return s.layout }
 	for name, tc := range map[string]struct {
 		// change returns the path that is to be reported, or none.
@@ -974,6 +999,7 @@ func storeDirs(t *testing.T, s *Stores, st Store) map[string]string {
 }
 
 func TestDoctorStoreDirectories(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	dirs := storeDirs(t, s, st)
 	wantCodes(t, doctorOf(t, s))
@@ -1011,6 +1037,7 @@ func TestDoctorStoreDirectories(t *testing.T) {
 }
 
 func TestDoctorDirectoryOfSeveralStores(t *testing.T) {
+	t.Parallel()
 	s, _ := doctorStore(t, docformat.PolicyExclusive)
 	initStore(t, s, "other", "")
 	body(t, s, "plan")
@@ -1031,6 +1058,7 @@ func TestDoctorDirectoryOfSeveralStores(t *testing.T) {
 }
 
 func TestDoctorDirectoryThatCannotBeListed(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	dir := filepath.Dir(storeDirs(t, s, st)["reads"])
 	chmod(t, dir, 0o300)
@@ -1048,6 +1076,7 @@ func TestDoctorDirectoryThatCannotBeListed(t *testing.T) {
 }
 
 func TestDoctorMissingRepositoryIsNotUnwritable(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	if err := os.RemoveAll(s.layout.repoDir(st.Key)); err != nil {
 		t.Fatal(err)
@@ -1079,6 +1108,7 @@ func (b *backend) aged(t *testing.T, policy docformat.Policy) (*Stores, Store) {
 func later(s *Stores) { s.now = func() time.Time { return time.Now().Add(48 * time.Hour) } }
 
 func TestDoctorOldLocks(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.aged(t, docformat.PolicyExclusive)
 		lockElsewhere(t, s, st, idA)
@@ -1127,6 +1157,7 @@ func TestDoctorOldLocks(t *testing.T) {
 }
 
 func TestDoctorOldCheckouts(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
 			s, _ := b.aged(t, policy)
@@ -1147,6 +1178,7 @@ func TestDoctorOldCheckouts(t *testing.T) {
 }
 
 func TestDoctorDefaultLockAge(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyExclusive)
 		lockElsewhere(t, s, st, idB)
@@ -1177,6 +1209,7 @@ func TestDoctorDefaultLockAge(t *testing.T) {
 }
 
 func TestDoctorOldConfigCheckout(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, _ := b.aged(t, docformat.PolicyReadonly)
 		co, err := s.CheckoutConfig(t.Context(), "scratch")
@@ -1193,6 +1226,7 @@ func TestDoctorOldConfigCheckout(t *testing.T) {
 }
 
 func TestDoctorStaleCheckouts(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.aged(t, docformat.PolicyExclusive)
 		s.settings.LockAgeWarning = new(time.Duration(0))
@@ -1215,6 +1249,7 @@ func TestDoctorStaleCheckouts(t *testing.T) {
 }
 
 func TestDoctorStaleNewDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.aged(t, docformat.PolicyExclusive)
 		co, err := s.Create(t.Context(), "scratch:notes/fresh")
@@ -1234,6 +1269,7 @@ func TestDoctorStaleNewDocument(t *testing.T) {
 }
 
 func TestDoctorUnfinishedCheckouts(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.aged(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "plan")
@@ -1264,6 +1300,7 @@ func TestDoctorUnfinishedCheckouts(t *testing.T) {
 // An enclosing repository answers for a store whose own is gone, and has none of
 // its locks. The checkout's edit must not be given up for that.
 func TestDoctorDoesNotAskAnotherRepositoryForLocks(t *testing.T) {
+	t.Parallel()
 	s, st := aged(t, docformat.PolicyExclusive)
 	checkOut(t, s, "plan")
 	later(s)
@@ -1277,6 +1314,7 @@ func TestDoctorDoesNotAskAnotherRepositoryForLocks(t *testing.T) {
 }
 
 func TestDoctorBadRecordHidesNoOther(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.aged(t, docformat.PolicyExclusive)
 		checkOut(t, s, "plan")
@@ -1289,6 +1327,7 @@ func TestDoctorBadRecordHidesNoOther(t *testing.T) {
 }
 
 func TestDoctorLeavesOutAStoreForgottenMeanwhile(t *testing.T) {
+	t.Parallel()
 	s, _ := doctorStore(t, docformat.PolicyExclusive)
 	initStore(t, s, "zeta", "")
 	done := false
@@ -1310,6 +1349,7 @@ func TestDoctorLeavesOutAStoreForgottenMeanwhile(t *testing.T) {
 }
 
 func TestDoctorEndsWithItsContext(t *testing.T) {
+	t.Parallel()
 	s, _ := doctorStore(t, docformat.PolicyExclusive)
 	ctx, cancel := context.WithCancel(t.Context())
 	racing := openTraced(t, s.layout, s.settings, func(githost.Event) { cancel() })
@@ -1323,6 +1363,7 @@ func TestDoctorEndsWithItsContext(t *testing.T) {
 
 // A tool with few commands gets fixes that name none.
 func TestDoctorWithNoVocabulary(t *testing.T) {
+	t.Parallel()
 	s, st := aged(t, docformat.PolicyExclusive)
 	s.settings.Vocabulary = Vocabulary{}
 	checkOut(t, s, "plan")
@@ -1344,6 +1385,7 @@ func takeClaim(t *testing.T, s *Stores, st Store, claim string, by Checkout) {
 }
 
 func TestDoctorCheckoutsThatLostTheirClaim(t *testing.T) {
+	t.Parallel()
 	s, st := aged(t, docformat.PolicyOptimistic)
 	plan, other := checkOut(t, s, "plan"), checkOut(t, s, "other")
 	takeClaim(t, s, st, idA, other)
@@ -1374,6 +1416,7 @@ func TestDoctorCheckoutsThatLostTheirClaim(t *testing.T) {
 }
 
 func TestDoctorStaleUnregisteredCheckout(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	commitDocs(t, s, st, map[string]string{"loose.md": "x"})
 	forceRelease(t, s, st, checkOut(t, s, "scratch:loose").ID)
@@ -1384,6 +1427,7 @@ func TestDoctorStaleUnregisteredCheckout(t *testing.T) {
 // Committed text that would break a result's line, or reorder it, is quoted, and
 // no command names a document by it.
 func TestDoctorQuotesCommittedText(t *testing.T) {
+	t.Parallel()
 	const loose = "notes/a\u202eb.md"
 	quoted := `"notes/a\u202eb.md"`
 
@@ -1489,6 +1533,7 @@ func TestDoctorQuotesCommittedText(t *testing.T) {
 }
 
 func TestDoctorOfAHostedStore(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	s.settings.Vocabulary = kbVocabulary
@@ -1503,6 +1548,7 @@ func TestDoctorOfAHostedStore(t *testing.T) {
 }
 
 func TestDoctorOfADamagedSyncRecord(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "web", "")
@@ -1521,6 +1567,7 @@ func TestDoctorOfADamagedSyncRecord(t *testing.T) {
 }
 
 func TestDoctorLockThatNoCommandCanName(t *testing.T) {
+	t.Parallel()
 	s, st := aged(t, docformat.PolicyExclusive)
 	lockElsewhere(t, s, st, "odd")
 	later(s)
@@ -1532,6 +1579,7 @@ func TestDoctorLockThatNoCommandCanName(t *testing.T) {
 }
 
 func TestDoctorSeveralEqualOrderKeys(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	commitDocs(t, s, st, map[string]string{
 		"notes/" + idC + "-third.md": "x", rowPath(t, idC): "order: \"a0\"\n", rowPath(t, idB): "order: \"a0\"\n",
@@ -1547,6 +1595,7 @@ func TestDoctorSeveralEqualOrderKeys(t *testing.T) {
 // Running the order commands of the fixes as printed clears the results, and
 // keeps the documents in the order they were listed in.
 func TestDoctorOrderFixesClear(t *testing.T) {
+	t.Parallel()
 	order := regexp.MustCompile(`kb order (?:--after ([\w:/-]+) ([\w:/-]+)|([\w:/-]+) --last)`)
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, tc := range map[string]struct {
@@ -1586,6 +1635,7 @@ func TestDoctorOrderFixesClear(t *testing.T) {
 }
 
 func TestDoctorOrderFixesWithoutAPosition(t *testing.T) {
+	t.Parallel()
 	s, _, _ := (&backend{}).orderStore(t, map[string]string{"a": "a0", "b": "a0", "c": "", "d": "!"})
 	s.settings.Vocabulary.OrderLast, s.settings.Vocabulary.OrderAfter = gitlock.Template{}, gitlock.Template{}
 	h := doctorOf(t, s)
@@ -1602,6 +1652,7 @@ func TestDoctorOrderFixesWithoutAPosition(t *testing.T) {
 }
 
 func TestDoctorEqualOrderKeysAfterASharedID(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	commitDocs(t, s, st, map[string]string{
 		"notes/" + idA + "-other.md": "x", "notes/plan.md": "x", rowPath(t, idB): "order: \"a0\"\n",
@@ -1611,6 +1662,7 @@ func TestDoctorEqualOrderKeysAfterASharedID(t *testing.T) {
 }
 
 func TestDoctorQuotesCommittedNames(t *testing.T) {
+	t.Parallel()
 	for dir, want := range map[string]string{
 		"Bad Dir":              "'s:Bad Dir/e'",
 		"Bad $(touch pwned);x": "'s:Bad $(touch pwned);x/e'",
@@ -1632,6 +1684,7 @@ func TestDoctorQuotesCommittedNames(t *testing.T) {
 }
 
 func TestDoctorUnregisteredNameFixWorks(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	commitDocs(t, s, st, map[string]string{"My File.md": "x"})
 	co := checkOut(t, s, "scratch:My File")
@@ -1658,6 +1711,7 @@ func unfinish(t *testing.T, s *Stores, st Store, co Checkout) {
 // A live checkout refuses a second one, a move, and a delete, and takes a row
 // command without committing it.
 func TestDoctorFixesWithACheckout(t *testing.T) {
+	t.Parallel()
 	const condition, otherwise = ": if this session holds it, ", "; otherwise report it to the user"
 	noFix := func(t *testing.T, fix, part string) {
 		t.Helper()
@@ -1776,6 +1830,7 @@ func TestDoctorFixesWithACheckout(t *testing.T) {
 // The shared-name and shared-order fixes name a command for every document but
 // one, and never a check-in that the shared name would refuse.
 func TestDoctorSharedNameAndOrderFixes(t *testing.T) {
+	t.Parallel()
 	no := func(t *testing.T, fix, part string) {
 		t.Helper()
 		if strings.Contains(fix, part) {
@@ -1999,6 +2054,7 @@ func TestDoctorSharedNameAndOrderFixes(t *testing.T) {
 }
 
 func TestDoctorAliases(t *testing.T) {
+	t.Parallel()
 	row := func(order string, aliases ...string) string {
 		quoted := make([]string, len(aliases))
 		for i, a := range aliases {
@@ -2096,6 +2152,7 @@ func TestDoctorAliases(t *testing.T) {
 // The checkout of the document that keeps a shared name is discarded ahead of a
 // directory rename, so the fix restores it without a move.
 func TestDoctorBadDirectoryKeeperIsRestored(t *testing.T) {
+	t.Parallel()
 	registered := "Bad Dir/" + idC + "-one.md"
 	for name, keeper := range map[string]string{"registered": idC, "unregistered": ""} {
 		t.Run(name, func(t *testing.T) {
@@ -2171,6 +2228,7 @@ func TestDoctorBadDirectoryKeeperIsRestored(t *testing.T) {
 // Staged metadata that cannot be compared with its base is kept, so no fix says
 // to discard its checkout.
 func TestDoctorKeepsAnUnreadableStagedRow(t *testing.T) {
+	t.Parallel()
 	kept := func(t *testing.T, fix string) {
 		t.Helper()
 		wantHolds(t, "fix", fix, "could not be read, so keep it")
@@ -2213,6 +2271,7 @@ func TestDoctorKeepsAnUnreadableStagedRow(t *testing.T) {
 // A stale checkout's list field is listed by the items it added and removed, so
 // that setting them again leaves the others as the head has them.
 func TestDoctorListsChangedItems(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyOptimistic)
 	checkOut(t, s, "plan")
 	if _, err := s.MetaAdd(t.Context(), Input{Text: idA}, "tags", "z"); err != nil {
@@ -2232,6 +2291,7 @@ func TestDoctorListsChangedItems(t *testing.T) {
 // Two copies of an id, one of them checked out under a name that another
 // document has: neither a check-in nor the name can be settled first.
 func TestDoctorDuplicateCopyWithACheckoutInASharedName(t *testing.T) {
+	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
 	commitDocs(t, s, st, map[string]string{rowPath(t, idB): "order: \"a1\"\n"})
 	co := checkOut(t, s, "other")
@@ -2275,6 +2335,7 @@ func TestDoctorDuplicateCopyWithACheckoutInASharedName(t *testing.T) {
 // A discard drops what a checkout staged. The fix notes it while the checkout
 // exists, and sets it on the copy that is checked in, so following it commits it.
 func TestDoctorKeepsStagedMetadata(t *testing.T) {
+	t.Parallel()
 	const noted = `note the metadata that the checkout staged: status is "accepted"`
 	stage := func(t *testing.T, s *Stores, doc string) {
 		t.Helper()

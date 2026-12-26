@@ -47,6 +47,7 @@ func (b *backend) orderStore(t *testing.T, keys map[string]string) (*Stores, Sto
 }
 
 func TestOrder(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		keys := map[string]string{"a": "a0", "b": "a1", "c": "a1", "d": "a2", "e": ""}
 		before := func(n string) Place { return Place{Rank: RankBefore, Target: Input{Text: "scratch:notes/" + n}} }
@@ -114,6 +115,7 @@ func TestOrder(t *testing.T) {
 }
 
 func TestOrderKeyBounds(t *testing.T) {
+	t.Parallel()
 	const least = "A00000000000000000000000000"
 	k := orderKeys{"x": least, "y": least + "V"}
 	for name, between := range map[string]func() (string, error){
@@ -129,6 +131,7 @@ func TestOrderKeyBounds(t *testing.T) {
 }
 
 func TestStagedOrder(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st, id := b.orderStore(t, map[string]string{"a": "a0", "b": "a1"})
 		co := checkOut(t, s, id("b"))
@@ -145,6 +148,7 @@ func TestStagedOrder(t *testing.T) {
 
 // Two machines that insert between the same neighbours make equal keys.
 func TestEqualInsertsFromTwoClones(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		keys := map[string]string{"a": "a0", "b": "a1", "c": "a5", "d": "a6"}
 		merged := map[string]string{"a": "a0", "b": "a1"}
@@ -183,6 +187,7 @@ func (b *backend) movable(t *testing.T) (*Stores, Store) {
 }
 
 func TestMove(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.movable(t)
 		s.settings.CommitPrefix = "kb: "
@@ -231,6 +236,7 @@ func TestMove(t *testing.T) {
 }
 
 func TestMoveRefusals(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.movable(t)
 		b.init(t, s, "far", "")
@@ -259,6 +265,7 @@ func TestMoveRefusals(t *testing.T) {
 }
 
 func TestPolicyOfAMove(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.movable(t)
 		commitDocs(t, s, st, map[string]string{"config.cue": "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: {frozen: \"readonly\", busy: \"exclusive\"}}\nfields: {" + testFields + "}\n"})
@@ -287,6 +294,7 @@ func TestPolicyOfAMove(t *testing.T) {
 }
 
 func TestConcurrentEditMovesToo(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, to := range map[string]string{"move": "live", "rename": "notes"} {
 			t.Run(name, func(t *testing.T) {
@@ -317,6 +325,7 @@ func TestConcurrentEditMovesToo(t *testing.T) {
 }
 
 func TestDelete(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.movable(t)
 		far := b.init(t, s, "far", "")
@@ -348,6 +357,7 @@ func TestDelete(t *testing.T) {
 }
 
 func TestDeleteOfACopyKeepsWhatItShares(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.movable(t)
 		commitDocs(t, s, st, map[string]string{"live/" + idA + "-copy.md": "copy"})
@@ -362,6 +372,7 @@ func TestDeleteOfACopyKeepsWhatItShares(t *testing.T) {
 }
 
 func TestDocumentChangedDuringAMoveOrDelete(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		moved := map[string]string{planFile: gone, "notes/" + idA + "-elsewhere.md": "plan\n"}
 		deleted := map[string]string{planFile: gone}

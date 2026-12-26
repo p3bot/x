@@ -231,6 +231,7 @@ func movesBranch(tx githost.Transaction) bool {
 }
 
 func TestCheckoutAndCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
 			t.Run(string(policy), func(t *testing.T) {
@@ -299,6 +300,7 @@ func TestCheckoutAndCheckin(t *testing.T) {
 }
 
 func TestLockHolder(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -317,6 +319,7 @@ func TestLockHolder(t *testing.T) {
 }
 
 func TestConcurrentCheckouts(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, tc := range map[string]struct {
 			policy docformat.Policy
@@ -407,6 +410,7 @@ func dieAt(t *testing.T, s *Stores, n int, op func(*Stores) error) (dead bool) {
 }
 
 func TestCheckoutThatDiesCanBeDiscarded(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, file := range map[string]string{"registered": idA + "-plan.md", "unregistered": "plan.md"} {
 			t.Run(name, func(t *testing.T) {
@@ -464,6 +468,7 @@ func TestCheckoutThatDiesCanBeDiscarded(t *testing.T) {
 }
 
 func TestHalfCopiedCheckoutCommitsNothing(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -492,6 +497,7 @@ func TestHalfCopiedCheckoutCommitsNothing(t *testing.T) {
 
 // A claim whose checkout recorded no lock is never taken from it.
 func TestClaimWithNoTokenIsKept(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
 			s := b.stores(t)
@@ -522,6 +528,7 @@ func TestClaimWithNoTokenIsKept(t *testing.T) {
 }
 
 func TestCheckoutCopiesTheHeadReadUnderItsLock(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -541,6 +548,7 @@ func TestCheckoutCopiesTheHeadReadUnderItsLock(t *testing.T) {
 }
 
 func TestPolicyThatChangesDuringCheckout(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, tc := range map[string]struct {
 			to    docformat.Policy
@@ -579,6 +587,7 @@ type readerFunc func([]byte) (int, error)
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestRefusedCheckoutsLeaveNothing(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		valid := configWith("scratch", docformat.PolicyExclusive, "")
 		for name, tc := range map[string]struct {
@@ -641,6 +650,7 @@ func lockElsewhere(t *testing.T, s *Stores, st Store, id string) {
 }
 
 func TestCheckoutNeedsAHostOnlyForALock(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.host = ""
@@ -657,6 +667,7 @@ func TestCheckoutNeedsAHostOnlyForALock(t *testing.T) {
 }
 
 func TestCheckoutWhoseLockIsUnresolved(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, released := range map[string]bool{"then released": true, "never confirmed": false} {
 			t.Run(name, func(t *testing.T) {
@@ -697,6 +708,7 @@ func TestCheckoutWhoseLockIsUnresolved(t *testing.T) {
 }
 
 func TestStaleClaimIsTakenOver(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -731,6 +743,7 @@ func TestStaleClaimIsTakenOver(t *testing.T) {
 }
 
 func TestDiscard(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -769,6 +782,7 @@ func TestDiscard(t *testing.T) {
 }
 
 func TestPathsThatNameNoCheckout(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -793,6 +807,7 @@ func TestPathsThatNameNoCheckout(t *testing.T) {
 }
 
 func TestDiscardThatCannotConfirmTheRelease(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -832,6 +847,7 @@ func TestDiscardThatCannotConfirmTheRelease(t *testing.T) {
 }
 
 func TestListCheckouts(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -896,6 +912,7 @@ func TestListCheckouts(t *testing.T) {
 }
 
 func TestListCheckoutsBesideAStoreThatCannotBeRead(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)

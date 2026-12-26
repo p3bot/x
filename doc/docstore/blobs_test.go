@@ -73,6 +73,7 @@ func listAll(t *testing.T, s *Stores) Page[Entry] {
 }
 
 func TestLacking(t *testing.T) {
+	t.Parallel()
 	b, s, st := hostedStore(t, map[string]string{"a.md": "same", "b.md": "same", "c.md": "c", "empty.md": ""})
 	git := &gitRuns{}
 	s = b.open(t, s.layout, s.settings, git.trace)
@@ -119,6 +120,7 @@ func TestLacking(t *testing.T) {
 }
 
 func TestLocalReadsLookForNoMissingBlob(t *testing.T) {
+	t.Parallel()
 	s, st := metaStore(t, docformat.PolicyExclusive)
 	commitDocs(t, s, st, map[string]string{"notes/" + idA + "-att-x.png": "x"})
 	body(t, s, idA)
@@ -144,6 +146,7 @@ func TestLocalReadsLookForNoMissingBlob(t *testing.T) {
 }
 
 func TestFirstIndexBuildFetchesOnce(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{"notes/aaaaaaaa22-att-x.png": "never read by the index"}
 	var indexed []string
 	for i := range 40 {
@@ -178,6 +181,7 @@ func TestFirstIndexBuildFetchesOnce(t *testing.T) {
 }
 
 func TestIndexUpdateFetchesWhatChanged(t *testing.T) {
+	t.Parallel()
 	b, s, st := hostedStore(t, planWithAttachments(t))
 	listAll(t, s)
 	fetches := recordFetches(s, nil)
@@ -208,6 +212,7 @@ func TestIndexUpdateFetchesWhatChanged(t *testing.T) {
 }
 
 func TestGetAttachmentFetchesItAlone(t *testing.T) {
+	t.Parallel()
 	b, s, st := hostedStore(t, planWithAttachments(t))
 	listAll(t, s)
 	fetches := recordFetches(s, nil)
@@ -230,6 +235,7 @@ func TestGetAttachmentFetchesItAlone(t *testing.T) {
 }
 
 func TestMetaGetFetchesAttachmentsOnce(t *testing.T) {
+	t.Parallel()
 	b, s, st := hostedStore(t, planWithAttachments(t))
 	listAll(t, s)
 	fetches := recordFetches(s, nil)
@@ -244,6 +250,7 @@ func TestMetaGetFetchesAttachmentsOnce(t *testing.T) {
 }
 
 func TestConfigReadsFetchTheConfig(t *testing.T) {
+	t.Parallel()
 	for name, read := range map[string]func(*Stores) error{
 		"ReadConfig": func(s *Stores) error { _, err := s.ReadConfig(t.Context(), "team"); return err },
 		"Details": func(s *Stores) error {
@@ -263,6 +270,7 @@ func TestConfigReadsFetchTheConfig(t *testing.T) {
 }
 
 func TestEachStoreIsFetchedOnce(t *testing.T) {
+	t.Parallel()
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	var want [][]string
@@ -279,6 +287,7 @@ func TestEachStoreIsFetchedOnce(t *testing.T) {
 }
 
 func TestHeadWithoutAStore(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "team", "")
@@ -322,6 +331,7 @@ func reads(ctx context.Context, s *Stores) map[string]struct {
 }
 
 func TestBlobThatTheHostDoesNotHold(t *testing.T) {
+	t.Parallel()
 	for name := range reads(t.Context(), nil) {
 		t.Run(name, func(t *testing.T) {
 			b, s, st := hostedStore(t, planWithAttachments(t))
@@ -364,6 +374,7 @@ func packs(t *testing.T, dir string) []string {
 }
 
 func TestDamagedCloneKeepsItsFix(t *testing.T) {
+	t.Parallel()
 	for name, contentOnly := range map[string]bool{"every pack": false, "the packs of blobs": true} {
 		t.Run(name, func(t *testing.T) {
 			b, s, st := hostedStore(t, planWithAttachments(t))
@@ -419,6 +430,7 @@ func TestDamagedCloneKeepsItsFix(t *testing.T) {
 // The index and the clones are in different directories, so one can be restored or
 // cleaned without the other.
 func TestBlobsLostFromACloneAfterIndexing(t *testing.T) {
+	t.Parallel()
 	config := configWith("team", docformat.PolicyExclusive, testFields)
 	files := planWithAttachments(t)
 	files[docformat.ConfigFile] = config
@@ -474,6 +486,7 @@ func TestBlobsLostFromACloneAfterIndexing(t *testing.T) {
 }
 
 func TestReadOfAnIndexedHeadLooksAtNoOtherFile(t *testing.T) {
+	t.Parallel()
 	b, s, _ := hostedStore(t, planWithAttachments(t))
 	listAll(t, s)
 	git := &gitRuns{}
@@ -487,6 +500,7 @@ func TestReadOfAnIndexedHeadLooksAtNoOtherFile(t *testing.T) {
 // A hosted document gets its id from a checkin, as a local one does, so the fix
 // names the checkout unless the policy refuses one.
 func TestRelationToAHostedDocumentWithNoID(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyReadonly} {
 		s, _ := metaStore(t, docformat.PolicyExclusive)
 		b := newHostedBackend(t)
@@ -516,6 +530,7 @@ func TestRelationToAHostedDocumentWithNoID(t *testing.T) {
 }
 
 func TestRelationToAHostedDocument(t *testing.T) {
+	t.Parallel()
 	s, st := metaStore(t, docformat.PolicyExclusive)
 	b := newHostedBackend(t)
 	s = b.open(t, s.layout, s.settings, nil)
@@ -530,6 +545,7 @@ func TestRelationToAHostedDocument(t *testing.T) {
 }
 
 func TestFailedFetchKeepsTheHostsCode(t *testing.T) {
+	t.Parallel()
 	for code, tc := range map[string]struct {
 		exit   int
 		fix    string
@@ -559,6 +575,7 @@ func TestFailedFetchKeepsTheHostsCode(t *testing.T) {
 
 // After a fetch that failed, the missing blobs are not looked up.
 func TestFailedFetchIsTheLastGitRun(t *testing.T) {
+	t.Parallel()
 	b, s, _ := hostedStore(t, planWithAttachments(t))
 	git := &gitRuns{}
 	s = b.open(t, s.layout, s.settings, git.trace)
@@ -574,6 +591,7 @@ func TestFailedFetchIsTheLastGitRun(t *testing.T) {
 
 // A fetch that says it succeeded and brings nothing is not run for ever.
 func TestFetchThatBringsNothing(t *testing.T) {
+	t.Parallel()
 	_, s, _ := hostedStore(t, planWithAttachments(t))
 	fetches := 0
 	s.hook(hooks{fetch: func([]string, func() error) error { fetches++; return nil }})
@@ -585,6 +603,7 @@ func TestFetchThatBringsNothing(t *testing.T) {
 }
 
 func TestNoLockIsHeldDuringAFetch(t *testing.T) {
+	t.Parallel()
 	for name := range reads(t.Context(), nil) {
 		t.Run(name, func(t *testing.T) {
 			b, s, st := hostedStore(t, planWithAttachments(t))
@@ -617,6 +636,7 @@ func TestNoLockIsHeldDuringAFetch(t *testing.T) {
 
 // What a read found before its fetch may be gone from the head after it.
 func TestHeadThatMovesDuringAFetch(t *testing.T) {
+	t.Parallel()
 	for name, read := range map[string]func(*testing.T, *Stores) Resolution{
 		"attachment": func(t *testing.T, s *Stores) Resolution {
 			got, err := s.GetAttachment(t.Context(), Input{Text: idA}, "a.txt")
@@ -672,6 +692,7 @@ func TestHeadThatMovesDuringAFetch(t *testing.T) {
 }
 
 func TestStoreForgottenDuringAFetch(t *testing.T) {
+	t.Parallel()
 	for name, fails := range map[string]bool{"the fetch fails": true, "the fetch ends well": false} {
 		t.Run(name, func(t *testing.T) {
 			b, s, _ := hostedStore(t, planWithAttachments(t))
@@ -694,6 +715,7 @@ func TestStoreForgottenDuringAFetch(t *testing.T) {
 }
 
 func TestCancelledFetch(t *testing.T) {
+	t.Parallel()
 	_, s, _ := hostedStore(t, planWithAttachments(t))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -704,6 +726,7 @@ func TestCancelledFetch(t *testing.T) {
 }
 
 func TestBackendThatCannotBeFetchedFrom(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := Store{Key: "team-" + idA, Name: "team", AddressName: "team", Backend: BackendGitLab, Repo: Repo{Host: "gitlab.com", Owner: "o", Name: "r"}}
 	err := s.fetch(t.Context(), lack{st: st, files: []treeFile{{path: "a.md", blob: strings.Repeat("1", 40)}}})

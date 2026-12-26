@@ -11,6 +11,7 @@ import (
 )
 
 func TestGet(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -48,6 +49,7 @@ func TestGet(t *testing.T) {
 }
 
 func TestInvalidInputs(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -83,6 +85,7 @@ func TestInvalidInputs(t *testing.T) {
 }
 
 func TestResolveExactAndNew(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -117,6 +120,7 @@ func TestResolveExactAndNew(t *testing.T) {
 }
 
 func TestMatchTiers(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -163,6 +167,7 @@ func hosted(t *testing.T, s *Stores, name, owner string, files map[string]string
 }
 
 func TestAmbiguousOrder(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		for _, name := range []string{"beta", "alpha"} {
@@ -182,6 +187,7 @@ func TestAmbiguousOrder(t *testing.T) {
 }
 
 func TestAmbiguousOrderPutsTheRemotesOwnerFirst(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	files := map[string]string{"notes/" + idA + "-plan.md": "plan"}
 	for _, name := range []string{"beta", "alpha"} {
@@ -205,6 +211,7 @@ func TestAmbiguousOrderPutsTheRemotesOwnerFirst(t *testing.T) {
 }
 
 func TestRemoteOwner(t *testing.T) {
+	t.Parallel()
 	for remote, want := range map[string]string{
 		"https://github.com/p3bot/x.git":         "github.com p3bot",
 		"https://user:pw@github.com:443/p3bot/x": "github.com p3bot",
@@ -229,6 +236,7 @@ func TestRemoteOwner(t *testing.T) {
 // Files added outside docstore can share an address or an id, and can have a
 // path that no address is written for.
 func TestFilesAddedOutside(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -258,6 +266,7 @@ func TestFilesAddedOutside(t *testing.T) {
 // A fragment's matches are counted and listed as documents, though several can
 // share an address.
 func TestAmbiguousFragmentListsDocuments(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -291,6 +300,7 @@ func TestAmbiguousFragmentListsDocuments(t *testing.T) {
 }
 
 func TestGetAttachment(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -325,6 +335,7 @@ func TestGetAttachment(t *testing.T) {
 }
 
 func TestListOrderAndPaging(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -399,6 +410,7 @@ func TestListOrderAndPaging(t *testing.T) {
 func list1(lines []string, _ Page[Entry]) []string { return lines }
 
 func TestSearch(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		for _, name := range []string{"one", "two"} {
@@ -436,6 +448,7 @@ func TestSearch(t *testing.T) {
 }
 
 func TestResolveIDPrefix(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")

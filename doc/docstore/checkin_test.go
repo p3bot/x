@@ -42,6 +42,7 @@ func refuseCheckin(t *testing.T, s *Stores, st Store, path, code string, exit in
 }
 
 func TestFencedCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, interfere := range map[string]func(*testing.T, *Stores, Store){
 			"released": func(*testing.T, *Stores, Store) {},
@@ -84,6 +85,7 @@ func TestFencedCheckin(t *testing.T) {
 
 // The lock can go between the attempt's read of it and its write.
 func TestFencedInTheTransaction(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -102,6 +104,7 @@ func TestFencedInTheTransaction(t *testing.T) {
 }
 
 func TestUnchangedCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, tc := range map[string]struct {
 			before func(*testing.T, *Stores, Store)
@@ -140,6 +143,7 @@ func TestUnchangedCheckin(t *testing.T) {
 }
 
 func TestReadOnlyCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -161,6 +165,7 @@ func TestReadOnlyCheckin(t *testing.T) {
 
 // A document that another writer moved has the policy of where it is now.
 func TestPolicyOfAMovedDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		doc := idA + "-plan.md"
 		config := func(readonly string) string {
@@ -199,6 +204,7 @@ func TestPolicyOfAMovedDocument(t *testing.T) {
 
 // A lock taken under an earlier policy is honoured.
 func TestOptimisticCheckinHonoursALock(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.policyStore(t, s, "scratch", docformat.PolicyOptimistic)
@@ -214,6 +220,7 @@ func TestOptimisticCheckinHonoursALock(t *testing.T) {
 }
 
 func TestLockedNamesACheckoutOnThisMachine(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.policyStore(t, s, "scratch", docformat.PolicyOptimistic)
@@ -236,6 +243,7 @@ func TestLockedNamesACheckoutOnThisMachine(t *testing.T) {
 const lines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
 
 func TestRebase(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		doc, png, txt := idA+"-plan.md", idA+"-att-x.png", idA+"-att-x.txt"
 		binary := func(s string) string { return "\x00" + s }
@@ -415,6 +423,7 @@ func rebasing(t *testing.T, b *backend) (*Stores, Store, Checkout) {
 }
 
 func TestInterruptedRebaseIsFinished(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st, co := rebasing(t, b)
 		want, out := refuseCheckin(t, s, st, co.Path, "CONFLICTED", 5, "checkout, lock")
@@ -447,6 +456,7 @@ func TestInterruptedRebaseIsFinished(t *testing.T) {
 }
 
 func TestInterruptedRebaseKeepsALaterEdit(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st, co := rebasing(t, b)
 		if !dieInRebase(t, s, 1, co.Path) {
@@ -470,6 +480,7 @@ func TestInterruptedRebaseKeepsALaterEdit(t *testing.T) {
 }
 
 func TestDiscardOfAPendingRebaseLeavesNothing(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st, co := rebasing(t, b)
 		if !dieInRebase(t, s, 1, co.Path) {
@@ -484,6 +495,7 @@ func TestDiscardOfAPendingRebaseLeavesNothing(t *testing.T) {
 
 // Marker-like text that a rebase did not write is a document's own.
 func TestOnlyARebasesMarkersAreRefused(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -495,6 +507,7 @@ func TestOnlyARebasesMarkersAreRefused(t *testing.T) {
 }
 
 func TestDeletedAtTheHead(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, tc := range map[string]struct{ from, to map[string]string }{
 			"document":                    {map[string]string{idA + "-plan.md": "plan"}, map[string]string{idA + "-plan.md": gone}},
@@ -520,6 +533,7 @@ func TestDeletedAtTheHead(t *testing.T) {
 }
 
 func TestCheckinFollowsAMovedBranch(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -547,6 +561,7 @@ func TestCheckinFollowsAMovedBranch(t *testing.T) {
 }
 
 func TestContendedCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
 			s := b.stores(t)
@@ -587,6 +602,7 @@ func TestContendedCheckin(t *testing.T) {
 }
 
 func TestRefusedWriteIsNotRetried(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -629,6 +645,7 @@ func dropReply(s *Stores, lands bool) {
 }
 
 func TestUnresolvedCheckinThatLanded(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
 			for name, open := range map[string]func(*testing.T, *Stores, Store) Checkout{
@@ -686,6 +703,7 @@ func TestUnresolvedCheckinThatLanded(t *testing.T) {
 }
 
 func TestUnresolvedCheckinThatDidNotLand(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -704,6 +722,7 @@ func TestUnresolvedCheckinThatDidNotLand(t *testing.T) {
 
 // What fails after the commit does not make the checkin look refused.
 func TestCheckinReportsAnUncleanEnd(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		if os.Getuid() == 0 {
 			t.Skip("root ignores directory modes")
@@ -742,6 +761,7 @@ func rowOf(t *testing.T, s *Stores, st Store, id string) map[string]string {
 }
 
 func TestCreate(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.FixedZone("", 10*3600))
@@ -797,6 +817,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestCreateRefusals(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -821,6 +842,7 @@ func TestCreateRefusals(t *testing.T) {
 
 // The random source draws an id the head holds first, then a free one.
 func TestCreateMintsAnIDTheHeadLacks(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -840,6 +862,7 @@ func TestCreateMintsAnIDTheHeadLacks(t *testing.T) {
 }
 
 func TestNameTakenAtCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -877,6 +900,7 @@ func TestNameTakenAtCheckin(t *testing.T) {
 // A clash that a write outside docstore made is settled by moving the other
 // document, since a checked-out one cannot move.
 func TestNameTakenFromACommittedDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -895,6 +919,7 @@ func TestNameTakenFromACommittedDocument(t *testing.T) {
 // No command can name a file with no id that shares the address, so the user
 // renames it.
 func TestNameTakenFromAnUnregisteredFile(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -914,6 +939,7 @@ func TestNameTakenFromAnUnregisteredFile(t *testing.T) {
 // A new document that was never checked in, with no checkout left to name, has
 // the reader give the path.
 func TestUnregisteredWithNoCheckoutLeavesThePathToTheReader(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -927,6 +953,7 @@ func TestUnregisteredWithNoCheckoutLeavesThePathToTheReader(t *testing.T) {
 // A checkin stops when another command rebased the checkout after it read the
 // files.
 func TestCheckinOfACheckoutThatWasRebased(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.policyStore(t, s, "scratch", docformat.PolicyOptimistic)
@@ -955,6 +982,7 @@ func TestCheckinOfACheckoutThatWasRebased(t *testing.T) {
 }
 
 func TestNewDocumentWithNoFileIsNotToldToDelete(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -975,6 +1003,7 @@ func TestNewDocumentWithNoFileIsNotToldToDelete(t *testing.T) {
 }
 
 func TestCreateWithBody(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -1006,6 +1035,7 @@ func TestCreateWithBody(t *testing.T) {
 }
 
 func TestUnregisteredDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -1044,6 +1074,7 @@ func TestUnregisteredDocument(t *testing.T) {
 }
 
 func TestUnregisteredChangedAtTheHead(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -1065,6 +1096,7 @@ func TestUnregisteredChangedAtTheHead(t *testing.T) {
 
 // A rebase keeps the name that the holder gave a document with no committed one.
 func TestRebaseKeepsTheNameOfAnUnregisteredDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for file, name := range map[string]string{"README.md": "readme", "todo.md": "tasks"} {
 			for what, tc := range map[string]struct{ theirs, code, files string }{
@@ -1106,6 +1138,7 @@ func TestRebaseKeepsTheNameOfAnUnregisteredDocument(t *testing.T) {
 
 // A head that moves a document to another directory does not rename it.
 func TestRebaseOntoAMove(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -1125,6 +1158,7 @@ func TestRebaseOntoAMove(t *testing.T) {
 }
 
 func TestInvalidFilenames(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -1187,6 +1221,7 @@ func TestInvalidFilenames(t *testing.T) {
 }
 
 func TestTightenedSchema(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -1236,6 +1271,7 @@ func TestTightenedSchema(t *testing.T) {
 }
 
 func TestAttach(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -1288,6 +1324,7 @@ func TestAttach(t *testing.T) {
 }
 
 func TestDiff(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -1330,6 +1367,7 @@ func TestDiff(t *testing.T) {
 }
 
 func TestConfigCheckout(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
@@ -1412,6 +1450,7 @@ func TestConfigCheckout(t *testing.T) {
 }
 
 func TestCheckinRefusesAnUnreadableConfig(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -1433,6 +1472,7 @@ func TestCheckinRefusesAnUnreadableConfig(t *testing.T) {
 }
 
 func TestAmendKeepsTheRestOfAnError(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("cause")
 	inner := fault.CodeRateLimited.New("limited", "wait").WithRetryAfter("1m").WithDetails([2]string{"attempts", "4"}).WithCause(cause)
 	for name, err := range map[string]error{"alone": inner, "wrapped": errors.Join(errors.New("first"), inner)} {
@@ -1451,6 +1491,7 @@ func TestAmendKeepsTheRestOfAnError(t *testing.T) {
 
 // A change made after a checkin read the files is neither lost nor committed.
 func TestChangeDuringCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		doc := idA + "-plan.md"
 		attach := func(t *testing.T, s *Stores, co Checkout) {
@@ -1557,6 +1598,7 @@ func TestChangeDuringCheckin(t *testing.T) {
 
 // A checkout that another command ended once the commit landed has ended.
 func TestDiscardDuringCheckin(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.policyStore(t, s, "scratch", docformat.PolicyOptimistic)
@@ -1581,6 +1623,7 @@ func TestDiscardDuringCheckin(t *testing.T) {
 // A command judges a checkout's files by its record as it is under the store's
 // lock, not as it was when the command found the checkout.
 func TestCheckoutChangedSinceItWasOpened(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		doc := idA + "-plan.md"
 		commands := map[string]func(*testing.T, *Stores, string) error{
@@ -1665,6 +1708,7 @@ func TestCheckoutChangedSinceItWasOpened(t *testing.T) {
 
 // A directory removed by hand is a missing document, with a rebase pending too.
 func TestCheckoutWhoseDirectoryIsGone(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, pending := range []bool{false, true} {
 			s := b.stores(t)
@@ -1706,6 +1750,7 @@ func TestCheckoutWhoseDirectoryIsGone(t *testing.T) {
 
 // Several checkins of one checkout make one commit, and none undoes it.
 func TestConcurrentCheckins(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for _, policy := range []docformat.Policy{docformat.PolicyExclusive, docformat.PolicyOptimistic} {
 			s := b.stores(t)
@@ -1741,6 +1786,7 @@ func TestConcurrentCheckins(t *testing.T) {
 // An attachment is bounded by the larger of the head's cap and its size in the
 // base. The body is not, and a config that does not decode sets no bound.
 func TestAttachmentReadLimit(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -1813,6 +1859,7 @@ func writeTemp(t *testing.T, content string) string {
 // An end that fails after the lock is released keeps only what its record still
 // holds, and never reports the lock as kept.
 func TestKeptAfterTheLockIsSettled(t *testing.T) {
+	t.Parallel()
 	ends := map[string]func(context.Context, *Stores, string) error{
 		"discard": func(ctx context.Context, s *Stores, p string) error { _, err := s.Discard(ctx, p); return err },
 		"checkin": func(ctx context.Context, s *Stores, p string) error { _, err := s.Checkin(ctx, p); return err },

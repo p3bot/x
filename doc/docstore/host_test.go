@@ -7,6 +7,7 @@ import (
 )
 
 func TestDriverFor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		backend Backend
 		named   docformat.Driver

@@ -60,6 +60,7 @@ func recordDirs(t *testing.T, s *Stores, st Store) (records, staged string) {
 // Finishing an interrupted rebase moves the staged row past its conflict, so the
 // command that does it is the only one that can report it.
 func TestFinishedRebaseIsReported(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, finish := range map[string]func(*testing.T, *Stores, string) (*Rebase, error){
 			"diff": func(t *testing.T, s *Stores, p string) (*Rebase, error) {
@@ -95,6 +96,7 @@ func TestFinishedRebaseIsReported(t *testing.T) {
 }
 
 func TestAttachRefusedAfterARebaseReportsIt(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, _, co := b.rowConflicting(t, "dropped")
 		writeFile(t, filepath.Join(filepath.Dir(co.Path), idA+"-att-x.png"), "held")
@@ -111,6 +113,7 @@ func TestAttachRefusedAfterARebaseReportsIt(t *testing.T) {
 }
 
 func TestDiffAfterARebaseThatClearedTheStagedRow(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, _, co := b.rowConflicting(t, "accepted")
 		if !dieInRebase(t, s, 1, co.Path) {
@@ -124,6 +127,7 @@ func TestDiffAfterARebaseThatClearedTheStagedRow(t *testing.T) {
 
 // A failure after the record moved must not hide the conflict that it moved past.
 func TestRowConflictSurvivesALaterFailure(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for failure, tc := range map[string]struct {
 			mode       os.FileMode
@@ -175,6 +179,7 @@ func TestRowConflictSurvivesALaterFailure(t *testing.T) {
 }
 
 func TestRowConflictInAnUnsyncedRecord(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
 		co := checkOut(t, s, "plan")
@@ -196,6 +201,7 @@ func TestRowConflictInAnUnsyncedRecord(t *testing.T) {
 
 // What is staged during a checkin can conflict with what the checkin merged.
 func TestStagingDuringCheckinOverAnotherWriter(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, unsynced := range map[string]bool{"kept": false, "kept by a record that is not synced": true} {
 			t.Run(name, func(t *testing.T) {
@@ -237,6 +243,7 @@ func TestStagingDuringCheckinOverAnotherWriter(t *testing.T) {
 // A rebase renames the document's file, so its new path must be in the result of
 // the attach that finished it, whether or not the attach then succeeds.
 func TestAttachReportsTheCheckoutARebaseRenamed(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, tc := range map[string]struct {
 			attachment, code string
@@ -272,6 +279,7 @@ func TestAttachReportsTheCheckoutARebaseRenamed(t *testing.T) {
 
 // A failure of the machine has no code of its own, and must still say what is left.
 func TestUncodedFailureSaysWhatItKept(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		for name, run := range map[string]func(*Stores, string) error{
 			"checkin": func(s *Stores, p string) error { _, err := s.Checkin(t.Context(), p); return err },

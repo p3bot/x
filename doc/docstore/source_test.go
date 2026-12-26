@@ -32,6 +32,7 @@ func changesOf(t *testing.T, s *Stores, key, since, head string) (string, error)
 }
 
 func TestChanges(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	dir := s.layout.repoDir(st.Key)
@@ -75,6 +76,7 @@ func TestChanges(t *testing.T) {
 }
 
 func TestChangeAuthorAndTime(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	head := commitDocs(t, s, st, map[string]string{"a.md": "a"})
@@ -91,6 +93,7 @@ func TestChangeAuthorAndTime(t *testing.T) {
 // A symlink or a submodule is not a document, and one that takes a document's
 // place removes it.
 func TestOnlyRegularFilesAreContent(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	head := commitDocs(t, s, st, map[string]string{"a.md": "a", "b.md": "b"})
@@ -113,6 +116,7 @@ M 160000 %s .docstore/sub.md
 }
 
 func TestBlobsReportsAMissingBlob(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	if _, err := (source{s.repo(st)}).Blobs(t.Context(), st.Key, []string{strings.Repeat("1", 40)}); err == nil {
@@ -121,6 +125,7 @@ func TestBlobsReportsAMissingBlob(t *testing.T) {
 }
 
 func TestCommitTimeInAnUnwritableZone(t *testing.T) {
+	t.Parallel()
 	if got := commitTime("1700000000", "2023-11-18T01:43:20+99:30"); !got.Equal(time.Unix(1700000000, 0)) {
 		t.Errorf("commitTime = %v", got)
 	}
@@ -128,6 +133,7 @@ func TestCommitTimeInAnUnwritableZone(t *testing.T) {
 
 // Whatever a commit has for a date, its content is read.
 func TestUnusableCommitDates(t *testing.T) {
+	t.Parallel()
 	for name, committer := range map[string]string{
 		"year 10000":   "committer W <w@example.com> 253402300800 +0000",
 		"over 64 bits": "committer W <w@example.com> 9223372036854775808 +0000",
@@ -171,6 +177,7 @@ func TestUnusableCommitDates(t *testing.T) {
 
 // git looks for a repository in the directories above the one it runs in.
 func TestHeadIgnoresAnEnclosingRepository(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	gittest.Run(t, s.layout.Data, "init", "--quiet", "--initial-branch=main")

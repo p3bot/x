@@ -44,6 +44,7 @@ func writePipe(t *testing.T, pipe, content string) {
 }
 
 func TestAttachFromPipe(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
@@ -98,6 +99,7 @@ func TestAttachFromPipe(t *testing.T) {
 }
 
 func TestHostedAttachReadsAPipeOnce(t *testing.T) {
+	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, map[string]string{docformat.ConfigFile: cappedConfig(docformat.PolicyExclusive, "1KiB")})
 	co := checkOut(t, s, "team:notes/plan")
 	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: cappedConfig(docformat.PolicyExclusive, "4KiB")})

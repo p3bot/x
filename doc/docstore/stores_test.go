@@ -60,6 +60,7 @@ func repoDirs(t *testing.T, s *Stores) []string {
 }
 
 func TestInitLocalCommitsTheConfig(t *testing.T) {
+	t.Parallel()
 	gittest.Hermetic(t)
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.FixedZone("", 10*3600))
 	s, err := New(Options{
@@ -109,6 +110,7 @@ func TestInitLocalCommitsTheConfig(t *testing.T) {
 }
 
 func TestInitLocalRefusals(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	s.settings.Vocabulary = kbVocabulary
 	initStore(t, s, "taken", "short")
@@ -140,6 +142,7 @@ func TestInitLocalRefusals(t *testing.T) {
 }
 
 func TestInitLocalNameClashFix(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		vocabulary Vocabulary
 		want       string
@@ -162,6 +165,7 @@ func TestInitLocalNameClashFix(t *testing.T) {
 }
 
 func TestInitLocalOfAReadOnlyName(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	s.settings.Vocabulary = kbVocabulary
 	s.settings.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}, "short": {ReadOnly: true}}
@@ -185,6 +189,7 @@ func (constantReader) Read(p []byte) (int, error) {
 }
 
 func TestInitWithARepeatingRandomSource(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	s.rand = constantReader{}
 	st := initStore(t, s, "scratch", "")
@@ -210,6 +215,7 @@ func TestInitWithARepeatingRandomSource(t *testing.T) {
 }
 
 func TestDiscardRepoKeepsARegisteredStore(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	orphan, err := s.makeRepoDir(registry{}, "orphan")
@@ -290,6 +296,7 @@ func openTraced(t *testing.T, l Layout, set Settings, trace githost.Trace) *Stor
 }
 
 func TestReadsNeedNoIdentity(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	commitDocs(t, s, st, map[string]string{"notes/" + idA + "-plan.md": "# Plan\n"})
@@ -341,6 +348,7 @@ func TestReadsNeedNoIdentity(t *testing.T) {
 }
 
 func TestInitThatLosesItsNameLeavesNoRepository(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	s.settings.Vocabulary = kbVocabulary
 	winner := Store{Key: "scratch-" + idA, Name: "scratch", Backend: BackendLocal}
@@ -370,6 +378,7 @@ func TestInitThatLosesItsNameLeavesNoRepository(t *testing.T) {
 }
 
 func TestInitThatFailsInGitLeavesNoRepository(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -392,6 +401,7 @@ func TestInitThatFailsInGitLeavesNoRepository(t *testing.T) {
 }
 
 func TestConcurrentInits(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	names := []string{"one", "two", "same", "same"}
 	errs := make([]error, len(names))
@@ -420,6 +430,7 @@ func TestConcurrentInits(t *testing.T) {
 }
 
 func TestTwoStoresOfOneName(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	first := initStore(t, s, "notes", "")
 	second := initStore(t, s, "notes", "work")
@@ -476,6 +487,7 @@ func TestTwoStoresOfOneName(t *testing.T) {
 
 // When both stores of a name have an alias, the name alone means neither.
 func TestSharedNameWithTwoAliases(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	initStore(t, s, "notes", "home")
 	initStore(t, s, "notes", "work")
@@ -486,6 +498,7 @@ func TestSharedNameWithTwoAliases(t *testing.T) {
 }
 
 func TestAliases(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	ctx := t.Context()
 	initStore(t, s, "alpha", "")
@@ -532,6 +545,7 @@ func TestAliases(t *testing.T) {
 }
 
 func TestDetails(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "s")
 	ttl, machine := time.Hour, time.Minute
@@ -603,6 +617,7 @@ fields: {}
 
 // A store is either read whole or reported as forgotten, never as damaged.
 func TestConfigReadsExcludeForget(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	other := openStores(t, s.layout, s.settings)
@@ -643,6 +658,7 @@ func TestConfigReadsExcludeForget(t *testing.T) {
 }
 
 func TestDetailsKeepsAFailedReleaseBesideTheConfigError(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	commitDocs(t, s, st, map[string]string{"config.cue": gone})
@@ -659,6 +675,7 @@ func TestDetailsKeepsAFailedReleaseBesideTheConfigError(t *testing.T) {
 }
 
 func TestDefaultSyncTTL(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	initStore(t, s, "scratch", "")
 	zero := time.Duration(0)
@@ -676,6 +693,7 @@ func TestDefaultSyncTTL(t *testing.T) {
 
 // Settings under a shared name belong to the store that the name addresses.
 func TestSettingsOfASharedName(t *testing.T) {
+	t.Parallel()
 	plain := Store{Key: "p-" + idA, Name: "p", Backend: BackendLocal}
 	aliased := Store{Key: "p-" + idB, Name: "p", Alias: "q", Backend: BackendLocal}
 	set := Settings{Stores: map[string]StoreSettings{"p": {ReadOnly: true}}}
@@ -691,6 +709,7 @@ func TestSettingsOfASharedName(t *testing.T) {
 }
 
 func TestForget(t *testing.T) {
+	t.Parallel()
 	for name, corrupt := range map[string]func(*testing.T, *Stores){
 		"healthy index":          func(*testing.T, *Stores) {},
 		"index cannot be opened": func(t *testing.T, s *Stores) { corruptIndex(t, s, 0) },
@@ -731,6 +750,7 @@ func TestForget(t *testing.T) {
 }
 
 func TestForgetRefusesACheckout(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan", idB + "-notes.md": "notes"})
@@ -756,6 +776,7 @@ func TestForgetRefusesACheckout(t *testing.T) {
 // A newer binary can take over the Layout once forget gives up the store's lock
 // to replace a damaged index.
 func TestForgetStopsAtANewerState(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan"})
@@ -801,6 +822,7 @@ func TestForgetStopsAtANewerState(t *testing.T) {
 
 // What forget cannot remove is reported with what it did.
 func TestForgetReportsAPartialRemoval(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root ignores directory modes")
 	}
@@ -847,6 +869,7 @@ func wantResult(t *testing.T, err error, want any) {
 }
 
 func TestForgetFinishesAfterAnUnsyncedRegistry(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan", idA + "-att-x.png": "x"})
@@ -873,6 +896,7 @@ func TestForgetFinishesAfterAnUnsyncedRegistry(t *testing.T) {
 }
 
 func TestForgetThatCannotWriteTheRegistryRemovesNothing(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
 		t.Skip("needs a directory mode that stops the write")
 	}
@@ -897,6 +921,7 @@ func TestForgetThatCannotWriteTheRegistryRemovesNothing(t *testing.T) {
 // A lock is gone even when its release fails, so forget still removes the rest
 // and reports it.
 func TestForgetReportsAFailedRelease(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		// The release numbered fails, from 1, is the one that fails.
 		fails, releases int
@@ -942,6 +967,7 @@ func TestForgetReportsAFailedRelease(t *testing.T) {
 }
 
 func TestInitAndAliasReportAnUnsyncedRegistry(t *testing.T) {
+	t.Parallel()
 	s := newStores(t)
 	initStore(t, s, "first", "f")
 	unsyncedConfig(t, s)
@@ -970,6 +996,7 @@ func TestInitAndAliasReportAnUnsyncedRegistry(t *testing.T) {
 }
 
 func TestRegistryFile(t *testing.T) {
+	t.Parallel()
 	gittest.Hermetic(t)
 	s := openStores(t, testLayout(t), Settings{})
 	key := "kb-" + idA

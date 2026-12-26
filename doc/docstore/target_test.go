@@ -11,6 +11,7 @@ import (
 
 // An error after the document was found says which document it was.
 func TestRefusedWritesCarryTheDocument(t *testing.T) {
+	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		ops := map[string]func(*Stores, string) (any, Written, error){
 			"set": func(s *Stores, d string) (any, Written, error) {
