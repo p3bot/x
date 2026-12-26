@@ -107,6 +107,23 @@ func TestReindexReportsEachStore(t *testing.T) {
 	})
 }
 
+func TestListNamesAMissingRepository(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s := b.stores(t)
+		st := b.init(t, s, "scratch", "")
+		dir := s.layout.repoDir(st.Key)
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.List(t.Context(), ListRequest{})
+		p := wantCode(t, err, "STORE_UNREADABLE", 78)
+		wantHolds(t, "message", p.Message, "chdir "+dir+": ")
+		if want := s.settings.Vocabulary.repairFix(st, dir); p.Fix != want {
+			t.Errorf("fix = %q, want %q", p.Fix, want)
+		}
+	})
+}
+
 // Cancellation is the operation's failure, not that of the stores left.
 func TestReindexStopsWhenCancelled(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {

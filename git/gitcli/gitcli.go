@@ -221,8 +221,9 @@ func (e *ExitError) Error() string {
 
 // Run runs cmd and returns its standard output. A git that exits non-zero
 // returns an *ExitError, a git that is missing or older than 2.31 returns
-// GIT_UNAVAILABLE, and a cancelled ctx kills git, on unix with every process
-// in its group, and returns an error matching ctx.Err().
+// GIT_UNAVAILABLE, a missing cmd.Dir returns an error that names it and matches
+// fs.ErrNotExist, and a cancelled ctx kills git, on unix with every process in
+// its group, and returns an error matching ctx.Err().
 func (g *Git) Run(ctx context.Context, cmd Command) ([]byte, error) {
 	if cmd.Dir == "" {
 		return nil, errors.New("gitcli: a command needs a working directory")
@@ -318,6 +319,13 @@ func (g *Git) exec(ctx context.Context, inv invocation) ([]byte, error) {
 		return stdout.Bytes(), nil
 	case cancelled, c.Process == nil && ctx.Err() != nil:
 		return nil, fmt.Errorf("git %s: %w", inv.args[0], ctx.Err())
+	case c.Process == nil && inv.dir != "":
+		// With SysProcAttr set, os.StartProcess blames git for a missing directory.
+		_, statErr := os.Stat(inv.dir)
+		if missing, ok := errors.AsType[*os.PathError](statErr); ok {
+			missing.Op = "chdir"
+			err = missing
+		}
 	}
 	if _, ok := errors.AsType[*exec.ExitError](err); ok && exitCode >= 0 {
 		return nil, &ExitError{

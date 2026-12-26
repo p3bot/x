@@ -126,6 +126,7 @@ func TestDoctorOfATokenThatCannotWrite(t *testing.T) {
 }
 
 func TestDoctorWithTheHostDown(t *testing.T) {
+	gittest.LocalZone(t)
 	b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n", rowPath(t, idA): badRow})
 	clock.add(time.Hour)
 	b.host.down.Store(true)
@@ -135,7 +136,7 @@ func TestDoctorWithTheHostDown(t *testing.T) {
 	if r.Subject != st.AddressName {
 		t.Errorf("result = %+v", r)
 	}
-	wantHolds(t, "problem", r.Problem, "judged at its clone's head", "could not give the head", "last synced at "+syncedAt.Format(time.RFC3339))
+	wantHolds(t, "problem", r.Problem, "judged at its clone's head", "could not give the head", "last synced at 2026-12-18T14:45:00+05:45")
 	if strings.Contains(r.Problem, "sync store") {
 		t.Errorf("problem = %q names a sync that doctor did not run", r.Problem)
 	}

@@ -250,7 +250,7 @@ func (d *doctor) hostFailed(e *exam) CheckResult {
 	judged := e.judgedAtClone()
 	synced := "the clone has never been synced"
 	if !e.synced.IsZero() {
-		synced = "the clone last synced at " + e.synced.UTC().Format(time.RFC3339)
+		synced = "the clone last synced at " + e.synced.Local().Format(time.RFC3339)
 	}
 	repo := e.st.Repo.String()
 	var failed string

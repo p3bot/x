@@ -612,10 +612,12 @@ func (s *Stores) writableField(label gitlock.Arg, w fieldWrite, schema docformat
 			"write a field that the store's schema declares").WithValidValues(names...)
 	}
 	list := spec.Type == docformat.FieldList || spec.Type == docformat.FieldRelation
-	if scalar := w.op == opSet || w.op == opUnset; scalar && list {
-		return refuse(fmt.Sprintf("%s is a %s field, which %s does not change", w.field, spec.Type, w.op), "add or remove its items")
-	} else if !scalar && !list {
-		return refuse(fmt.Sprintf("%s is a %s field, which %s does not change", w.field, spec.Type, w.op), "set or unset it")
+	if scalar := w.op == opSet || w.op == opUnset; scalar == list {
+		fix := "set or unset it"
+		if list {
+			fix = "add or remove its items"
+		}
+		return refuse(fmt.Sprintf("the field %s has type %s, which %s does not change", w.field, spec.Type, w.op), fix)
 	}
 	return spec, nil
 }

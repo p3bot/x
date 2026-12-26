@@ -126,4 +126,5 @@ Any other directory, including every other `internal/` directory, is held to the
 - `atomicfile` and `filelock` never create directories; the caller (or `xdg.Ensure`) does. `filelock` never deletes its lock file
 - `skill` has no code-mapping function: its errors carry codes through fault's interfaces, and its tests assert the payloads through `fault.Payload`
 - Text output, error rendering, and field selection get the design and test effort; keep the JSON envelope minimal
+- A clock time in an error or a `Doctor` result is the machine's local time with its offset, never UTC, so a person can compare it with a clock
 - MPL-2.0. Scoped Commits messages. No `Co-Authored-By` trailers

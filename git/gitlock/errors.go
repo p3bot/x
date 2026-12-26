@@ -36,7 +36,7 @@ func (l *Locks) locked(info Info, label string) *fault.Error {
 	return CodeLocked.New(message, l.vocab.lockedFix(label)).WithDetails(
 		[2]string{"holder", holder},
 		[2]string{"host", host},
-		[2]string{"started", info.Start.Format(time.RFC3339)},
+		[2]string{"started", info.Start.Local().Format(time.RFC3339)},
 		[2]string{"age", duration.Format(info.Age)},
 	)
 }

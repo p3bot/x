@@ -65,6 +65,16 @@ func Hermetic(t testing.TB) {
 	}
 }
 
+// LocalZone makes the process's local time zone +05:45 until t ends, so a test
+// can tell a local time from a UTC one on any machine. Call it before starting
+// anything that reads the time, and never in a test that calls t.Parallel.
+func LocalZone(t testing.TB) {
+	t.Helper()
+	old := time.Local
+	t.Cleanup(func() { time.Local = old })
+	time.Local = time.FixedZone("", 5*60*60+45*60)
+}
+
 func requireGit(t testing.TB) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {

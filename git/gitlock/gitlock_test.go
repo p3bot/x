@@ -304,12 +304,13 @@ func TestCodes(t *testing.T) {
 func testAcquireRefusesHeldCheckout(t *testing.T, hk hostKind) {
 	for _, second := range kinds {
 		t.Run(second.name, func(t *testing.T) {
+			gittest.LocalZone(t)
 			f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 			f.acquire("doc", gitlock.KindCheckout)
 			f.clock.advance(90 * time.Second)
 			_, res, err := f.locks.Acquire(context.Background(), request("doc", second.kind))
 			p := wantCode(t, err, gitlock.CodeLocked)
-			want := map[string]string{"holder": "grant", "host": "gdc", "started": "2026-12-12T00:00:00Z", "age": "1m30s"}
+			want := map[string]string{"holder": "grant", "host": "gdc", "started": "2026-12-12T05:45:00+05:45", "age": "1m30s"}
 			for k, v := range want {
 				if got := detail(p, k); got != v {
 					t.Errorf("detail %s = %q, want %q", k, got, v)

@@ -3,6 +3,7 @@ package gitcli_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -354,6 +355,15 @@ func TestMissingGitIsUnavailable(t *testing.T) {
 	}
 	_, err = zero.CheckVersion(t.Context())
 	assertUnavailable(t, err, nil)
+}
+
+func TestRunInAMissingDirectoryNamesIt(t *testing.T) {
+	gittest.Hermetic(t)
+	dir := filepath.Join(t.TempDir(), "gone")
+	_, err := newGit(t, gitcli.Options{}).Run(t.Context(), gitcli.Command{Dir: dir, Args: []string{"status"}})
+	if pe, ok := errors.AsType[*fs.PathError](err); !ok || pe.Op != "chdir" || pe.Path != dir || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("error = %v, want a chdir to %s that finds nothing", err, dir)
+	}
 }
 
 func TestCheckVersion(t *testing.T) {

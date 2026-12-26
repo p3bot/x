@@ -239,6 +239,24 @@ func TestListWrites(t *testing.T) {
 	})
 }
 
+func TestRefusedFieldTypes(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, _ := b.metaStore(t, docformat.PolicyExclusive)
+		ctx, doc := t.Context(), Input{Text: idA}
+		for want, op := range map[string]func() (Written, error){
+			"the field status has type enum, which add does not change":        func() (Written, error) { return s.MetaAdd(ctx, doc, "status", "draft") },
+			"the field summary has type text, which remove does not change":    func() (Written, error) { return s.MetaRemove(ctx, doc, "summary", "a") },
+			"the field tags has type list, which set does not change":          s.set(t, idA, "tags", "a"),
+			"the field related has type relation, which unset does not change": func() (Written, error) { return s.MetaUnset(ctx, doc, "related") },
+		} {
+			_, err := op()
+			if p := wantCode(t, err, "INVALID_ARGUMENT", 2); !strings.Contains(p.Message, want) {
+				t.Errorf("message = %q, want it to hold %q", p.Message, want)
+			}
+		}
+	})
+}
+
 func TestRefusedValues(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
