@@ -916,7 +916,7 @@ func TestDoctorStatePaths(t *testing.T) {
 				wantCodes(t, h)
 				return
 			}
-			code := CheckStateUnwritable
+			code := CodeStateUnwritable.String()
 			if tc.agent {
 				code = CheckAgentRootUnwritable
 			}
@@ -924,7 +924,11 @@ func TestDoctorStatePaths(t *testing.T) {
 			wantHealth(t, h, false)
 			r := resultOf(t, h, code)
 			wantHolds(t, "problem", r.Problem, want+",")
-			wantHolds(t, "fix", r.Fix, want+" writable")
+			mend := "make " + want + " writable"
+			if name == "agent root that does not exist" {
+				mend = "create " + l(s).AgentRoot + ", writable"
+			}
+			wantHolds(t, "fix", r.Fix, mend, "sandbox")
 		})
 	}
 }
@@ -990,7 +994,7 @@ func TestDoctorStoreDirectories(t *testing.T) {
 			wantHealth(t, h, false)
 			r := resultOf(t, h, code)
 			wantHolds(t, "problem", r.Problem, dir+",")
-			wantHolds(t, "fix", r.Fix, "make "+dir+" writable")
+			wantHolds(t, "fix", r.Fix, "make "+dir+" writable", "sandbox")
 			if r.Subject != "scratch" || len(h.Machine) != 0 {
 				t.Errorf("health = %+v", h)
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/p3bot/x/clikit/fault"
@@ -122,7 +123,35 @@ func (ses *session) open(ctx context.Context) error {
 		return errUpgradeIndex(err)
 	}
 	ses.index = index
-	return err
+	return ses.stores.indexErr(ctx, err)
+}
+
+// indexErr is stateErr for a failure to open, reset, or write the index, except
+// one that says what is wrong with the index itself, or that has a code, such as
+// that of a repository that an update reads. SQLite opens an index that it
+// cannot write, so only the first write to it can fail.
+func (s *Stores) indexErr(ctx context.Context, err error) error {
+	if _, coded := errors.AsType[codedError](err); coded || err == nil || errors.Is(err, docindex.ErrFilesystem) {
+		return err
+	}
+	files := s.layout.indexFiles()
+	refused := slices.IndexFunc(files, func(file string) bool {
+		_, cause := judgeStateFile(file)
+		return writeRefused(cause)
+	})
+	return s.stateErr(ctx, files[max(refused, 0)], err)
+}
+
+// indexFiles returns the index file, then each file that SQLite now keeps
+// beside it.
+func (l Layout) indexFiles() []string {
+	files := []string{l.indexFile()}
+	for _, side := range docindex.SideFiles(l.indexFile()) {
+		if _, err := os.Lstat(side); err == nil {
+			files = append(files, side)
+		}
+	}
+	return files
 }
 
 func resetIndex(ctx context.Context, path string) (*docindex.Index, error) {
@@ -174,7 +203,7 @@ func (ses *session) reset(ctx context.Context) (err error) {
 	if errors.Is(err, docindex.ErrNewerSchema) {
 		return errUpgradeIndex(err)
 	}
-	return err
+	return ses.stores.indexErr(ctx, err)
 }
 
 // update brings the store's partition to the head of its repository, as one
@@ -229,7 +258,7 @@ func (ses *session) buildHeld(ctx context.Context, st Store, build indexBuild) (
 		return lacked, err
 	}
 	if err := build.run(ctx, docindex.Store{Key: st.Key, Name: st.Name}, head, source{r}); err != nil {
-		return lack{}, err
+		return lack{}, ses.stores.indexErr(ctx, err)
 	}
 	ses.heads[st.Key] = head
 	return lack{}, ses.stores.dropIndexedWrite(ctx, st, head)
@@ -344,7 +373,7 @@ func (s *Stores) Reindex(ctx context.Context, stores ...string) (outcomes []Rein
 // forgetPartition removes the store's partition. lock is the store's, which a
 // recovery gives up and takes again; the returned lock, when not nil, is held.
 func (ses *session) forgetPartition(ctx context.Context, key string, lock *filelock.Lock) (*filelock.Lock, error) {
-	err := ses.index.Forget(ctx, key)
+	err := ses.stores.indexErr(ctx, ses.index.Forget(ctx, key))
 	if !errors.Is(err, docindex.ErrCorrupt) || ses.recovered {
 		return lock, err
 	}

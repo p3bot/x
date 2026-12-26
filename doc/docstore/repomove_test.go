@@ -252,7 +252,7 @@ func TestRegistryOfVersionTwoGainsTheIDAtTheNextSync(t *testing.T) {
 	if got := body(t, s, idA); got != "plan\n" {
 		t.Errorf("body = %q", got)
 	}
-	if v, err := s.stateVersion(); err != nil || v != 4 {
+	if v, err := s.stateVersion(t.Context()); err != nil || v != 4 {
 		t.Errorf("state version = %d, %v; want 4", v, err)
 	}
 	if e := entryOf(t, s, st.Key); e.Repo.ID != "" {

@@ -111,7 +111,7 @@ func cloneError(repo Repo, dir string, err error) error {
 	if !hasCode(err, githost.CodeCloneUnwritable) {
 		return repoError(repo, err)
 	}
-	return withFix(err, "ask the user to make "+dir+" and everything in it writable by this user, or to free space on its disk, then run the command again")
+	return withFix(err, "ask the user to make "+dir+" and everything in it writable by this user"+inSandbox+", or to free space on its disk, then run the command again")
 }
 
 // configBlob returns the blob of config.cue in the store that repo holds at

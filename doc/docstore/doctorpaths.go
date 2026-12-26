@@ -132,7 +132,7 @@ func (c *dirCheck) judge(a storeArea, dir string) bool {
 	r := CheckResult{
 		Level: LevelError, Code: a.code, Subject: c.e.st.AddressName,
 		Problem: fmt.Sprintf("this user cannot write files in %s, which %s: %v", at, a.need, err),
-		Fix:     "ask the user to make " + at + " writable",
+		Fix:     fixWritable(at),
 	}
 	if a.cost != "" {
 		r.Problem += "; " + a.cost

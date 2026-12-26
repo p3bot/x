@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -29,8 +28,6 @@ const (
 // The codes of check results that no command fails with. A result can also have
 // the code of an error, such as STORE_UNREADABLE.
 const (
-	// CheckStateUnwritable: this user cannot write a path that every read writes.
-	CheckStateUnwritable = "STATE_UNWRITABLE"
 	// CheckAgentRootUnwritable: this user cannot write where checkouts, or the
 	// files copied out for reading, are kept.
 	CheckAgentRootUnwritable = "AGENT_ROOT_UNWRITABLE"
@@ -207,7 +204,7 @@ func (d *doctor) run(ctx context.Context) Health {
 		d.noGit = true
 		h.Machine = append(h.Machine, fromError("", err))
 	}
-	if _, err := s.stateVersion(); err != nil {
+	if _, err := s.stateVersion(ctx); err != nil {
 		h.Machine = append(h.Machine, badFile(s.layout.versionFile(), err))
 		return h
 	}
@@ -282,32 +279,18 @@ func (d *doctor) checkState() []CheckResult {
 	for _, e := range d.exams {
 		files = append(files, l.storeLock(e.st.Key))
 	}
-	files = append(files, l.indexFile())
-	for _, side := range docindex.SideFiles(l.indexFile()) {
-		if _, err := os.Lstat(side); err == nil {
-			files = append(files, side)
-		}
-	}
+	files = append(files, l.indexFiles()...)
 	var out []CheckResult
 	judge := func(p string, err error) {
 		if err != nil && !d.unwritable[p] {
 			d.unwritable[p] = true
-			out = append(out, CheckResult{
-				Level: LevelError, Code: CheckStateUnwritable,
-				Problem: fmt.Sprintf("this user cannot write %s, which every read needs: %v", p, err),
-				Fix:     "ask the user to make " + p + " writable",
-			})
+			out = append(out, fromError("", l.errStateUnwritable(p, p, err)))
 		}
 	}
 	for _, file := range files {
-		if at := access.Existing(file); at == file {
-			judge(file, access.File(file))
-		} else {
-			judge(at, access.Dir(at))
-		}
+		judge(judgeStateFile(file))
 	}
-	state := access.Existing(l.State)
-	judge(state, access.Dir(state))
+	judge(judgeStateDir(l.State))
 	return out
 }
 
@@ -324,7 +307,7 @@ func (d *doctor) checkAgentRoot() []CheckResult {
 		out = append(out, CheckResult{
 			Level: LevelError, Code: CheckAgentRootUnwritable,
 			Problem: fmt.Sprintf("this user cannot write files under %s, which the agent root needs: %v", at, err),
-			Fix:     "ask the user to make the directory " + at + " writable, or to set another agent root",
+			Fix:     fixWritableUnder(d.stores.layout.AgentRoot, at) + ", or to set another agent root",
 		})
 	}
 	return out

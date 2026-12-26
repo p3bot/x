@@ -3,16 +3,22 @@ package docstore
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/filelock"
 	"github.com/p3bot/x/clikit/xdg"
+	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/doc/docindex"
 	"github.com/p3bot/x/internal/gittest"
 )
@@ -191,6 +197,256 @@ func TestDeadlineBoundsTheLockWaits(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// openUnbuilt opens the index, with the store's partition emptied so that the
+// next read builds it.
+func openUnbuilt(t *testing.T, s *Stores, st Store) *docindex.Index {
+	t.Helper()
+	index, err := docindex.Open(t.Context(), s.layout.indexFile())
+	if err == nil {
+		err = index.Forget(t.Context(), st.Key)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
+func TestUnwritableStateIsCoded(t *testing.T) {
+	remove := func(t *testing.T, p string) {
+		t.Helper()
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		// change returns the path the message names, and the one to make writable.
+		change func(t *testing.T, s *Stores, st Store) (at, mend string)
+	}{
+		"everything": {func(t *testing.T, s *Stores, st Store) (string, string) {
+			l := s.layout
+			for _, file := range []string{l.layoutLock(), l.storeLock(st.Key), l.indexFile(), l.versionFile()} {
+				chmod(t, file, 0o400)
+			}
+			chmod(t, l.locksDir(), 0o500)
+			chmod(t, l.State, 0o500)
+			return l.layoutLock(), l.State
+		}},
+		"layout lock": {func(t *testing.T, s *Stores, _ Store) (string, string) {
+			p := s.layout.layoutLock()
+			chmod(t, p, 0o400)
+			return p, p
+		}},
+		"store lock": {func(t *testing.T, s *Stores, st Store) (string, string) {
+			p := s.layout.storeLock(st.Key)
+			chmod(t, p, 0o400)
+			return p, p
+		}},
+		"lock to create": {func(t *testing.T, s *Stores, st Store) (string, string) {
+			remove(t, s.layout.storeLock(st.Key))
+			chmod(t, s.layout.locksDir(), 0o500)
+			return s.layout.locksDir(), s.layout.locksDir()
+		}},
+		"locks directory to create": {func(t *testing.T, s *Stores, _ Store) (string, string) {
+			remove(t, s.layout.locksDir())
+			chmod(t, s.layout.State, 0o500)
+			return s.layout.State, s.layout.State
+		}},
+		"version to record": {func(t *testing.T, s *Stores, _ Store) (string, string) {
+			remove(t, s.layout.versionFile())
+			chmod(t, s.layout.State, 0o500)
+			return s.layout.State, s.layout.State
+		}},
+		"directory of another user": {func(t *testing.T, s *Stores, _ Store) (string, string) {
+			chmod(t, s.layout.State, 0)
+			return s.layout.State, s.layout.State
+		}},
+		"index to open": {func(t *testing.T, s *Stores, _ Store) (string, string) {
+			chmod(t, s.layout.State, 0o500)
+			return s.layout.State, s.layout.State
+		}},
+		"index to create": {func(t *testing.T, s *Stores, _ Store) (string, string) {
+			remove(t, s.layout.indexFile())
+			chmod(t, s.layout.State, 0o500)
+			return s.layout.State, s.layout.State
+		}},
+		"index to reset": {func(t *testing.T, s *Stores, _ Store) (string, string) {
+			corruptIndex(t, s, 0)
+			chmod(t, s.layout.State, 0o500)
+			return s.layout.State, s.layout.State
+		}},
+		"index to update": {func(t *testing.T, s *Stores, st Store) (string, string) {
+			if err := openUnbuilt(t, s, st).Close(); err != nil {
+				t.Fatal(err)
+			}
+			p := s.layout.indexFile()
+			chmod(t, p, 0o400)
+			return p, p
+		}},
+		// SQLite replaces a side file that no other process uses, so the index is
+		// held open.
+		"index side file": {func(t *testing.T, s *Stores, st Store) (string, string) {
+			index := openUnbuilt(t, s, st)
+			t.Cleanup(func() { _ = index.Close() })
+			p := docindex.SideFiles(s.layout.indexFile())[0]
+			chmod(t, p, 0o400)
+			return p, p
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onEachBackend(t, func(t *testing.T, b *backend) {
+				s, st := b.doctorStore(t, docformat.PolicyExclusive)
+				at, mend := tc.change(t, s, st)
+				_, getErr := s.Get(t.Context(), Input{Text: "plan"})
+				_, searchErr := s.Search(t.Context(), SearchRequest{Terms: "plan"})
+				for op, err := range map[string]error{"get": getErr, "search": searchErr} {
+					p := wantCode(t, err, "STATE_UNWRITABLE", 78)
+					wantHolds(t, op+" message", p.Message, "cannot write "+at+",")
+					wantHolds(t, op+" fix", p.Fix, "make "+mend+" writable", "sandbox")
+				}
+				if h := doctorOf(t, s); !slices.ContainsFunc(h.Machine, func(r CheckResult) bool {
+					return r.Code == "STATE_UNWRITABLE" && strings.Contains(r.Problem, "cannot write "+at+",")
+				}) {
+					t.Errorf("doctor does not report %s: %+v", at, h.Machine)
+				}
+			})
+		})
+	}
+}
+
+func TestForgetWithAnUnwritableIndexIsCoded(t *testing.T) {
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.doctorStore(t, docformat.PolicyExclusive)
+		index := s.layout.indexFile()
+		chmod(t, index, 0o400)
+		_, err := s.Forget(t.Context(), st.Name)
+		p := wantCode(t, err, "STATE_UNWRITABLE", 78)
+		wantHolds(t, "message", p.Message, "cannot write "+index+",")
+		wantHolds(t, "fix", p.Fix, "make "+index+" writable", "sandbox")
+	})
+}
+
+// Within one process SQLite shares its handle on the -shm file, so a read here
+// cannot meet one that it may not write.
+func TestIndexErrorNamesTheFileRefused(t *testing.T) {
+	s, _ := doctorStore(t, docformat.PolicyExclusive)
+	for _, side := range docindex.SideFiles(s.layout.indexFile()) {
+		writeFile(t, side, "")
+		chmod(t, side, 0o400)
+		p := wantCode(t, s.indexErr(t.Context(), errors.New("readonly database")), "STATE_UNWRITABLE", 78)
+		wantHolds(t, "message", p.Message, "cannot write "+side+",")
+		if err := os.Remove(side); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A build also reads the store's repository, whose failure is not the index's.
+func TestCodedFailureOfABuildKeepsItsCode(t *testing.T) {
+	s, _ := doctorStore(t, docformat.PolicyExclusive)
+	chmod(t, s.layout.indexFile(), 0o400)
+	unreadable := CodeStoreUnreadable.New("no repository", "restore it")
+	if err := s.indexErr(t.Context(), unreadable); !hasCode(err, CodeStoreUnreadable) {
+		t.Errorf("error = %v, want it unchanged", err)
+	}
+}
+
+func TestMissingStateDirectoryIsAskedForItself(t *testing.T) {
+	s := newStores(t)
+	state := s.layout.State
+	if err := os.RemoveAll(state); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Dir(state)
+	chmod(t, parent, 0o500)
+	_, err := s.ListStores(t.Context())
+	p := wantCode(t, err, "STATE_UNWRITABLE", 78)
+	r := resultOf(t, doctorOf(t, s), "STATE_UNWRITABLE")
+	for what, got := range map[string][2]string{"read": {p.Message, p.Fix}, "doctor": {r.Problem, r.Fix}} {
+		wantHolds(t, what+" problem", got[0], "cannot create "+state+",", "cannot write "+parent+":")
+		wantHolds(t, what+" fix", got[1], "create "+state+", writable", "sandbox")
+		if strings.Contains(got[1], "make "+parent) {
+			t.Errorf("%s fix = %q, which asks for the parent", what, got[1])
+		}
+	}
+}
+
+// A sandbox can refuse a write to a path whose modes allow it, which a test
+// cannot provoke, so the refusal is given to stateErr.
+func TestRefusalOfAPathJudgedWritable(t *testing.T) {
+	refusal := func(p string) error {
+		return fmt.Errorf("docstore: %w", &fs.PathError{Op: "open", Path: p, Err: syscall.EACCES})
+	}
+	t.Run("state directory present", func(t *testing.T) {
+		s, _ := doctorStore(t, docformat.PolicyExclusive)
+		lock := s.layout.layoutLock()
+		refused := refusal(lock)
+		err := s.stateErr(t.Context(), lock, refused)
+		p := wantCode(t, err, "STATE_UNWRITABLE", 78)
+		wantHolds(t, "message", p.Message, "cannot write "+lock+",")
+		wantHolds(t, "fix", p.Fix, "make "+s.layout.State+" writable", "sandbox")
+		if !errors.Is(err, refused) {
+			t.Errorf("error = %v, which lost its cause", err)
+		}
+	})
+	t.Run("state directory absent", func(t *testing.T) {
+		s := newStores(t)
+		state := s.layout.State
+		if err := os.RemoveAll(state); err != nil {
+			t.Fatal(err)
+		}
+		parent := filepath.Dir(state)
+		p := wantCode(t, s.stateErr(t.Context(), s.layout.layoutLock(), refusal(state)), "STATE_UNWRITABLE", 78)
+		wantHolds(t, "message", p.Message, "cannot create "+state+",", "cannot write "+parent+":")
+		wantHolds(t, "fix", p.Fix, "create "+state+", writable", "sandbox")
+		if strings.Contains(p.Fix, "make "+parent) {
+			t.Errorf("fix = %q, which asks for the parent", p.Fix)
+		}
+	})
+}
+
+// A read-only filesystem needs a mount to provoke, so its error is judged here.
+func TestWriteRefused(t *testing.T) {
+	for cause, want := range map[error]bool{
+		syscall.EROFS: true, syscall.EACCES: true, syscall.ENOSPC: false, syscall.ENOTDIR: false,
+	} {
+		if got := writeRefused(&fs.PathError{Op: "open", Path: "lock", Err: cause}); got != want {
+			t.Errorf("writeRefused(%v) = %t, want %t", cause, got, want)
+		}
+	}
+}
+
+func TestOtherStateFailuresKeepTheirError(t *testing.T) {
+	t.Run("ended context", func(t *testing.T) {
+		s, _ := doctorStore(t, docformat.PolicyExclusive)
+		chmod(t, s.layout.layoutLock(), 0o400)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := s.Get(ctx, Input{Text: "plan"})
+		if !errors.Is(err, context.Canceled) || hasCode(err, CodeStateUnwritable) {
+			t.Errorf("error = %v, want the cancellation alone", err)
+		}
+	})
+	t.Run("version file that alone is unreadable", func(t *testing.T) {
+		s, _ := doctorStore(t, docformat.PolicyExclusive)
+		chmod(t, s.layout.versionFile(), 0)
+		_, err := s.Get(t.Context(), Input{Text: "plan"})
+		if !errors.Is(err, fs.ErrPermission) || fault.Payload(err).Code != "UNKNOWN" {
+			t.Errorf("error = %v, want the uncoded refusal", err)
+		}
+	})
+	t.Run("file in place of the locks directory", func(t *testing.T) {
+		s, _ := doctorStore(t, docformat.PolicyExclusive)
+		if err := os.RemoveAll(s.layout.locksDir()); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, s.layout.locksDir(), "")
+		_, err := s.Get(t.Context(), Input{Text: "plan"})
+		if _, isPath := errors.AsType[*fs.PathError](err); !isPath || fault.Payload(err).Code != "UNKNOWN" {
+			t.Errorf("error = %v, want the uncoded path error", err)
+		}
+	})
 }
 
 func TestDefaultLayout(t *testing.T) {

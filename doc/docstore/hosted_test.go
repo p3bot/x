@@ -1051,7 +1051,7 @@ func TestRegisterAndInitOfACloneThatCannotBeWritten(t *testing.T) {
 			head, before := hostHead(t, fake), hostedSnapshot(t, s.layout)
 			s.wrapDriver = func(d githost.Driver) githost.Driver { return unwritableClone{d} }
 			p := wantCode(t, run(s), "CLONE_UNWRITABLE", 78)
-			wantHolds(t, "fix", p.Fix, s.layout.reposDir(), "free space")
+			wantHolds(t, "fix", p.Fix, s.layout.reposDir(), "sandbox", "free space")
 			if hostHead(t, fake) != head || !reflect.DeepEqual(before, hostedSnapshot(t, s.layout)) {
 				t.Error("the failed command pushed or changed the Layout")
 			}

@@ -8,11 +8,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/p3bot/x/clikit/atomicfile"
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/filelock"
 	"github.com/p3bot/x/clikit/xdg"
+	"github.com/p3bot/x/doc/internal/access"
 )
 
 // migration moves a Layout's state from one format version to the next. It
@@ -47,14 +49,16 @@ func (s *Stores) supportedVersion() int { return len(s.migrations) + 1 }
 // stateVersion reads the Layout's state format version, and fails with
 // UPGRADE_REQUIRED for one newer than this binary. No marker is the first
 // version.
-func (s *Stores) stateVersion() (int, error) {
+func (s *Stores) stateVersion(ctx context.Context) (int, error) {
 	path := s.layout.versionFile()
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 1, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("docstore: read state version: %w", err)
+		// Only the directory is judged: a version file that alone is refused needs
+		// to be made readable, not writable.
+		return 0, s.judgedStateErr(ctx, s.layout.State, fmt.Errorf("docstore: read state version: %w", err))
 	}
 	v, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || v < 1 {
@@ -72,7 +76,7 @@ func (s *Stores) stateVersion() (int, error) {
 // version. The version is also read before the lock, so that a newer Layout is
 // refused without creating a file in it.
 func (s *Stores) lockLayout(ctx context.Context) (*filelock.Lock, error) {
-	if _, err := s.stateVersion(); err != nil {
+	if _, err := s.stateVersion(ctx); err != nil {
 		return nil, err
 	}
 	lock, err := s.lock(ctx, s.layout.layoutLock())
@@ -86,7 +90,7 @@ func (s *Stores) lockLayout(ctx context.Context) (*filelock.Lock, error) {
 }
 
 func (s *Stores) migrate(ctx context.Context) error {
-	v, err := s.stateVersion()
+	v, err := s.stateVersion(ctx)
 	if err != nil {
 		return err
 	}
@@ -95,7 +99,7 @@ func (s *Stores) migrate(ctx context.Context) error {
 			return fmt.Errorf("docstore: migrate state from version %d: %w", v, err)
 		}
 		if err := atomicfile.Write(s.layout.versionFile(), []byte(strconv.Itoa(v+1)+"\n"), 0o600); err != nil {
-			return fmt.Errorf("docstore: record state version: %w", err)
+			return s.stateErr(ctx, s.layout.versionFile(), fmt.Errorf("docstore: record state version: %w", err))
 		}
 	}
 	return nil
@@ -103,11 +107,11 @@ func (s *Stores) migrate(ctx context.Context) error {
 
 func (s *Stores) lock(ctx context.Context, path string) (*filelock.Lock, error) {
 	if err := xdg.Ensure(s.layout.locksDir()); err != nil {
-		return nil, fmt.Errorf("docstore: %w", err)
+		return nil, s.stateErr(ctx, path, fmt.Errorf("docstore: %w", err))
 	}
 	lock, err := filelock.Acquire(ctx, path)
 	if err != nil {
-		return nil, fmt.Errorf("docstore: %w", err)
+		return nil, s.stateErr(ctx, path, fmt.Errorf("docstore: %w", err))
 	}
 	return lock, nil
 }
@@ -127,4 +131,73 @@ func (s *Stores) lockStore(ctx context.Context, key string) (*filelock.Lock, err
 		return nil, join(err, lock.Release())
 	}
 	return lock, nil
+}
+
+// stateErr is judgedStateErr for a failed write, which is also STATE_UNWRITABLE
+// when err is itself a refusal by the operating system: a sandbox can refuse a
+// write to a path that is judged writable.
+func (s *Stores) stateErr(ctx context.Context, path string, err error) error {
+	judged := s.judgedStateErr(ctx, path, err)
+	if ctx.Err() != nil || !writeRefused(err) || hasCode(judged, CodeStateUnwritable) {
+		return judged
+	}
+	// The sandbox would refuse the next file too, so the fix names the directory.
+	at, mend := path, s.layout.State
+	if dir := access.Existing(s.layout.State); isAbove(dir, s.layout.State) {
+		at, mend = dir, dir
+	}
+	return s.layout.errStateUnwritable(at, mend, err).WithCause(err)
+}
+
+// judgedStateErr returns err, met in using the state file at path, as
+// STATE_UNWRITABLE when this user cannot write that file or the state
+// directory, and otherwise unchanged. The state directory as path judges it
+// alone. An ended ctx keeps its own error.
+func (s *Stores) judgedStateErr(ctx context.Context, path string, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	at, cause := judgeStateFile(path)
+	mend := at
+	// A user who mends one file only would meet the next, so the fix names the
+	// whole directory when it can.
+	if dir, dirCause := judgeStateDir(s.layout.State); writeRefused(dirCause) {
+		mend = dir
+		if !writeRefused(cause) {
+			at, cause = dir, dirCause
+		}
+	}
+	if !writeRefused(cause) {
+		return err
+	}
+	return s.layout.errStateUnwritable(at, mend, cause).WithCause(err)
+}
+
+// judgeStateFile returns why this user cannot write the file at path, or create
+// it while it does not exist, and the path that stops it.
+func judgeStateFile(path string) (at string, err error) {
+	if at := access.Existing(path); at != path {
+		return at, access.Dir(at)
+	}
+	return path, access.File(path)
+}
+
+// judgeStateDir is judgeStateFile for a directory to create files in.
+func judgeStateDir(dir string) (at string, err error) {
+	at = access.Existing(dir)
+	return at, access.Dir(at)
+}
+
+func writeRefused(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
+
+// errStateUnwritable is the error of a path at that this user cannot write, with
+// mend as the path to make writable.
+func (l Layout) errStateUnwritable(at, mend string, cause error) *fault.Error {
+	problem := fmt.Sprintf("this user cannot write %s, which every read needs: %v", at, cause)
+	if isAbove(at, l.State) {
+		problem = fmt.Sprintf("this user cannot create %s, which every read needs: cannot write %s: %v", l.State, at, cause)
+	}
+	return CodeStateUnwritable.New(problem, fixWritableUnder(l.State, mend))
 }

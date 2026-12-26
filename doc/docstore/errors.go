@@ -3,6 +3,7 @@ package docstore
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 
 	"github.com/p3bot/x/clikit/fault"
@@ -17,6 +18,9 @@ var (
 	// CodeUpgradeRequired: a newer version of this module wrote the machine's
 	// state, which this one must not read or write.
 	CodeUpgradeRequired = fault.MustDomain("UPGRADE_REQUIRED", fault.ExitConfig)
+	// CodeStateUnwritable: this user cannot write a path in the state directory
+	// that every read writes.
+	CodeStateUnwritable = fault.MustDomain("STATE_UNWRITABLE", fault.ExitConfig)
 	// CodeStoreUnreadable: git cannot read the store's repository on this
 	// machine, or its content is in neither that nor its host's. No read that
 	// covers the store is served.
@@ -87,6 +91,27 @@ func errUpgradeState(state, supported int) *fault.Error {
 
 func errUpgradeIndex(cause error) *fault.Error {
 	return CodeUpgradeRequired.New("a newer version of this tool wrote this machine's document index", upgradeFix).WithCause(cause)
+}
+
+// inSandbox follows a request for write access to a path, since the user's own
+// permissions can look correct while a sandbox refuses the write.
+const inSandbox = ", and to allow writes to it in the sandbox if this tool runs in one"
+
+func fixWritable(at string) string { return "ask the user to make " + at + " writable" + inSandbox }
+
+// fixWritableUnder is fixWritable for a path that stops writes under dir, one of
+// the Layout's directories. A path above dir means that dir is missing, so the
+// fix asks for dir and never for access to a parent that others use.
+func fixWritableUnder(dir, at string) string {
+	if isAbove(at, dir) {
+		return "ask the user to create " + dir + ", writable by this user" + inSandbox
+	}
+	return fixWritable(at)
+}
+
+func isAbove(p, dir string) bool {
+	rel, err := filepath.Rel(p, dir)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
 }
 
 func invalidArgument(message, fix string) *fault.Error {
