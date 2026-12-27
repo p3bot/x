@@ -54,8 +54,9 @@ type CheckedIn struct {
 //
 // When the head changed a file that the checkin writes, nothing is committed:
 // the checkout is brought up to that head, and the error is REBASED, or
-// CONFLICTED when some changes could not be combined. Every refusal keeps the
-// checkout, and one that is worth repeating says what it kept.
+// CONFLICTED when some changes could not be combined. A document that the
+// checkout emptied is DOCUMENT_EMPTY. Every refusal keeps the checkout, and one
+// that is worth repeating says what it kept.
 //
 // A file that changes after Checkin read it is not in the commit. The checkout
 // is then kept with the change, moved onto the commit when there is one, and the
@@ -89,6 +90,9 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 				return err
 			}
 			if e, err = s.readEdit(ctx, co); err != nil {
+				return err
+			}
+			if err := s.checkEmptied(e); err != nil {
 				return err
 			}
 			return s.checkMarkers(e)

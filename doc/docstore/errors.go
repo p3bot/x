@@ -53,6 +53,9 @@ var (
 	CodeContended = fault.MustDomain("CONTENDED", fault.ExitTransient)
 	// CodeDocumentMissing: the checkout does not hold its document file.
 	CodeDocumentMissing = fault.MustDomain("DOCUMENT_MISSING", fault.ExitUsage)
+	// CodeDocumentEmpty: the document's text would become empty. Only a delete
+	// removes a document's text.
+	CodeDocumentEmpty = fault.MustDomain("DOCUMENT_EMPTY", fault.ExitUsage)
 	// CodeInvalidFilename: a file in a checkout, or one to attach, has a name
 	// the store cannot hold.
 	CodeInvalidFilename = fault.MustDomain("INVALID_FILENAME", fault.ExitUsage)

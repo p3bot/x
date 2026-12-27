@@ -144,13 +144,17 @@ func (s *Stores) Create(ctx context.Context, address string, meta ...FieldValue)
 }
 
 // CreateWithBody is Create with the whole document given, checked in at once, so
-// that one commit holds the body and the metadata. A
-// checkin that is refused keeps the checkout, and its error carries the
-// CheckedIn with fault.WithResult, as Checkin's does.
+// that one commit holds the body and the metadata. An empty body is
+// DOCUMENT_EMPTY, and starts no checkout. A checkin that is refused keeps the
+// checkout, and its error carries the CheckedIn with fault.WithResult, as
+// Checkin's does.
 func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte, meta ...FieldValue) (CheckedIn, error) {
 	res, err := s.resolveNew(ctx, address)
 	if err != nil {
 		return CheckedIn{}, err
+	}
+	if len(body) == 0 {
+		return CheckedIn{}, CodeDocumentEmpty.New("the text given for "+res.Address.String()+" is empty", "give the document's text")
 	}
 	co, err := s.createDocument(ctx, res, body, meta)
 	if err != nil {

@@ -1002,6 +1002,133 @@ func TestNewDocumentWithNoFileIsNotToldToDelete(t *testing.T) {
 	})
 }
 
+func TestCheckinThatEmptiesADocument(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		start   func(t *testing.T, s *Stores, st Store) Checkout
+		deletes string
+	}{
+		"registered": {func(t *testing.T, s *Stores, st Store) Checkout {
+			commitDocs(t, s, st, map[string]string{idA + "-plan.md": lines})
+			return checkOut(t, s, "plan")
+		}, "kb delete scratch:plan"},
+		"unregistered": {func(t *testing.T, s *Stores, st Store) Checkout {
+			commitDocs(t, s, st, map[string]string{"plan.md": lines})
+			return checkOut(t, s, "plan")
+		}, "kb delete scratch:plan"},
+		"new": {func(t *testing.T, s *Stores, _ Store) Checkout {
+			co, err := s.Create(t.Context(), "scratch:plan")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return co
+		}, ""},
+		"rebased": {func(t *testing.T, s *Stores, st Store) Checkout {
+			commitDocs(t, s, st, map[string]string{idA + "-plan.md": lines})
+			co := checkOut(t, s, "plan")
+			writeFile(t, co.Path, strings.Replace(lines, "one", "ONE", 1))
+			commitDocs(t, s, st, map[string]string{idA + "-plan.md": strings.Replace(lines, "seven", "SEVEN", 1)})
+			refuseCheckin(t, s, st, co.Path, "REBASED", 5, "checkout, lock")
+			return co
+		}, "kb delete scratch:plan"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			onEachBackend(t, func(t *testing.T, b *backend) {
+				s := b.stores(t)
+				s.settings.Vocabulary = kbVocabulary
+				st := b.init(t, s, "scratch", "")
+				co := tc.start(t, s, st)
+				if err := os.Truncate(co.Path, 0); err != nil {
+					t.Fatal(err)
+				}
+				p, _ := refuseCheckin(t, s, st, co.Path, "DOCUMENT_EMPTY", 2, "")
+				if locks := locksOf(t, s, st); !slices.Contains(locks, co.ID) {
+					t.Errorf("locks = %v, want one for %s", locks, co.ID)
+				}
+				wantHolds(t, "fix", p.Fix, "write the document's text", "kb checkin "+co.Path, "kb discard "+filepath.Dir(co.Path), tc.deletes)
+				if tc.deletes == "" && strings.Contains(p.Fix, "delete") {
+					t.Errorf("fix = %q, want no delete", p.Fix)
+				}
+				if live, err := s.ListCheckouts(t.Context()); err != nil || len(live) != 1 || live[0].Ckid != co.Ckid {
+					t.Errorf("checkouts = %+v, %v", live, err)
+				}
+				if tc.deletes != "" && body(t, s, "plan") == "" {
+					t.Error("the committed text is gone")
+				}
+
+				writeFile(t, co.Path, "\n \n")
+				checkIn(t, s, co.Path)
+				if got := body(t, s, "plan"); got != "\n \n" {
+					t.Errorf("body = %q", got)
+				}
+				wantNothingLeft(t, s, st)
+			})
+		})
+	}
+}
+
+func TestCheckinKeepsStagedMetadataOfAnEmptiedDocument(t *testing.T) {
+	t.Parallel()
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.metaStore(t, docformat.PolicyExclusive)
+		co := checkOut(t, s, idA)
+		if _, err := s.MetaSet(t.Context(), Input{Text: idA}, "status", "accepted"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(co.Path, 0); err != nil {
+			t.Fatal(err)
+		}
+		refuseCheckin(t, s, st, co.Path, "DOCUMENT_EMPTY", 2, "")
+		if recs, err := s.records(st.Key); err != nil || len(recs) != 1 || !strings.Contains(recs[0].StagedRow, "accepted") {
+			t.Errorf("records = %+v, %v", recs, err)
+		}
+	})
+}
+
+func TestCheckinOfADocumentThatWasAlreadyEmpty(t *testing.T) {
+	t.Parallel()
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.metaStore(t, docformat.PolicyExclusive)
+		commitDocs(t, s, st, map[string]string{planFile: "", "bare.md": ""})
+		co := checkOut(t, s, idA)
+		if _, err := s.MetaSet(t.Context(), Input{Text: idA}, "status", "accepted"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Attach(t.Context(), co.Path, writeTemp(t, "x"), "a.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if out := checkIn(t, s, co.Path); out.Commit == "" || len(out.Added) != 1 {
+			t.Errorf("checkin = %+v", out)
+		}
+		if got := fields(t, s, st, idA)["status"]; got != `"accepted"` {
+			t.Errorf("status = %s", got)
+		}
+
+		bare := checkOut(t, s, "bare")
+		checkIn(t, s, bare.Path)
+		if got := committed(t, s, st, bare.ID+"-bare.md"); got != "" {
+			t.Errorf("registered %q", got)
+		}
+		wantNothingLeft(t, s, st)
+	})
+}
+
+func TestCreateWithNoBody(t *testing.T) {
+	t.Parallel()
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s := b.stores(t)
+		st := b.init(t, s, "scratch", "")
+		noTransactions(t, s)
+		_, err := s.CreateWithBody(t.Context(), "scratch:plan", nil)
+		wantCode(t, err, "DOCUMENT_EMPTY", 2)
+		if live, err := s.ListCheckouts(t.Context()); err != nil || len(live) != 0 {
+			t.Errorf("checkouts = %+v, %v", live, err)
+		}
+		wantNothingLeft(t, s, st)
+	})
+}
+
 func TestCreateWithBody(t *testing.T) {
 	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
@@ -1402,6 +1529,7 @@ func TestConfigCheckout(t *testing.T) {
 		}
 		refuse(broken+"more: 2\n", "CONFIG_REJECTED", 2, "odd")
 		refuse("name: \"other\"\nfields: {}\n", "CONFIG_REJECTED", 2, "never changes")
+		refuse("", "CONFIG_REJECTED", 2, "name: required")
 		// The driver named is the one in effect already, so a lock does not stand
 		// in the way.
 		lockElsewhere(t, s, st, idB)

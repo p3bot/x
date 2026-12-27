@@ -244,12 +244,31 @@ func (s *Stores) errUnfinished(co *checkout) *fault.Error {
 func (s *Stores) errDocumentMissing(co *checkout) *fault.Error {
 	v := s.settings.Vocabulary
 	_, _, left := co.locate()
-	fix := co.restoreOr(left, command(v.Discard, "discard the checkout", arg(co.dir)))
-	// Only a document that the head holds can be deleted.
-	if co.rec.Kind == kindDocument || co.rec.Kind == kindUnregistered {
-		fix += ", and then " + command(v.Delete, "delete the document", arg(co.label())) + " if the document should go"
-	}
+	fix := co.restoreOr(left, command(v.Discard, "discard the checkout", arg(co.dir))) + s.thenDelete(co)
 	return CodeDocumentMissing.New(fmt.Sprintf("the checkout at %s has no %s", co.dir, path.Base(co.rec.Path)), fix)
+}
+
+// thenDelete is the step after a discard that deletes the document, or nothing
+// for one that the head does not hold, which cannot be deleted.
+func (s *Stores) thenDelete(co *checkout) string {
+	if co.rec.Kind != kindDocument && co.rec.Kind != kindUnregistered {
+		return ""
+	}
+	return ", and then " + command(s.settings.Vocabulary.Delete, "delete the document", arg(co.label())) + " if the document should go"
+}
+
+// checkEmptied refuses a document that the checkout left with no bytes, as a
+// write that failed part-way does. One that was already empty is not refused, so
+// that its metadata and attachments can still change.
+func (s *Stores) checkEmptied(e *edit) error {
+	co := e.co
+	if co.rec.Kind == kindConfig || len(e.files[bodyKey]) > 0 || !e.differs(bodyKey) {
+		return nil
+	}
+	v := s.settings.Vocabulary
+	return CodeDocumentEmpty.New(fmt.Sprintf("%s in the checkout of %s is empty", shown(e.body), co.label()),
+		"write the document's text to the file and "+command(v.Checkin, "check it in", arg(co.file()))+" again, or "+
+			co.copyOut()+", then "+command(v.Discard, "discard the checkout", arg(co.dir))+s.thenDelete(co))
 }
 
 // differs reports whether the checkout changed the file at key.
