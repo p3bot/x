@@ -6,6 +6,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/p3bot/x/clikit/atomicfile"
 	"github.com/p3bot/x/clikit/fault"
@@ -212,8 +214,10 @@ type Entry struct {
 }
 
 // List returns the subdirectories of a directory, then its documents by order
-// key, with ties broken by id. A directory that holds nothing lists nothing:
-// git keeps no empty directories, so one cannot be told from a wrong name.
+// key, with ties broken by id. A directory exists when it holds a document at
+// any depth, and any other is NOT_FOUND, so that a mistyped path is not taken
+// for an empty directory. The top of a store always exists, and an empty one
+// lists nothing.
 func (s *Stores) List(ctx context.Context, req ListRequest) (Page[Entry], error) {
 	cover := s.pick()
 	dir := ""
@@ -233,6 +237,9 @@ func (s *Stores) List(ctx context.Context, req ListRequest) (Page[Entry], error)
 		if err != nil {
 			return err
 		}
+		if dir != "" && found.Total == 0 {
+			return ses.noDirectory(ctx, ses.covered[0], dir)
+		}
 		page = convert(found, func(e docindex.Entry) Entry {
 			if e.Document != nil {
 				d := ses.document(*e.Document)
@@ -244,6 +251,28 @@ func (s *Stores) List(ctx context.Context, req ListRequest) (Page[Entry], error)
 		return nil
 	})
 	return paged(page, rd, err)
+}
+
+// noDirectory is the NOT_FOUND of a directory of st that holds no document.
+func (ses *session) noDirectory(ctx context.Context, st Store, dir string) error {
+	docs, err := ses.index.Candidates(ctx, []string{st.Key})
+	if err != nil {
+		return err
+	}
+	vocabulary := ses.stores.settings.Vocabulary
+	label := address(st, dir).String()
+	if slices.ContainsFunc(docs, func(c docindex.Candidate) bool { return c.Address == dir }) {
+		return fault.CodeNotFound.New(label+" is a document, not a directory", vocabulary.readFix(label))
+	}
+	// It starts at dir itself, which another process can have indexed since the listing.
+	nearest := dir
+	for nearest != "" && !slices.ContainsFunc(docs, func(c docindex.Candidate) bool {
+		return strings.HasPrefix(c.Address, nearest+"/")
+	}) {
+		nearest = nearest[:max(strings.LastIndexByte(nearest, '/'), 0)]
+	}
+	return fault.CodeNotFound.New("no document is in "+label,
+		ses.orSync(vocabulary.listFix(address(st, nearest).String()), st))
 }
 
 // SearchRequest is a full-text search.

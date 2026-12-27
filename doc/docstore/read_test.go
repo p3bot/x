@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/internal/gittest"
 )
 
@@ -373,8 +374,8 @@ func TestListOrderAndPaging(t *testing.T) {
 		if got := list1(list(ListRequest{Dir: "scratch:", Recursive: true})); len(got) != 4 {
 			t.Errorf("recursive = %v", got)
 		}
-		if got, page := list(ListRequest{Dir: "scratch:nothing"}); len(got) != 0 || page.Total != 0 {
-			t.Errorf("an unknown directory = %v", got)
+		if got, page := list(ListRequest{Dir: "empty:"}); len(got) != 0 || page.Total != 0 {
+			t.Errorf("the top of an empty store = %v", got)
 		}
 
 		var paged []string
@@ -403,6 +404,58 @@ func TestListOrderAndPaging(t *testing.T) {
 				t.Fatalf("List(%s) succeeded", dir)
 			}
 			wantCode(t, err, code, map[string]int{"INVALID_ARGUMENT": 2, "NOT_FOUND": 3}[code])
+		}
+	})
+}
+
+func TestListOfNoDirectory(t *testing.T) {
+	t.Parallel()
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s := b.stores(t)
+		st := b.init(t, s, "scratch", "")
+		b.commit(t, s, st, map[string]string{
+			"a/" + idA + "-login.md":        "login",
+			"both/" + idB + "-plan.md":      "plan",
+			"both/plan/" + idC + "-part.md": "part",
+			"stray/" + idA + "-att-x.png":   "attachment",
+			"Bad Dir/e.md":                  "added with git",
+		})
+		// The sync hint of a hosted store has its own test; a local store never has one.
+		fixOf := func(p fault.ErrorPayload) string {
+			if st.Backend == BackendLocal {
+				return p.Fix
+			}
+			fix, _, _ := strings.Cut(p.Fix, "; if another machine")
+			return fix
+		}
+		for _, recursive := range []bool{false, true} {
+			for dir, want := range map[string]struct{ message, fix, neutral string }{
+				"nothing":       {"no document is in scratch:nothing", "run kb list scratch: to find the right path", "list scratch: to find the right path"},
+				"M":             {"no document is in scratch:M", "run kb list scratch: to find the right path", "list scratch: to find the right path"},
+				".meta":         {"no document is in scratch:.meta", "run kb list scratch: to find the right path", "list scratch: to find the right path"},
+				"stray":         {"no document is in scratch:stray", "run kb list scratch: to find the right path", "list scratch: to find the right path"},
+				"bot":           {"no document is in scratch:bot", "run kb list scratch: to find the right path", "list scratch: to find the right path"},
+				"a/nope/deeper": {"no document is in scratch:a/nope/deeper", "run kb list scratch:a to find the right path", "list scratch:a to find the right path"},
+				"Bad Dir/x":     {"no document is in scratch:Bad Dir/x", "run kb list 'scratch:Bad Dir' to find the right path", "list scratch:Bad Dir to find the right path"},
+				"a/login":       {"scratch:a/login is a document, not a directory", "run kb get scratch:a/login to see what it holds", "read scratch:a/login to see what it holds"},
+			} {
+				req := ListRequest{Dir: "scratch:" + dir, Recursive: recursive, Paging: Paging{Limit: 1}}
+				for vocabulary, fix := range map[*Vocabulary]string{&kbVocabulary: want.fix, {}: want.neutral} {
+					s.settings.Vocabulary = *vocabulary
+					page, err := s.List(t.Context(), req)
+					p := wantCode(t, err, "NOT_FOUND", 3)
+					if p.Message != want.message || fixOf(p) != fix || len(page.Items) != 0 || page.Total != 0 {
+						t.Errorf("%s, recursive %t: %q with fix %q and page %+v; want %q with fix %q",
+							dir, recursive, p.Message, p.Fix, page, want.message, fix)
+					}
+				}
+			}
+			for dir, want := range map[string]string{"Bad Dir": "scratch:Bad Dir/e", "both/plan": "scratch:both/plan/part"} {
+				page, err := s.List(t.Context(), ListRequest{Dir: "scratch:" + dir, Recursive: recursive})
+				if err != nil || page.Total != 1 || page.Items[0].Address.String() != want {
+					t.Errorf("%s, recursive %t = %+v, %v; want %s", dir, recursive, page, err, want)
+				}
+			}
 		}
 	})
 }

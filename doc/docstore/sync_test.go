@@ -1063,6 +1063,27 @@ func TestNotFoundOffersASyncOfWhatWasNotAsked(t *testing.T) {
 		wantFix(t, err, name)
 	})
 
+	t.Run("a directory", func(t *testing.T) {
+		const top = "run kb list team: to find the right path"
+		b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
+		b.init(t, s, "work", "")
+		list := func() error {
+			_, err := s.List(t.Context(), ListRequest{Dir: "team:new"})
+			return err
+		}
+		clock.add(time.Minute)
+		wantFix(t, list(), top+since+"store team last synced 1m ago, run kb sync team")
+		_, err := s.List(t.Context(), ListRequest{Dir: "team:notes/plan"})
+		wantFix(t, err, "run kb get team:notes/plan to see what it holds")
+		clock.add(DefaultSyncTTL)
+		wantFix(t, list(), top)
+		clock.add(DefaultSyncTTL)
+		b.down(true)
+		err = list()
+		wantFix(t, err, top)
+		wantNotice(t, noticesOf(t, err), st, clock.now().Add(-DefaultSyncTTL), "")
+	})
+
 	t.Run("several stores", func(t *testing.T) {
 		b, s, _, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 		clock.add(time.Minute)

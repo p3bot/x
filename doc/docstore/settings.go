@@ -129,7 +129,8 @@ func (s *Stores) resolveIdentity(ctx context.Context, own gitcli.Identity, store
 type Vocabulary struct {
 	Get    gitlock.Template
 	Search gitlock.Template
-	List   gitlock.Template
+	// List takes a directory, or no label for the top of every store.
+	List gitlock.Template
 	// Checkouts lists this machine's checkouts, and takes no label.
 	Checkouts   gitlock.Template
 	Checkout    gitlock.Template
@@ -217,6 +218,14 @@ func (v Vocabulary) identityFix(store string, fields []string) string {
 func (v Vocabulary) findFix() string {
 	return command(v.Search, "search for the document", choice("<terms>")) + ", or " +
 		command(v.List, "list the stores' directories") + ", to find its address"
+}
+
+func (v Vocabulary) readFix(label string) string {
+	return command(v.Get, "read "+label, arg(label)) + " to see what it holds"
+}
+
+func (v Vocabulary) listFix(label string) string {
+	return command(v.List, "list "+label, arg(label)) + " to find the right path"
 }
 
 func (v Vocabulary) storeFix() string {
