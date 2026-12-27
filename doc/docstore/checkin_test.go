@@ -146,12 +146,16 @@ func TestReadOnlyCheckin(t *testing.T) {
 	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
+		s.settings.Vocabulary = kbVocabulary
 		st := b.init(t, s, "scratch", "")
 		commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan"})
 		co := checkOut(t, s, "plan")
 		writeFile(t, co.Path, "mine")
 		commitDocs(t, s, st, map[string]string{"config.cue": configWith("scratch", docformat.PolicyReadonly, "")})
-		refuseCheckin(t, s, st, co.Path, "READONLY", 4, "checkout, lock")
+		p, _ := refuseCheckin(t, s, st, co.Path, "READONLY", 4, "checkout, lock")
+		if !strings.Contains(p.Fix, "keep any checkout") || strings.Contains(p.Fix, "kb discard") {
+			t.Errorf("fix = %q, want one that keeps the checkout", p.Fix)
+		}
 		commitDocs(t, s, st, map[string]string{"config.cue": configWith("scratch", docformat.PolicyExclusive, "")})
 		s.settings.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}}
 		refuseCheckin(t, s, st, co.Path, "READONLY", 4, "checkout, lock")

@@ -803,7 +803,7 @@ func testFixWording(t *testing.T, hk hostKind) {
 		want  []string
 		deny  string
 	}{
-		{"zero vocabulary names no command", gitlock.Vocabulary{}, label, nil, "kb"},
+		{"zero vocabulary names no command", gitlock.Vocabulary{}, label, []string{"do not wait or retry", "never copying the old file over it"}, "kb"},
 		{"vocabulary with a label", vocab, label, []string{"kb lock release " + label + " --force", "kb get " + label + " first"}, ""},
 		{"a label that a shell would read", vocab, "s:it's $(x)/e", []string{`kb lock release 's:it'\''s $(x)/e' --force`, `kb get 's:it'\''s $(x)/e' first`}, ""},
 		{"vocabulary without a label names the id", vocab, "", []string{"kb lock release doc --force", "kb get doc first"}, ""},

@@ -535,7 +535,7 @@ func (s *Stores) errReadOnlyMachine(st Store) *fault.Error {
 
 func (s *Stores) errReadOnlyPolicy(label string) *fault.Error {
 	return CodeReadOnly.New(fmt.Sprintf("the store's policy makes %s read-only", label),
-		s.settings.Vocabulary.discardFix()+" if there is one, or ask the user to change the policy")
+		"ask the user to change the policy, and keep any checkout until they decide, since a discard loses its edits")
 }
 
 func (s *Stores) createNameFix(address, _ string) string {

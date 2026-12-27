@@ -62,7 +62,7 @@ func (v Vocabulary) lockedFix(label string) string {
 	if !v.Release.IsZero() {
 		do = "run " + v.Release.Expand(Literal(label))
 	}
-	return "Report the holder to the user; only the user decides whether to " + do
+	return "Report the holder to the user, and do not wait or retry; only the user decides whether to " + do
 }
 
 func (v Vocabulary) fencedFix(label string) string {
@@ -71,5 +71,5 @@ func (v Vocabulary) fencedFix(label string) string {
 		first = "Run " + v.Get.Expand(Literal(label))
 	}
 	return fmt.Sprintf("%s first, because an interrupted write may already have saved the edit; "+
-		"if it has not, take the lock again once it is free, apply the edit to the new copy, and discard this one", first)
+		"if it has not, take the lock again once it is free, apply the edit to the new copy, never copying the old file over it, and discard the old copy once the edit is saved", first)
 }
