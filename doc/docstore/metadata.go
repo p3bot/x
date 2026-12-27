@@ -452,7 +452,8 @@ func (s *Stores) MetaSet(ctx context.Context, in Input, field, value string) (Wr
 	return s.writeField(ctx, in, fieldWrite{op: opSet, field: field, values: []string{value}})
 }
 
-// MetaUnset removes a text or enum field, as MetaSet sets one.
+// MetaUnset removes a text or enum field, as MetaSet sets one. It also removes a
+// value of any shape whose field the schema does not declare.
 func (s *Stores) MetaUnset(ctx context.Context, in Input, field string) (Written, error) {
 	return s.writeField(ctx, in, fieldWrite{op: opUnset, field: field})
 }
@@ -511,7 +512,7 @@ type placed struct{ id, dir string }
 // and resolves the documents it names. The caller holds no lock. label names the
 // document in a fix.
 func (s *Stores) prepareField(ctx context.Context, rd *reading, label gitlock.Arg, w fieldWrite, schema docformat.Schema, row docformat.Row) (rowEdit, error) {
-	spec, err := s.writableField(label, w, schema)
+	spec, err := s.writableField(label, w, schema, row)
 	if err != nil {
 		return nil, err
 	}
@@ -596,11 +597,28 @@ func checkList(d placed, row docformat.Row, field string) error {
 		"ask the user to correct the document's row file in the store's repository with git")
 }
 
-// writableField returns the declaration of the field to write, or
-// INVALID_ARGUMENT for one that w cannot write.
-func (s *Stores) writableField(label gitlock.Arg, w fieldWrite, schema docformat.Schema) (docformat.FieldSpec, error) {
+// undeclared returns the fields that row holds a value of and that neither
+// docstore nor the schema declares, sorted. An empty list is no value.
+func undeclared(row docformat.Row, schema docformat.Schema) []string {
+	return slices.DeleteFunc(sortedKeys(row), func(name string) bool {
+		switch name {
+		case docformat.FieldOrder, docformat.FieldCreated, docformat.FieldChanged, docformat.FieldAliases:
+			return true
+		}
+		_, declared := schema.Lookup(name)
+		return declared || sameValue(row[name], docformat.Value{})
+	})
+}
+
+// writableField returns the declaration of the field to write, which is zero for
+// an unset of one that only the row holds, or INVALID_ARGUMENT for one that w
+// cannot write.
+func (s *Stores) writableField(label gitlock.Arg, w fieldWrite, schema docformat.Schema, row docformat.Row) (docformat.FieldSpec, error) {
 	refuse := func(message, fix string) (docformat.FieldSpec, error) {
 		return docformat.FieldSpec{}, invalidArgument(message, fix)
+	}
+	if w.op == opUnset && slices.Contains(undeclared(row, schema), w.field) {
+		return docformat.FieldSpec{}, nil
 	}
 	switch w.field {
 	case docformat.FieldOrder:

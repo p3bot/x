@@ -12,10 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/p3bot/x/clikit/atomicfile"
 	"github.com/p3bot/x/clikit/duration"
 	"github.com/p3bot/x/clikit/fault"
-	"github.com/p3bot/x/clikit/xdg"
 	"github.com/p3bot/x/doc/docaddress"
 	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/git/gitcli"
@@ -478,17 +476,14 @@ func (b *starter) copy(ctx context.Context, plan startPlan, body []byte) error {
 			} else if err != nil {
 				return err
 			}
-			if err := xdg.Ensure(b.dir); err != nil {
-				return fmt.Errorf("docstore: %w", err)
-			}
 			// bodyKey sorts first.
 			for _, key := range sortedKeys(contents) {
 				name := key
 				if key == bodyKey {
 					name = path.Base(b.rec.Path)
 				}
-				if err := atomicfile.Write(filepath.Join(b.dir, name), contents[key], 0o600); err != nil {
-					return fmt.Errorf("docstore: %w", err)
+				if err := s.writeCopy(filepath.Join(b.dir, name), contents[key]); err != nil {
+					return orOtherRoot(err)
 				}
 			}
 			file := b.rec.Path
@@ -758,8 +753,5 @@ func (s *Stores) kept(co *checkout, settled bool, err error) error {
 		parts = append(parts, "lock")
 	}
 	// Only a coded error has details.
-	if _, coded := errors.AsType[codedError](err); !coded {
-		err = fault.CodeUnknown.New(err.Error(), "correct what the message names, then run the command again").WithCause(err)
-	}
-	return amend(err, [2]string{"kept", strings.Join(parts, ", ")})
+	return amend(coded(err, "correct what the message names, then run the command again"), [2]string{"kept", strings.Join(parts, ", ")})
 }

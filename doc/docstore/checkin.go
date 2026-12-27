@@ -126,7 +126,7 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 		if err != nil {
 			return out, s.kept(co, false, err)
 		}
-		left, conflicts, err := s.endCheckin(ctx, e, "")
+		left, _, conflicts, err := s.endCheckin(ctx, e, "")
 		if left {
 			out.CheckoutInfo = co.info()
 			return out, s.kept(co, true, join(s.errChangedSince(co, "", conflicts), err))
@@ -159,16 +159,52 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 	defer cancel()
 	indexErr := join(c.w.unsettled, s.refreshIndex(ctx, co.st.Key))
 	// The commit made here has the tree of the one the host stored.
-	left, conflicts, err := s.endCheckin(ctx, e, c.commit)
+	left, matched, conflicts, err := s.endCheckin(ctx, e, c.commit)
 	if left {
 		out.CheckoutInfo = co.info()
 		// The conflict comes first, as its code is the one to report.
 		return out, s.kept(co, true, join(s.errChangedSince(co, out.Commit, conflicts), join(err, indexErr)))
 	}
-	if err := join(indexErr, err); err != nil {
-		return out, fmt.Errorf("%s is checked in as %s, but not cleanly: %w", co.label(), out.Commit, err)
+	// Join before settling. A checkout error with no code would otherwise become
+	// UNKNOWN and hide a coded index failure joined after it. The settling step
+	// is only for a checkout endCheckin did not finish.
+	if err != nil {
+		err = s.thenSettle(co, matched, join(err, indexErr))
+	} else {
+		err = indexErr
+	}
+	if err != nil {
+		return out, landed(co.label()+" is checked in as "+out.Commit, err, s.settings.Vocabulary.savedFix(co.st))
 	}
 	return out, nil
+}
+
+// thenSettle ends the fix of err, which stopped the end of a committed checkout,
+// with how to settle the checkout while its record is still there. Only one that
+// matched the commit is known to hold nothing more, so only its discard needs no
+// other step.
+func (s *Stores) thenSettle(co *checkout, matched bool, err error) error {
+	if err == nil || !present(s.layout.recordFile(co.st.Key, co.rec.name())) {
+		return err
+	}
+	const later = "since the checkout may hold a change made after the one that was saved"
+	v := s.settings.Vocabulary
+	discard := command(v.Discard, "discard the checkout", arg(co.dir))
+	var settle string
+	switch {
+	case matched:
+		settle = discard + ", since the change is saved"
+	case co.rec.Token == "":
+		settle = command(v.Checkin, "check it in", arg(co.file())) + " again, " + later
+	default:
+		// The commit ended the lock, so another checkin of this checkout is FENCED.
+		settle = steps(co.copyOut()+" and note any metadata staged in it, which the discard drops, "+later, discard,
+			command(v.Checkout, "check the document out again", arg(co.rec.ID)),
+			"apply what was kept to the new copy", command(v.Checkin, "check it in", choice("<path>")))
+	}
+	return recode(coded(err, "correct what the message names"), func(c *fault.Error) *fault.Error {
+		return c.WithFix(steps(c.Fix(), settle))
+	})
 }
 
 // endCheckin ends the checkout of an edit that was committed as commit, or had
@@ -176,8 +212,10 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 // or the staged metadata changed since the edit was read, it keeps the checkout
 // instead, ready for another checkin, and reports true, whatever fails after the
 // record says so. conflicts are the later staged fields that commit gave another
-// value: the next checkin commits them, so only this call can report them.
-func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left bool, conflicts []FieldConflict, err error) {
+// value: the next checkin commits them, so only this call can report them. matched
+// reports that the checkout held nothing beyond the edit, whether or not its
+// removal then failed.
+func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left, matched bool, conflicts []FieldConflict, err error) {
 	co := e.co
 	err = s.withStore(ctx, co.st.Key, func() error {
 		rec, err := s.readRecord(co.st.Key, co.rec.name())
@@ -192,7 +230,7 @@ func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left b
 		if err != nil {
 			return err
 		}
-		if same && rec.StagedRow == co.rec.StagedRow {
+		if matched = same && rec.StagedRow == co.rec.StagedRow; matched {
 			return s.remove(co)
 		}
 
@@ -208,7 +246,7 @@ func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left b
 		// after.
 		if from, to := filepath.Join(co.dir, e.body), filepath.Join(co.dir, path.Base(target)); present(from) && !present(to) {
 			if err := os.Rename(from, to); err != nil {
-				return fmt.Errorf("docstore: rename checked-in document: %w", err)
+				return s.agentErr(co.dir, fmt.Errorf("docstore: rename checked-in document: %w", err))
 			}
 		}
 		row := record{ID: rec.ID, stagedState: stagedState{RowBase: commit}}
@@ -228,7 +266,7 @@ func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left b
 		}
 		return s.dropOldClaims(co, old)
 	})
-	return left, conflicts, err
+	return left, matched, conflicts, err
 }
 
 // stagedSince returns later with its row moved onto commit, which holds what was

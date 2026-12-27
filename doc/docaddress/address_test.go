@@ -230,11 +230,10 @@ func TestParseMalformedStoreWrapsCauses(t *testing.T) {
 
 // wantFix is the fix text each refusal reason must carry.
 var wantFix = map[docaddress.AddressReason]string{
-	docaddress.AddressMissingColon: "write the address as store:path or store@rev:path",
+	docaddress.AddressMissingColon: "write the address as store:path",
 	docaddress.AddressBadStore: "use a store name of lowercase letters and digits in hyphen-separated words, " +
 		"1 to 32 characters",
-	docaddress.AddressBadRev: `use a non-empty revision that does not start with "-" or ".", contains no "..", ` +
-		`and uses only letters, digits, ".", "_", "/", and "-", or drop the "@"`,
+	docaddress.AddressBadRev:  `drop the "@" and what follows it, up to the ":"`,
 	docaddress.AddressBadPath: `use an empty path or "/"-separated segments, none empty, ".", or "..", and no control characters`,
 	docaddress.AddressNotExact: "name a document with a full path of lowercase, hyphen-separated names, " +
 		`each 1 to 64 characters and not starting with "att-" (for example store:roles/golang)`,

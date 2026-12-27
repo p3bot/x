@@ -71,8 +71,14 @@ func (s *Stores) readEdit(ctx context.Context, co *checkout) (*edit, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("docstore: read checkout: %w", err)
 	}
+	held := slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return isBody(co.rec, entry.Name()) })
+	if !held {
+		if err := errWhichBody(co.rec, entries); err != nil {
+			return nil, err
+		}
+	}
 	for _, entry := range entries {
-		key, err := s.key(co.rec, entry.Name())
+		key, err := s.key(co.rec, entry.Name(), held)
 		if err != nil {
 			return nil, err
 		}
@@ -164,13 +170,14 @@ func readLimitedFile(path, name string, limit, sizeCap int64) (data []byte, err 
 }
 
 // key returns the fileSet key of a file in the checkout, or INVALID_FILENAME.
-func (s *Stores) key(rec record, name string) (string, error) {
-	v := s.settings.Vocabulary
+// held reports that the checkout has its document file, whose name no fix may
+// then give to another file.
+func (s *Stores) key(rec record, name string, held bool) (string, error) {
+	if isBody(rec, name) {
+		return bodyKey, nil
+	}
 	original := path.Base(rec.Path)
 	if rec.Kind == kindConfig {
-		if name == original {
-			return bodyKey, nil
-		}
 		return "", errFilename(name, original, "remove it; a config checkout holds only "+original)
 	}
 	c := docformat.Classify(name)
@@ -178,36 +185,78 @@ func (s *Stores) key(rec record, name string) (string, error) {
 	if own && c.Class == docformat.ClassAttachment {
 		return name, nil
 	}
+	if !maybeBody(rec, name) {
+		expected := expectedAttachment(rec.ID, name)
+		if own && c.Suggestion != "" {
+			expected = c.Suggestion
+		}
+		return "", errFilename(name, expected, "rename the file, or remove it from the checkout")
+	}
+	rest := strings.TrimPrefix(name, rec.ID+"-")
+	if held {
+		return "", errFilename(name, expectedAttachment(rec.ID, rest),
+			"remove the file, or rename it to make it an attachment; the checkout already has its document")
+	}
+	// With no document file, the only markdown file is the document under another
+	// name. errWhichBody has refused more than one.
 	if rec.Kind == kindDocument {
-		if name == original {
-			return bodyKey, nil
-		}
+		fix := "give the file its name back"
 		if own && c.Class == docformat.ClassDocument {
-			return "", errFilename(name, original, "give the file its name back, and after the checkin "+
-				command(v.Move, "move the document", arg(rec.ID), choice("<new address>"))+" to rename it")
+			fix += ", and after the checkin " +
+				command(s.settings.Vocabulary.Move, "move the document", arg(rec.ID), choice("<new address>")) + " to rename it"
 		}
-	} else {
-		if own && c.Class == docformat.ClassDocument {
-			return bodyKey, nil
-		}
-		// An unregistered document keeps its name until its first checkin, which
-		// must be able to give it that name.
-		if rec.Kind == kindUnregistered && name == original {
-			stem := strings.TrimSuffix(name, ".md")
-			if docaddress.CheckName(stem) == nil {
-				return bodyKey, nil
-			}
-			return "", errFilename(name, expectedDocument(rec.ID, stem), "rename the file")
-		}
-		if c.Class == docformat.ClassDocument {
-			return "", errFilename(name, expectedDocument(rec.ID, c.Name), "give the file its id back; a document's id never changes")
+		return "", errFilename(name, original, fix)
+	}
+	if c.Class == docformat.ClassDocument {
+		return "", errFilename(name, expectedDocument(rec.ID, c.Name), "give the file its id back; a document's id never changes")
+	}
+	return "", errFilename(name, expectedDocument(rec.ID, strings.TrimSuffix(rest, path.Ext(rest))), "rename the file")
+}
+
+// isBody reports whether name is one that the checkout's document, or its
+// config.cue, can have.
+func isBody(rec record, name string) bool {
+	original := path.Base(rec.Path)
+	if rec.Kind == kindConfig || rec.Kind == kindDocument {
+		return name == original
+	}
+	if c := docformat.Classify(name); c.ID == rec.ID && c.Class == docformat.ClassDocument {
+		return true
+	}
+	// An unregistered document keeps its name until its first checkin, which must
+	// be able to give it that name.
+	return rec.Kind == kindUnregistered && name == original && docaddress.CheckName(strings.TrimSuffix(name, ".md")) == nil
+}
+
+// maybeBody reports whether a file that is not the checkout's document by name
+// can be it under another one: markdown that is not named as an attachment.
+func maybeBody(rec record, name string) bool {
+	return rec.Kind != kindConfig && strings.EqualFold(path.Ext(name), ".md") &&
+		!strings.HasPrefix(strings.TrimPrefix(name, rec.ID+"-"), docaddress.ReservedPrefix)
+}
+
+// errWhichBody refuses a checkout with no document file that holds several files
+// which can be it, or returns nil. Only the holder knows which one is, and a
+// guess would commit another file as the document.
+func errWhichBody(rec record, entries []fs.DirEntry) error {
+	var names []string
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && maybeBody(rec, entry.Name()) {
+			names = append(names, entry.Name())
 		}
 	}
-	expected := expectedAttachment(rec.ID, name)
-	if own && c.Suggestion != "" {
-		expected = c.Suggestion
+	if len(names) < 2 {
+		return nil
 	}
-	return "", errFilename(name, expected, "rename the file, or remove it from the checkout")
+	expected := expectedDocument(rec.ID, "")
+	if rec.Kind == kindDocument {
+		expected = path.Base(rec.Path)
+	}
+	return CodeInvalidFilename.New(
+		fmt.Sprintf("the checkout has no file named %s, and any of these can be its document: %s", shown(expected), shownNames(names)),
+		"rename the one that is the document to "+shown(expected)+", and rename each other one to "+
+			rec.ID+"-"+docaddress.ReservedPrefix+"<name>.md to make it an attachment, or remove it").
+		WithDetails([2]string{"filename", expected})
 }
 
 // expectedDocument is the filename a document should have: one made from name

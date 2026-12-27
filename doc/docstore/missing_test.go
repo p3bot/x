@@ -227,7 +227,7 @@ func TestUnreadableCheckoutIsNotMissing(t *testing.T) {
 		if onlyCheckout(t, s).Missing {
 			t.Errorf("mode %o: a checkout that cannot be read is listed as missing", mode)
 		}
-		wantCodes(t, doctorOf(t, s), CheckAgentRootUnwritable)
+		wantCodes(t, doctorOf(t, s), CodeAgentRootUnwritable.String())
 	}
 }
 

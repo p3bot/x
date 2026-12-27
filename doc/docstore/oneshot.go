@@ -261,7 +261,7 @@ func (s *Stores) oneShot(ctx context.Context, rd *reading, tgt target, p shotPla
 	ctx, cancel := detached(ctx)
 	defer cancel()
 	if err := join(o.w.unsettled, s.refreshIndex(ctx, tgt.doc.Store.Key)); err != nil {
-		return fmt.Errorf("the change is committed as %s, but not cleanly: %w", o.commit, err)
+		return landed("the change is committed as "+o.commit, err, s.settings.Vocabulary.savedFix(tgt.doc.Store))
 	}
 	return nil
 }

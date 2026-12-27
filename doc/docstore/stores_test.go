@@ -31,7 +31,7 @@ var kbVocabulary = Vocabulary{
 	StoreInit: words("kb store init --local"), StoreInitHosted: words("kb store init"), StoreRegister: words("kb store register"),
 	StoreForget: words("kb store forget"), StoreAlias: words("kb store alias"), StoreList: words("kb store list"), ConfigSet: words("kb config set"),
 	Diff: words("kb diff"), LockRelease: gitlock.Template{Words: []string{"kb", "lock", "release"}, Flags: []string{"--force"}},
-	Checkout: words("kb checkout"), MetaGet: words("kb meta get"), MetaSet: words("kb meta set"), MetaRemove: words("kb meta remove"), Reindex: words("kb reindex"), Order: gitlock.Template{Words: []string{"kb", "order"}, Flags: []string{"<position>"}},
+	Checkout: words("kb checkout"), MetaGet: words("kb meta get"), MetaSet: words("kb meta set"), MetaUnset: words("kb meta unset"), MetaRemove: words("kb meta remove"), Reindex: words("kb reindex"), Order: gitlock.Template{Words: []string{"kb", "order"}, Flags: []string{"<position>"}},
 	OrderLast: gitlock.Template{Words: []string{"kb", "order"}, Flags: []string{"--last"}}, OrderAfter: words("kb order --after"),
 	Sync: words("kb sync"), Move: words("kb move"), Delete: gitlock.Template{Words: []string{"kb", "delete"}, Flags: []string{"--force"}},
 	AliasFlag: "--alias", AttachNameFlag: "--name",
@@ -857,11 +857,15 @@ func unsyncedConfig(t *testing.T, s *Stores) {
 	t.Cleanup(func() { _ = os.Chmod(s.layout.Config, 0o700) })
 }
 
-// wantResult asserts that err reports an unsynced registry and carries want.
+// wantResult asserts that err reports an unsynced registry, carries want, and
+// never says to repeat the write.
 func wantResult(t *testing.T, err error, want any) {
 	t.Helper()
 	if !errors.Is(err, atomicfile.ErrNotDurable) {
 		t.Errorf("error = %v, want ErrNotDurable", err)
+	}
+	if p := fault.Payload(err); !strings.Contains(p.Fix, "do not run the command again") {
+		t.Errorf("fix = %q", p.Fix)
 	}
 	if got, _, ok := fault.Result(err); !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("result = %+v, %v; want %+v", got, ok, want)

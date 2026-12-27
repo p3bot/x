@@ -89,7 +89,7 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 	}
 	created := CreatedStore{Store: reg.byKey(st.Key), Path: r.dir, Commit: commit, Cost: cost, Visibility: githost.VisibilityPrivate}
 	if err != nil {
-		err = fmt.Errorf("store %s is created, but not cleanly: %w", created.Store.AddressName, err)
+		err = landed(fmt.Sprintf("store %s is created", created.Store.AddressName), err, fixSaved)
 		return created, fault.WithResult(err, created)
 	}
 	return created, nil
@@ -196,7 +196,7 @@ type ForgottenStore struct {
 func (s *Stores) Forget(ctx context.Context, store string) (ForgottenStore, error) {
 	forgotten, err := s.forget(ctx, store)
 	if err != nil && forgotten != (ForgottenStore{}) {
-		err = fmt.Errorf("store %s is forgotten, but not cleanly: %w", forgotten.Store.AddressName, err)
+		err = landed(fmt.Sprintf("store %s is forgotten", forgotten.Store.AddressName), err, fixSaved)
 		err = fault.WithResult(err, forgotten)
 	}
 	return forgotten, err
@@ -258,9 +258,20 @@ func (s *Stores) removeStore(ctx context.Context, ses *session, key string, lock
 	if lock == nil {
 		return nil, err
 	}
-	for _, dir := range []string{s.layout.recordsDir(key), s.layout.readsDir(key), s.layout.repoDir(key)} {
+	for _, dir := range []string{s.layout.recordsDir(key), s.layout.repoDir(key)} {
 		err = join(err, os.RemoveAll(dir))
 	}
+	reads := s.layout.readsDir(key)
+	// Only this error. One joined earlier is a different leftover, and the path
+	// agentErr names can be the reads root, which holds every store's copies.
+	removed := s.agentErr(reads, os.RemoveAll(reads))
+	if hasCode(removed, CodeAgentRootUnwritable) {
+		removed = recode(removed, func(coded *fault.Error) *fault.Error {
+			return coded.WithFix(coded.Fix() + ", then delete " + reads +
+				", since the store is already forgotten and no command removes it")
+		})
+	}
+	err = join(err, removed)
 	return lock, err
 }
 
@@ -506,7 +517,7 @@ func (s *Stores) changeAlias(ctx context.Context, store string, choose func(regi
 	}
 	st := reg.byKey(key)
 	if err != nil {
-		err = fmt.Errorf("the alias of store %s is changed, but not cleanly: %w", st.AddressName, err)
+		err = landed(fmt.Sprintf("the alias of store %s is changed", st.AddressName), err, fixSaved)
 		return st, fault.WithResult(err, st)
 	}
 	return st, nil

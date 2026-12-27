@@ -141,6 +141,8 @@ type Vocabulary struct {
 	MetaGet     gitlock.Template
 	// MetaSet takes a document, a field, and a value.
 	MetaSet gitlock.Template
+	// MetaUnset takes a document and a field.
+	MetaUnset gitlock.Template
 	// MetaRemove takes a document, a field, and a value.
 	MetaRemove gitlock.Template
 	// Order takes a document, and its position is the reader's to choose, so the

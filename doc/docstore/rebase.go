@@ -122,7 +122,7 @@ func (s *Stores) rebase(ctx context.Context, c *committer, head string, now, bas
 		p.From, p.To = c.body, body
 	}
 	for _, key := range sortedKeys(copies) {
-		if err := writeCopy(filepath.Join(s.readsDirOf(co), filename(key)), copies[key]); err != nil {
+		if err := s.writeCopy(filepath.Join(s.readsDirOf(co), filename(key)), copies[key]); err != nil {
 			return err
 		}
 		p.HeadCopies = append(p.HeadCopies, filename(key))
@@ -221,7 +221,7 @@ func (s *Stores) applyRebase(ctx context.Context, co *checkout) (*Rebase, error)
 			}
 			if f.After != "" {
 				dest := filepath.Join(reads, final)
-				if err := writeCopy(dest, data); err != nil {
+				if err := s.writeCopy(dest, data); err != nil {
 					return nil, err
 				}
 				if !slices.Contains(out.HeadCopies, dest) {
@@ -230,11 +230,11 @@ func (s *Stores) applyRebase(ctx context.Context, co *checkout) (*Rebase, error)
 			}
 		case f.After == "":
 			if err := removeFile(file); err != nil {
-				return nil, fmt.Errorf("docstore: rebase checkout: %w", err)
+				return nil, s.agentErr(co.dir, fmt.Errorf("docstore: rebase checkout: %w", err))
 			}
 		default:
 			if err := atomicfile.Write(file, data, 0o600); err != nil {
-				return nil, fmt.Errorf("docstore: rebase checkout: %w", err)
+				return nil, s.agentErr(co.dir, fmt.Errorf("docstore: rebase checkout: %w", err))
 			}
 		}
 		s.rebaseStep()
@@ -243,7 +243,7 @@ func (s *Stores) applyRebase(ctx context.Context, co *checkout) (*Rebase, error)
 		from, to := filepath.Join(co.dir, p.From), filepath.Join(co.dir, p.To)
 		if present(from) && !present(to) {
 			if err := os.Rename(from, to); err != nil {
-				return nil, fmt.Errorf("docstore: rebase checkout: %w", err)
+				return nil, s.agentErr(co.dir, fmt.Errorf("docstore: rebase checkout: %w", err))
 			}
 		}
 		s.rebaseStep()

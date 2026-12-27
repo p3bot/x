@@ -28,9 +28,6 @@ const (
 // The codes of check results that no command fails with. A result can also have
 // the code of an error, such as STORE_UNREADABLE.
 const (
-	// CheckAgentRootUnwritable: this user cannot write where checkouts, or the
-	// files copied out for reading, are kept.
-	CheckAgentRootUnwritable = "AGENT_ROOT_UNWRITABLE"
 	// CheckStoreUnwritable: this user cannot write where a store's repository, or
 	// its checkout records, are kept.
 	CheckStoreUnwritable = "STORE_UNWRITABLE"
@@ -52,6 +49,9 @@ const (
 	CheckMisplacedAttachment = "MISPLACED_ATTACHMENT"
 	// CheckRowMissing: a document with an id has no metadata row.
 	CheckRowMissing = "ROW_MISSING"
+	// CheckUndeclaredField: a document's metadata holds a value whose field the
+	// store's schema does not declare.
+	CheckUndeclaredField = "UNDECLARED_FIELD"
 	// CheckEqualOrderKeys: documents of one directory share an order key.
 	CheckEqualOrderKeys = "EQUAL_ORDER_KEYS"
 	// CheckDanglingRelation: a relation names no document of a registered store.
@@ -301,11 +301,7 @@ func (d *doctor) checkAgentRoot() []CheckResult {
 			continue
 		}
 		judged[at], d.unwritable[at] = true, true
-		out = append(out, CheckResult{
-			Level: LevelError, Code: CheckAgentRootUnwritable,
-			Problem: fmt.Sprintf("this user cannot write files under %s, which the agent root needs: %v", at, err),
-			Fix:     fixWritableUnder(d.stores.layout.AgentRoot, at) + ", or to set another agent root",
-		})
+		out = append(out, fromError("", orOtherRoot(d.stores.layout.errAgentRootUnwritable(at, at, err))))
 	}
 	return out
 }
@@ -502,6 +498,7 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 		out = append(out, d.checkOwnerlessRows(e)...)
 		out = append(out, d.checkNames(e)...)
 		out = append(out, d.checkRows(e)...)
+		out = append(out, d.checkUndeclared(e)...)
 		out = append(out, d.checkOrder(e)...)
 		dangling, skipped := d.checkRelations(e)
 		out, unjudged = append(out, dangling...), skipped

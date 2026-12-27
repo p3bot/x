@@ -570,7 +570,7 @@ func TestHostedCheckinKeepsTheFixOfALocalNotFound(t *testing.T) {
 		return errors.New("the fetch failed")
 	}})
 	_, err := s.Checkin(t.Context(), co.Path)
-	if p := wantCode(t, err, "NOT_FOUND", 3); !strings.Contains(p.Message, "was forgotten") || p.Fix != "run the command again" {
+	if p := wantCode(t, err, "NOT_FOUND", 3); !strings.Contains(p.Message, "was forgotten") || !strings.Contains(p.Fix, "register it again") {
 		t.Errorf("payload = %+v", p)
 	}
 }

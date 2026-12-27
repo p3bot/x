@@ -746,6 +746,9 @@ func TestCheckinReportsAnUncleanEnd(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "is checked in as "+out.Commit) || out.Commit != tipOf(t, s, st) {
 			t.Errorf("checkin = %+v, %v", out, err)
 		}
+		if p := wantCode(t, err, "UNKNOWN", 1); !strings.Contains(p.Fix, "then discard the checkout") || strings.Contains(p.Fix, "again") {
+			t.Errorf("fix = %q", p.Fix)
+		}
 		if v, _, ok := fault.Result(err); !ok || !reflect.DeepEqual(v, out) {
 			t.Errorf("result = %+v, %v, want %+v", v, ok, out)
 		}

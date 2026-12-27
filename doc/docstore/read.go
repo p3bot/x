@@ -116,8 +116,8 @@ func (s *Stores) GetAttachment(ctx context.Context, in Input, name string) (Atta
 			return fmt.Errorf("read %s from store %s: %w", att.Path, res.Store.AddressName, err)
 		}
 		dest := filepath.Join(s.layout.readsDir(res.Store.Key), res.Document.ID, path.Base(att.Path))
-		if err := writeCopy(dest, data); err != nil {
-			return err
+		if err := s.writeCopy(dest, data); err != nil {
+			return orOtherRoot(err)
 		}
 		out = AttachmentCopy{Resolution: res, Path: dest, Commit: commit, Live: live}
 		return nil
@@ -168,14 +168,15 @@ func documentLabel(d Document) string {
 	return d.Address.String()
 }
 
-// writeCopy writes a file copied out of a store. The caller holds the store's
+// writeCopy writes a file under the agent root. The caller holds the store's
 // lock, so that a store forgotten meanwhile leaves no copy behind.
-func writeCopy(dest string, data []byte) error {
-	if err := xdg.Ensure(filepath.Dir(dest)); err != nil {
-		return fmt.Errorf("docstore: %w", err)
+func (s *Stores) writeCopy(dest string, data []byte) error {
+	dir := filepath.Dir(dest)
+	if err := xdg.Ensure(dir); err != nil {
+		return s.agentErr(dir, fmt.Errorf("docstore: %w", err))
 	}
 	if err := atomicfile.Write(dest, data, os.FileMode(0o600)); err != nil {
-		return fmt.Errorf("docstore: %w", err)
+		return s.agentErr(dir, fmt.Errorf("docstore: %w", err))
 	}
 	return nil
 }

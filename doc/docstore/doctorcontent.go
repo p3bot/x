@@ -926,6 +926,48 @@ func (d *doctor) checkRows(e *exam) []CheckResult {
 	return out
 }
 
+// checkUndeclared reports each value whose field the schema does not declare. A
+// store whose schema is not known is not judged, as every field would be one.
+func (d *doctor) checkUndeclared(e *exam) []CheckResult {
+	if e.view.cfg == nil {
+		return nil
+	}
+	var out []CheckResult
+	judged := map[string]bool{}
+	for _, f := range e.view.docs {
+		if f.ID == "" || judged[f.ID] {
+			continue
+		}
+		judged[f.ID] = true
+		row := e.view.rows[f.ID]
+		for _, name := range undeclared(row.row, e.view.cfg.Schema) {
+			out = append(out, warning(CheckUndeclaredField, e.label(f),
+				fmt.Sprintf("the metadata field %s holds a value, and the store's schema does not declare it", shown(name)),
+				d.unsetFix(e, f, row, name)))
+		}
+	}
+	return out
+}
+
+func (d *doctor) unsetFix(e *exam, f viewFile, row viewRow, name string) string {
+	if shown(name) != name {
+		return "ask the user to remove the field from " + row.path + " " + d.byGit(e)
+	}
+	label, first := d.rowTarget(e, f)
+	c := e.holder(f.ID, f.path)
+	if c != nil && e.sharesName(f) {
+		first = append([]string{settleName}, first...)
+	}
+	unset := []string{command(d.vocab.MetaUnset, "unset "+name, arg(label), arg(name))}
+	if c != nil && c.rec.Base != "" && c.rec.StagedRow != "" {
+		// An unset already staged is refused when it is run again.
+		if _, staged, err := d.stagedRows(d.ctx, e.st, c.rec); err == nil && staged[name].Kind() == 0 {
+			unset = nil
+		}
+	}
+	return steps(append(first, d.staged(e, f, unset...))...)
+}
+
 // rowFix says how to correct each field of a row. A command can write only the
 // fields that the schema declares and the order key, and only once every field
 // is valid, so what a user must correct comes first.

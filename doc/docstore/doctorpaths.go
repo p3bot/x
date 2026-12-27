@@ -52,11 +52,11 @@ func (d *doctor) checkStoreDirs(e *exam) (machine, store []CheckResult) {
 		c.tree(records, filepath.Join(l.recordsDir(key), "staged"), 1)
 		c.tree(records, l.scratchDir(key), 1)
 		copies := filepath.Join(l.copiesRoot(), key)
-		c.tree(storeArea{code: CheckAgentRootUnwritable, root: copies, need: "checkouts need"}, copies, 2)
+		c.tree(storeArea{code: CodeAgentRootUnwritable.String(), root: copies, need: "checkouts need"}, copies, 2)
 	}
 	// A read copies an attachment out, so a store that is read-only here needs it.
 	reads := l.readsDir(key)
-	c.tree(storeArea{code: CheckAgentRootUnwritable, root: reads, need: "copies made for reading need"}, reads, 1)
+	c.tree(storeArea{code: CodeAgentRootUnwritable.String(), root: reads, need: "copies made for reading need"}, reads, 1)
 	return c.machine, c.store
 }
 

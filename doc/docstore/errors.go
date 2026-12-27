@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/doc/internal/access"
 )
 
 // Domain codes raised by docstore.
@@ -21,6 +22,9 @@ var (
 	// CodeStateUnwritable: this user cannot write a path in the state directory
 	// that every read writes.
 	CodeStateUnwritable = fault.MustDomain("STATE_UNWRITABLE", fault.ExitConfig)
+	// CodeAgentRootUnwritable: this user cannot write where checkouts, or the
+	// files copied out for reading, are kept.
+	CodeAgentRootUnwritable = fault.MustDomain("AGENT_ROOT_UNWRITABLE", fault.ExitConfig)
 	// CodeStoreUnreadable: git cannot read the store's repository on this
 	// machine, or its content is in neither that nor its host's. No read that
 	// covers the store is served.
@@ -112,6 +116,78 @@ func fixWritableUnder(dir, at string) string {
 	return fixWritable(at)
 }
 
+// agentErr returns err, met in writing under dir in the agent root, as
+// AGENT_ROOT_UNWRITABLE when this user cannot create files in dir, or when err
+// is itself a refusal by the operating system, and otherwise unchanged.
+func (s *Stores) agentErr(dir string, err error) error {
+	if err == nil {
+		return nil
+	}
+	root := s.layout.AgentRoot
+	at := access.Existing(dir)
+	cause := access.Dir(at)
+	if writeRefused(cause) {
+		return s.layout.errAgentRootUnwritable(at, at, cause).WithCause(err)
+	}
+	if !writeRefused(err) {
+		return err
+	}
+	// Removing a directory needs its parent to be writable.
+	for up := at; isAbove(root, up); {
+		up = filepath.Dir(up)
+		if cause := access.Dir(up); writeRefused(cause) {
+			return s.layout.errAgentRootUnwritable(up, up, cause).WithCause(err)
+		}
+	}
+	// A sandbox would refuse the next file too, so the fix names the whole root.
+	return s.layout.errAgentRootUnwritable(at, access.Existing(root), err).WithCause(err)
+}
+
+// errAgentRootUnwritable is the error of a path at that this user cannot write,
+// with mend as the path to make writable.
+func (l Layout) errAgentRootUnwritable(at, mend string, cause error) *fault.Error {
+	return CodeAgentRootUnwritable.New(
+		fmt.Sprintf("this user cannot write files under %s, which the agent root needs: %v", at, cause),
+		fixWritableUnder(l.AgentRoot, mend))
+}
+
+// orOtherRoot adds another agent root to the fix of AGENT_ROOT_UNWRITABLE. It is
+// not for work on a checkout that exists, which another root would not hold.
+func orOtherRoot(err error) error {
+	if !hasCode(err, CodeAgentRootUnwritable) {
+		return err
+	}
+	return recode(err, func(coded *fault.Error) *fault.Error {
+		return coded.WithFix(coded.Fix() + ", or to set another agent root")
+	})
+}
+
+// landed is the error of a write that is saved, as done says, when what follows
+// it failed with err. An err with no code gets fix, so that no caller falls back
+// to advice to repeat the write.
+func landed(done string, err error, fix string) error {
+	return fmt.Errorf("%s, but not cleanly: %w", done, coded(err, fix))
+}
+
+// coded returns err, as UNKNOWN with fix when it has no code.
+func coded(err error, fix string) error {
+	if _, ok := errors.AsType[codedError](err); ok {
+		return err
+	}
+	return fault.CodeUnknown.New(err.Error(), fix).WithCause(err)
+}
+
+const fixSaved = "correct what the message names, and do not run the command again, since the change is saved"
+
+// savedFix is the fix after a write to st that landed, when this machine could
+// not be brought up to it.
+func (v Vocabulary) savedFix(st Store) string {
+	if !st.hosted() {
+		return fixSaved
+	}
+	return fixSaved + "; then " + v.syncFix(st) + " to bring this machine up to it"
+}
+
 func isAbove(p, dir string) bool {
 	rel, err := filepath.Rel(p, dir)
 	return err == nil && rel != "." && filepath.IsLocal(rel)
@@ -124,7 +200,8 @@ func invalidArgument(message, fix string) *fault.Error {
 // errForgotten is the error of a store that was forgotten after the
 // operation read the registry.
 func errForgotten(key string) *fault.Error {
-	return fault.CodeNotFound.New(fmt.Sprintf("store %s was forgotten while the command ran", key), "run the command again")
+	return fault.CodeNotFound.New(fmt.Sprintf("store %s was forgotten while the command ran", key),
+		"ask the user whether the store is still needed, and to register it again if so")
 }
 
 func hasCode(err error, code fault.Code) bool {

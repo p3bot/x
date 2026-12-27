@@ -132,13 +132,12 @@ func (a Address) check(text string, pinned bool) *AddressError {
 func addressFix(reason AddressReason) string {
 	switch reason {
 	case AddressMissingColon:
-		return "write the address as store:path or store@rev:path"
+		return "write the address as store:path"
 	case AddressBadStore:
 		return fmt.Sprintf("use a store name of lowercase letters and digits in hyphen-separated words, "+
 			"1 to %d characters", StoreNameMax)
 	case AddressBadRev:
-		return `use a non-empty revision that does not start with "-" or ".", contains no "..", ` +
-			`and uses only letters, digits, ".", "_", "/", and "-", or drop the "@"`
+		return `drop the "@" and what follows it, up to the ":"`
 	case AddressBadPath:
 		return `use an empty path or "/"-separated segments, none empty, ".", or "..", and no control characters`
 	case AddressNotExact:

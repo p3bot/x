@@ -302,8 +302,8 @@ func decodeSchema(ps *problems, v Value) Schema {
 }
 
 // checkFieldName returns why name cannot be a schema field, or "". A schema
-// field may not take a built-in or derived name, nor a detail key a conflict
-// error uses, so every field stays addressable in output and error details.
+// field may not take a built-in or derived name, the name an attachment is
+// listed under, nor a detail key a conflict error uses, so every field stays addressable in output and error details.
 func checkFieldName(name string) string {
 	if !isSnakeCase(name) {
 		return "a field name is snake_case: lowercase letters and digits in underscore-separated words, starting with a letter"
@@ -311,7 +311,7 @@ func checkFieldName(name string) string {
 	switch name {
 	case FieldCreated, FieldChanged, FieldOrder, FieldAliases,
 		"id", "address", "title", "name", "path", "modified", "author",
-		"fields", "files", "kept", "code", "accepted", "retry_after", "fix":
+		"attachment", "fields", "files", "kept", "code", "accepted", "retry_after", "fix":
 		return "a reserved name"
 	}
 	return ""

@@ -93,7 +93,7 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 		}
 		err = atomicfile.Create(out.Path, data, 0o600)
 		if !errors.Is(err, fs.ErrExist) {
-			return err
+			return s.agentErr(co.dir, err)
 		}
 		held, err := os.ReadFile(out.Path)
 		if err != nil {

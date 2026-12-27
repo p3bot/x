@@ -943,7 +943,7 @@ func TestDoctorStatePaths(t *testing.T) {
 			}
 			code := CodeStateUnwritable.String()
 			if tc.agent {
-				code = CheckAgentRootUnwritable
+				code = CodeAgentRootUnwritable.String()
 			}
 			wantCodes(t, h, code)
 			wantHealth(t, h, false)
@@ -1014,7 +1014,7 @@ func TestDoctorStoreDirectories(t *testing.T) {
 			wantUnchanged(t, s, before)
 			code := CheckStoreUnwritable
 			if agent[name] {
-				code = CheckAgentRootUnwritable
+				code = CodeAgentRootUnwritable.String()
 			}
 			wantCodes(t, h, code)
 			wantHealth(t, h, false)
@@ -1072,7 +1072,7 @@ func TestDoctorDirectoryThatCannotBeListed(t *testing.T) {
 
 	// One that cannot be written either is only that.
 	chmod(t, dir, 0o100)
-	wantCodes(t, doctorOf(t, s), CheckAgentRootUnwritable)
+	wantCodes(t, doctorOf(t, s), CodeAgentRootUnwritable.String())
 }
 
 func TestDoctorMissingRepositoryIsNotUnwritable(t *testing.T) {

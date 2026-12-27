@@ -182,7 +182,7 @@ type RegisteredStore struct {
 func (s *Stores) Register(ctx context.Context, address, alias string) (RegisteredStore, error) {
 	out, err := s.register(ctx, address, alias)
 	if err != nil && out.Store != (Store{}) {
-		err = fmt.Errorf("store %s is registered, but not cleanly: %w", out.Store.AddressName, err)
+		err = landed(fmt.Sprintf("store %s is registered", out.Store.AddressName), err, s.settings.Vocabulary.savedFix(out.Store))
 		err = fault.WithResult(err, out)
 	}
 	return out, err
@@ -418,7 +418,7 @@ type NewHostedStore struct {
 func (s *Stores) InitHosted(ctx context.Context, n NewHostedStore) (CreatedStore, error) {
 	out, err := s.initHosted(ctx, n)
 	if err != nil && out != (CreatedStore{}) {
-		err = fmt.Errorf("store %s is created, but not cleanly: %w", out.Store.AddressName, err)
+		err = landed(fmt.Sprintf("store %s is created", out.Store.AddressName), err, s.settings.Vocabulary.savedFix(out.Store))
 		err = fault.WithResult(err, out)
 	}
 	return out, err

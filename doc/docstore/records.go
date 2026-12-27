@@ -533,11 +533,11 @@ func (s *Stores) remove(co *checkout) error {
 		return fmt.Errorf("docstore: remove staged rebase: %w", err)
 	}
 	if err := os.RemoveAll(co.dir); err != nil {
-		return fmt.Errorf("docstore: remove checkout: %w", err)
+		return s.agentErr(co.dir, fmt.Errorf("docstore: remove checkout: %w", err))
 	}
 	for dir := filepath.Dir(co.dir); dir != s.layout.copiesRoot(); dir = filepath.Dir(dir) {
 		if err := removeEmpty(dir); err != nil {
-			return fmt.Errorf("docstore: remove checkout: %w", err)
+			return s.agentErr(dir, fmt.Errorf("docstore: remove checkout: %w", err))
 		}
 	}
 	if err := removeFile(s.layout.recordFile(co.st.Key, co.rec.name())); err != nil {
