@@ -25,7 +25,7 @@ type view struct {
 	// irregular is the entries that are not regular files, which are in none of
 	// the others.
 	irregular []treeFile
-	// ownerlessRows is the ids that have a row and no document.
+	// ownerlessRows is the paths of the rows whose id no document has.
 	ownerlessRows []string
 	// addresses counts the documents at each address.
 	addresses map[string]int
@@ -33,9 +33,6 @@ type view struct {
 	rows map[string]viewRow
 	// cfg is nil when config.cue is missing or invalid.
 	cfg *docformat.Config
-	// unsendable is the entries whose names the store's driver cannot send, by
-	// path from the top of the repository.
-	unsendable []string
 }
 
 type viewFile struct {
@@ -84,15 +81,6 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 	}
 	var t tree
 	t, v.irregular = splitRegular(entries)
-	var named docformat.Driver
-	if v.cfg != nil {
-		named = v.cfg.Driver
-	}
-	if driverFor(st.Backend, named) == docformat.DriverGitHubAPI {
-		if v.unsendable, err = r.unsendable(ctx, head); err != nil {
-			return nil, nil, fmt.Errorf("store %s: %w", st.AddressName, err)
-		}
-	}
 	// A clone of a hosted store may lack a blob until something reads it. In a
 	// local store one that is missing is lost.
 	if st.Backend == BackendLocal {
@@ -130,8 +118,8 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 		owned[f.ID] = true
 	}
 	for _, p := range sortedKeys(t) {
-		if id := strings.TrimSuffix(path.Base(p), ".cue"); isRow(p) && !owned[id] {
-			v.ownerlessRows = append(v.ownerlessRows, id)
+		if isRow(p) && !owned[rowID(p)] {
+			v.ownerlessRows = append(v.ownerlessRows, p)
 		}
 	}
 	contents, err := r.contents(ctx, rows)
@@ -236,9 +224,9 @@ func warning(code, subject, problem, fix string) CheckResult {
 }
 
 // target returns what a command names the document by, and what must change
-// before a command that commits the written paths can write it.
-func (d *doctor) target(e *exam, f viewFile, written ...string) (label string, first []string) {
-	first = d.obstacles(e, f.path, written...)
+// before a command can write it.
+func (d *doctor) target(e *exam, f viewFile) (label string, first []string) {
+	first = d.obstacles(e, f.path)
 	label, shared := d.commandName(e, f)
 	if shared {
 		first = append(first, "settle the documents that share its id, as their own result says")
@@ -258,7 +246,7 @@ func (d *doctor) commandName(e *exam, f viewFile) (label string, shared bool) {
 // rowTarget is target for a command that writes only part of the document's row,
 // which is refused while another part of it is not valid.
 func (d *doctor) rowTarget(e *exam, f viewFile) (label string, first []string) {
-	label, first = d.target(e, f, e.metaWrites(f)...)
+	label, first = d.target(e, f)
 	if len(e.view.rows[f.ID].violations) > 0 {
 		first = append(first, "correct the rest of its metadata, as its own result says")
 	}
@@ -336,13 +324,17 @@ func (d *doctor) checkIrregular(e *exam) []CheckResult {
 	return out
 }
 
+// rowID is the id of the row file at p.
+func rowID(p string) string { return strings.TrimSuffix(path.Base(p), ".cue") }
+
 // checkOwnerlessRows warns of each row whose document is gone, as after a delete
 // of the document alone with git.
 func (d *doctor) checkOwnerlessRows(e *exam) []CheckResult {
 	var out []CheckResult
-	for _, id := range e.view.ownerlessRows {
+	for _, row := range e.view.ownerlessRows {
+		id := rowID(row)
 		out = append(out, warning(CheckOwnerlessRow, e.subject(id),
-			"the metadata row "+writtenRow(id)+" belongs to no document: none in the store has the id "+id,
+			"the metadata row "+row+" belongs to no document: none in the store has the id "+id,
 			d.ownerlessFix(e, id, "the row")))
 	}
 	return out
@@ -407,7 +399,7 @@ func (d *doctor) registerFix(e *exam, f viewFile) string {
 		label = choice("<new address>")
 		todo = append(todo, d.renameFix(e, "it"))
 	}
-	todo = append(append(todo, d.obstacles(e, f.path, f.path, writtenRow(""))...), command(d.vocab.Checkout, "check it out", label))
+	todo = append(append(todo, d.obstacles(e, f.path)...), command(d.vocab.Checkout, "check it out", label))
 	c := e.holder("", f.path)
 	// The checkout holds the file's path, so it ends before a rename with git. A
 	// check-in is refused while the file has no address of its own, so the edit is
@@ -441,7 +433,7 @@ func (d *doctor) registerFix(e *exam, f viewFile) string {
 		keep = append(keep, "rename the file in the checkout to "+expectedDocument(c.rec.ID, stem))
 	}
 	keep = append(keep, command(d.vocab.Checkin, "check it in", arg(file))+gives)
-	return steps(append(d.obstacles(e, f.path, e.checkinWrites(c.rec)...), ifHeld(e.label(f), file, steps(keep...)))...)
+	return steps(append(d.obstacles(e, f.path), ifHeld(e.label(f), file, steps(keep...)))...)
 }
 
 // checkNames checks that each document of the store is the only one of its id,
@@ -535,11 +527,8 @@ func (d *doctor) sharedNameFix(e *exam, files []viewFile) string {
 			bad = true
 		}
 	}
-	var parts, written []string
-	for _, f := range files {
-		written = append(append(written, e.allWrites(f)...), e.heldWrites(f)...)
-	}
-	if obs := d.obstacles(e, files[0].path, written...); len(obs) > 0 {
+	var parts []string
+	if obs := d.obstacles(e, files[0].path); len(obs) > 0 {
 		parts = append(parts, "before any move or check-out, "+steps(obs...))
 	}
 	if slices.ContainsFunc(files, func(f viewFile) bool { return f.ID != "" && len(d.docs[f.ID]) > 1 }) {
@@ -881,8 +870,7 @@ func (d *doctor) copiesFix(copies []located) string {
 		if h := c.e.holder(c.ID, c.path); h != nil {
 			remove = d.removeHeld(c, h.rec, remove)
 		}
-		written := append(c.e.allWrites(c.viewFile), c.e.heldWrites(c.viewFile)...)
-		fix += "; for " + at + ", " + steps(append(d.obstacles(c.e, c.path, written...), remove)...)
+		fix += "; for " + at + ", " + steps(append(d.obstacles(c.e, c.path), remove)...)
 	}
 	return fix
 }
@@ -921,7 +909,7 @@ func (d *doctor) checkRows(e *exam) []CheckResult {
 		code := CodeSchemaInvalid.String()
 		switch {
 		case !held:
-			label, first := d.target(e, f, e.metaWrites(f)...)
+			label, first := d.target(e, f)
 			if e.holder(f.ID, f.path) != nil && e.sharesName(f) {
 				first = append([]string{settleName}, first...)
 			}
@@ -942,7 +930,7 @@ func (d *doctor) checkRows(e *exam) []CheckResult {
 // fields that the schema declares and the order key, and only once every field
 // is valid, so what a user must correct comes first.
 func (d *doctor) rowFix(e *exam, f viewFile, row viewRow) string {
-	label, first := d.target(e, f, e.metaWrites(f)...)
+	label, first := d.target(e, f)
 	var schema docformat.Schema
 	if e.view.cfg != nil {
 		schema = e.view.cfg.Schema

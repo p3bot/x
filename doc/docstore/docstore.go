@@ -48,6 +48,9 @@ type Options struct {
 	// Trace receives an event after each git invocation and each request to a
 	// host; nil is silent.
 	Trace githost.Trace
+	// RateLimitWait is called as an operation starts to wait for a host's rate
+	// limit, before the wait, as githost.OnRateLimitWait says; nil is silent.
+	RateLimitWait func(githost.RateLimitWait)
 	// Host and PID say where a checkout lock was taken. An operation that takes
 	// a lock fails when Host is empty.
 	Host string
@@ -70,6 +73,7 @@ type Stores struct {
 	env      gitcli.Env
 	git      *gitcli.Git
 	trace    githost.Trace
+	onWait   func(githost.RateLimitWait)
 	// gitHub is how a GitHub repository is reached. Only tests set its URLs.
 	gitHub     githost.GitHubOptions
 	host       string
@@ -112,6 +116,7 @@ func New(opts Options) (*Stores, error) {
 		env:        opts.Git,
 		git:        git,
 		trace:      opts.Trace,
+		onWait:     opts.RateLimitWait,
 		gitHub:     githost.GitHubOptions{Env: opts.GitHost, Trace: opts.Trace},
 		host:       opts.Host,
 		pid:        opts.PID,

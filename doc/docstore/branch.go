@@ -15,11 +15,14 @@ import (
 )
 
 // Bounds of the branch loop, which runs again when another writer moved the
-// branch between the head it built on and its write.
+// branch between the head it built on and its write. One writer lands in each
+// round, so the attempts bound how many can write at once. retryMax is longer
+// than an attempt on a hosted store, about 5 s, so that the losers of a round
+// do not all meet again in the next.
 const (
-	branchAttempts = 8
+	branchAttempts = 16
 	retryBase      = 50 * time.Millisecond
-	retryMax       = 2 * time.Second
+	retryMax       = 8 * time.Second
 )
 
 // branchWriter writes commits to a store's content branch.
@@ -48,7 +51,7 @@ type branchWriter struct {
 func (s *Stores) newBranchWriter(ctx context.Context, rd *reading, reg registry, st Store, cost *githost.Cost) (*branchWriter, error) {
 	w := &branchWriter{stores: s, rd: rd, st: st, reg: reg, cost: cost}
 	var err error
-	if w.host, w.locks, err = s.hostOf(ctx, st); err != nil {
+	if w.host, w.locks, err = s.hostOf(ctx, rd, st); err != nil {
 		return nil, err
 	}
 	return w, nil
@@ -88,8 +91,8 @@ func (w *branchWriter) head(ctx context.Context) (string, error) {
 	return at.head, nil
 }
 
-// loop runs attempt until it reports that it is done, waiting longer after each
-// time. An attempt that took the lock is run again at once, as it lost nothing.
+// loop runs attempt until it reports that it is done, waiting a random time after
+// each, up to a limit that grows. An attempt that took the lock is run again at once, as it lost nothing.
 // Each attempt runs within the deadline of the hold, if it has one. again is the
 // fix of a write that other writers kept from landing.
 func (w *branchWriter) loop(ctx context.Context, again string, attempt func(context.Context) (done bool, err error)) error {
@@ -136,8 +139,7 @@ func (w *branchWriter) try(caller context.Context, n int, again string, attempt 
 	if done || (unlocked && w.hold != nil) {
 		return done, nil
 	}
-	wait := min(retryBase<<(n-1), retryMax)
-	wait += rand.N(wait / 2)
+	wait := rand.N(min(retryBase<<(n-1), retryMax))
 	if deadline, ok := ctx.Deadline(); n == branchAttempts || (ok && time.Until(deadline) < wait) {
 		return false, contended(nil)
 	}

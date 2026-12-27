@@ -246,7 +246,7 @@ func (b *backend) follow(t *testing.T, s *Stores, st Store, head string) {
 	if b.host == nil {
 		return
 	}
-	host, err := s.gitHubRepo(t.Context(), st.Repo)
+	host, err := s.gitHubRepo(t.Context(), nil, st.Repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func followAsSync(t *testing.T, s *Stores, st Store, head string) {
 	if !st.hosted() {
 		return
 	}
-	host, err := s.gitHubRepo(t.Context(), st.Repo)
+	host, err := s.gitHubRepo(t.Context(), nil, st.Repo)
 	if err != nil {
 		t.Fatal(err)
 	}

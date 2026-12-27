@@ -121,7 +121,7 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 	}
 	if out.Commit == "" {
 		var cost githost.Cost
-		out.Lock, cost, err = s.releaseLock(ctx, co)
+		out.Lock, cost, err = s.releaseLock(ctx, rd, co)
 		out.Cost.Add(cost)
 		if err != nil {
 			return out, s.kept(co, false, err)

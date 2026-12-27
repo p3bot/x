@@ -93,9 +93,6 @@ const (
 	// CheckRepoMoved: the host has a hosted store's repository under another
 	// address than the store's entry, as after a rename or a transfer.
 	CheckRepoMoved = "REPO_MOVED"
-	// CheckTreeUnsendable: a tree that writes to a hosted store upload holds a
-	// name that the driver cannot send.
-	CheckTreeUnsendable = "TREE_UNSENDABLE"
 )
 
 // CheckResult is one problem that a check found.
@@ -499,7 +496,6 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 	if e.configErr != nil {
 		out = append(out, d.badConfig(e))
 	}
-	out = append(out, d.checkTreeNames(e)...)
 	if e.view != nil && !e.partial {
 		out = append(out, d.checkFiles(e)...)
 		out = append(out, d.checkIrregular(e)...)
@@ -545,24 +541,20 @@ func (d *doctor) badConfig(e *exam) CheckResult {
 	// The fix of an invalid config is a checkin. A missing one is restored with
 	// git.
 	if hasCode(e.configErr, CodeStoreConfigInvalid) {
-		r.Fix = steps(append(d.obstacles(e, "", docformat.ConfigFile), r.Fix)...)
+		r.Fix = steps(append(d.obstacles(e, ""), r.Fix)...)
 	}
 	return r
 }
 
 // obstacles returns what must change before a command can write the document at
-// file, or the store itself when file is empty. written is the paths that the
-// command commits, relative to .docstore/, and none for one that commits nothing.
-func (d *doctor) obstacles(e *exam, file string, written ...string) []string {
+// file, or the store itself when file is empty.
+func (d *doctor) obstacles(e *exam, file string) []string {
 	var out []string
-	switch {
-	case e.settings.ReadOnly:
+	if e.settings.ReadOnly {
 		// The checks of whether a write can work did not run, so what else stops
 		// the command is not known.
 		out = append(out, d.vocab.readOnlyMachineFix(e.st.AddressName),
 			"run the checks again and settle what stops a write, which they do not look for while the store is read-only here")
-	case e.unsendable(written):
-		out = append(out, "settle each name that the GitHub API cannot carry, as its own result says")
 	}
 	switch {
 	case file == "":

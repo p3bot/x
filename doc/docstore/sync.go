@@ -136,7 +136,7 @@ func (s *Stores) Sync(ctx context.Context, stores ...string) (outcomes []SyncOut
 		out := SyncOutcome{Store: st}
 		if st.hosted() {
 			var synced syncedHead
-			synced, out.Err = s.syncClone(ctx, st, 0)
+			synced, out.Err = s.syncClone(ctx, nil, st, 0)
 			if synced.Store.Key != "" {
 				out.Store, out.MovedFrom = synced.Store, synced.MovedFrom
 			}
@@ -184,8 +184,9 @@ type syncedHead struct {
 // fetched from it. An entry with no id records the id of the one that answers.
 //
 // headWait, when not zero, bounds the reads of the host's branch and head,
-// retries included. The error is githost's, or the clone's.
-func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration) (out syncedHead, err error) {
+// retries included. The host is the one rd holds, when rd is not nil. The error
+// is githost's, or the clone's.
+func (s *Stores) syncClone(ctx context.Context, rd *reading, st Store, headWait time.Duration) (out syncedHead, err error) {
 	started := s.now()
 	r := s.repo(st)
 	var fromRef string
@@ -203,7 +204,7 @@ func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration
 	if err != nil {
 		return syncedHead{}, err
 	}
-	host, err := s.hostedRepo(ctx, st)
+	host, err := s.hostedRepo(ctx, rd, st)
 	if err != nil {
 		return syncedHead{}, fmt.Errorf("sync store %s: %w", st.AddressName, err)
 	}
@@ -219,7 +220,7 @@ func (s *Stores) syncClone(ctx context.Context, st Store, headWait time.Duration
 		if !st.Repo.same(was.Repo) {
 			out.MovedFrom = was.Repo
 		}
-		if host, err = s.hostedRepo(ctx, st); err != nil {
+		if host, err = s.hostedRepo(ctx, rd, st); err != nil {
 			return out, fmt.Errorf("sync store %s: %w", st.AddressName, err)
 		}
 	}
@@ -390,13 +391,13 @@ func (r repo) setOrigin(ctx context.Context, url string) error {
 	return err
 }
 
-// hostedRepo returns the host of a hosted store. It reaches no host.
-func (s *Stores) hostedRepo(ctx context.Context, st Store) (*githost.Host, error) {
+// hostedRepo returns the host of a hosted store, as gitHubRepo does. It reaches no host.
+func (s *Stores) hostedRepo(ctx context.Context, rd *reading, st Store) (*githost.Host, error) {
 	if st.Backend != BackendGitHub {
 		return nil, invalidArgument(fmt.Sprintf("store %s is hosted on %s, which this version cannot read", st.AddressName, st.Backend),
 			"upgrade this tool, or name another store")
 	}
-	return s.gitHubRepo(ctx, st.Repo)
+	return s.gitHubRepo(ctx, rd, st.Repo)
 }
 
 // hostError is a host's error about a hosted store, with the fixes of a
@@ -648,13 +649,17 @@ type reading struct {
 	// replaced is the error of each store, by key, whose address holds another
 	// repository, from which the read fetches nothing.
 	replaced map[string]error
-	notices  []Notice
+	// hosts is the host of each repository that the operation has reached, by
+	// address.
+	hosts   map[Repo]*githost.Host
+	notices []Notice
 }
 
 func newReading() *reading {
 	return &reading{
 		tried: map[string]bool{}, unasked: map[string]time.Time{}, causes: map[string]error{},
 		spared: map[string]map[string]bool{}, unreached: map[string]error{}, replaced: map[string]error{},
+		hosts: map[Repo]*githost.Host{},
 	}
 }
 
@@ -749,7 +754,7 @@ func (rd *reading) syncFirst(ctx context.Context, s *Stores, reg registry, st St
 		rd.fail(st.Key, cause)
 		return nil
 	}
-	synced, cause := s.syncClone(ctx, st, s.headWait)
+	synced, cause := s.syncClone(ctx, rd, st, s.headWait)
 	rd.moved(synced.Store, synced.MovedFrom)
 	if cause != nil && ctx.Err() != nil {
 		return cause

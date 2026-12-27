@@ -703,7 +703,7 @@ func (s *Stores) stillLive(ctx context.Context, st Store, rec record) (bool, err
 	if rec.Token == "" {
 		return true, nil
 	}
-	_, locks, err := s.hostOf(ctx, st)
+	_, locks, err := s.hostOf(ctx, nil, st)
 	if err != nil {
 		return false, err
 	}

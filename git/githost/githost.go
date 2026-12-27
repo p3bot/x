@@ -143,6 +143,10 @@ type Event struct {
 	Name     string
 	Start    time.Time
 	Duration time.Duration
+	// Status is the HTTP status of the reply to an API request, or 0 when no
+	// reply came and for anything else, such as a git invocation. GraphQL
+	// answers most failures, a rate limit included, with 200.
+	Status int
 	// Git is set for a git invocation, with its credentials redacted.
 	Git *GitInvocation
 }

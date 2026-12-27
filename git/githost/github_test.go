@@ -876,18 +876,18 @@ func TestGitHubTransactUploadsWhatTheHostLacks(t *testing.T) {
 		t.Errorf("main = %s, want %s", got, commit)
 	}
 	// Only what changed went up: three blobs ("docs/space in.md" and README
-	// are unchanged), and a request for each new tree.
+	// are unchanged), and one request for all the trees.
 	if n := fake.Count("POST " + fake.RepoPath("git", "blobs")); n != 3 {
 		t.Errorf("%d blob uploads, want 3", n)
 	}
-	if n := fake.Count("POST " + fake.RepoPath("git", "trees")); n != 5 {
-		t.Errorf("%d tree uploads, want 5 (root, notes, notes/deep, bin, docs)", n)
+	if n := fake.Count("POST " + fake.RepoPath("git", "trees")); n != 1 {
+		t.Errorf("%d tree uploads, want 1", n)
 	}
 	if n := fake.Count("POST " + fake.RepoPath("git", "commits")); n != 1 {
 		t.Errorf("%d commit uploads, want 1", n)
 	}
-	if res.Cost.HostWrites != 3+5+1+1 {
-		t.Errorf("host writes = %d, want 10", res.Cost.HostWrites)
+	if res.Cost.HostWrites != 3+1+1+1 {
+		t.Errorf("host writes = %d, want 6", res.Cost.HostWrites)
 	}
 	if fake.Count("PATCH") != 0 || fake.Count("DELETE") != 0 {
 		t.Error("a REST ref PATCH or DELETE was used")
@@ -896,6 +896,87 @@ func TestGitHubTransactUploadsWhatTheHostLacks(t *testing.T) {
 	if got := gittest.Run(t, fake.Dir(), "cat-file", "-p", commit); !strings.Contains(got, "author A U Thor <author@example.com> 1700000000 +1000") ||
 		!strings.Contains(got, "committer C O Mitter <committer@example.com> 1700000060 +1000") {
 		t.Errorf("commit on the host lost its dates or offsets:\n%s", got)
+	}
+}
+
+// Each commit is one tree request, whatever it changes and however deep, sent
+// from a blobless clone that then still lacks the blobs it lacked.
+func TestGitHubSendsATreeInOneRequest(t *testing.T) {
+	deep := inline("a/b/c/d/e/f.md", "f\n")
+	for name, tc := range map[string]struct{ before, ops string }{
+		"add at the root":                   {deep, inline("new.md", "new\n")},
+		"add five directories deep":         {deep, inline("v/w/x/y/z/new.md", "new\n")},
+		"change":                            {deep, inline("a/b/c/d/e/f.md", "other\n")},
+		"change of mode":                    {deep, "M 100755 inline a/b/c/d/e/f.md\ndata 2\nf\n\n"},
+		"move":                              {deep, "R a/b/c/d/e/f.md z/f.md\n"},
+		"delete that empties directories":   {deep, "D a/b/c/d/e/f.md\n"},
+		"directory becomes a file":          {deep, "D a/b\n" + inline("a/b", "file\n")},
+		"file becomes a directory":          {inline("one", "1\n"), "D one\n" + inline("one/two.md", "2\n")},
+		"submodule elsewhere":               {deep + "M 160000 " + strings.Repeat("1", 40) + " vendor/lib\n", inline("new.md", "new\n")},
+		"submodule deleted":                 {deep + "M 160000 " + strings.Repeat("1", 40) + " vendor/lib\n", "D vendor/lib\n"},
+		"beside a name that is not UTF-8":   {inline(`"a/caf\351.md"`, "x\n"), inline("a/new.md", "new\n")},
+		"names with a space, tab, and tick": {deep, inline("\"sp ace/t\\tab'é.md\"", "x\n")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake, drv := newFake(t)
+			seed := cloneOf(t, fake)
+			base := seed.commit(seed.head, "before\n", tc.before, 1700000000, "+0000")
+			gittest.Run(t, seed.dir, "push", "--quiet", gitcli.FileURL(fake.Dir()), base+":refs/heads/main")
+			host := githost.New(drv)
+			l := &local{t: t, dir: mustClone(t, host), head: base}
+			commit := l.commit(base, "after\n", tc.ops, 1700000100, "+0000")
+			lacked := gittest.Run(t, l.dir, "rev-list", "--objects", "--missing=print", commit)
+
+			res, err := host.Transact(t.Context(), githost.Transaction{
+				Send:    &githost.Send{From: l.dir, Commit: commit},
+				Updates: []githost.RefUpdate{{Name: "refs/heads/main", Old: githost.At(base), New: githost.At(commit)}},
+			})
+			if err != nil || res.Outcome != githost.Applied || res.Written != commit {
+				t.Fatalf("transact = %+v, %v; want applied, written %s", res, err, commit)
+			}
+			if n := fake.Count("POST " + fake.RepoPath("git", "trees")); n != 1 {
+				t.Errorf("%d tree requests, want 1", n)
+			}
+			if got := gittest.Run(t, l.dir, "rev-list", "--objects", "--missing=print", commit); got != lacked {
+				t.Errorf("the send fetched into the clone:\n%s\nwant\n%s", got, lacked)
+			}
+			gittest.Run(t, fake.Dir(), "fsck", "--strict")
+		})
+	}
+}
+
+// A commit with no parent has no tree to start from, so the one request names
+// every file.
+func TestGitHubSendsAWholeTreeWithNoParent(t *testing.T) {
+	fake, drv := newFake(t)
+	l := cloneOf(t, fake)
+	commit := l.commit("", "root\n", inline("a/b.md", "b\n")+inline("c.md", "c\n"), 1700000000, "+0000")
+	res, err := githost.New(drv).Transact(t.Context(), githost.Transaction{
+		Send:    &githost.Send{From: l.dir, Commit: commit},
+		Updates: []githost.RefUpdate{{Name: "refs/heads/other", Old: githost.Absent(), New: githost.At(commit)}},
+	})
+	if err != nil || res.Outcome != githost.Applied || res.Written != commit {
+		t.Fatalf("transact = %+v, %v", res, err)
+	}
+	if n := fake.Count("POST " + fake.RepoPath("git", "trees")); n != 1 {
+		t.Errorf("%d tree requests, want 1", n)
+	}
+}
+
+func TestGitHubTraceGivesTheStatus(t *testing.T) {
+	fake := gittest.SeededFakeGitHub(t)
+	var statuses []int
+	drv := fake.Driver(func(e githost.Event) { statuses = append(statuses, e.Status) })
+	fake.ReplyNext("GET "+fake.RepoPath(), gittest.Reply{Status: 429, Header: header("Retry-After", "0")})
+	if _, err := githost.New(drv).RepoInfo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fake.Close()
+	if _, err := githost.New(drv).RepoInfo(t.Context()); err == nil {
+		t.Error("a closed host answered")
+	}
+	if want := []int{429, 200, 0}; !slices.Equal(statuses, want) {
+		t.Errorf("statuses = %v, want %v", statuses, want)
 	}
 }
 
@@ -914,6 +995,9 @@ func TestGitHubTransactSendsACommitChain(t *testing.T) {
 	}
 	if n := fake.Count("POST " + fake.RepoPath("git", "commits")); n != 2 {
 		t.Errorf("%d commit uploads, want 2", n)
+	}
+	if n := fake.Count("POST " + fake.RepoPath("git", "trees")); n != 2 {
+		t.Errorf("%d tree requests, want one for each commit", n)
 	}
 	gittest.Run(t, fake.Dir(), "fsck", "--strict")
 }
@@ -1262,6 +1346,14 @@ func TestGitHubRefusesWhatTheAPICannotCarry(t *testing.T) {
 		l := cloneOf(t, fake)
 		commit := l.commit(l.head, "name\n", inline(`"caf\351.md"`, "x\n"), 1700000000, "+0000")
 		wantRefusedBeforeAnyWrite(t, fake, drv, l, commit, "UTF-8")
+	})
+	t.Run("a deleted name that is not UTF-8, in the second commit", func(t *testing.T) {
+		fake, drv := newFake(t)
+		l := cloneOf(t, fake)
+		l.head = l.commit(l.head, "name\n", inline(`"caf\351.md"`, "x\n"), 1700000000, "+0000")
+		gittest.Run(t, l.dir, "push", "--quiet", gitcli.FileURL(fake.Dir()), l.head+":refs/heads/main")
+		first := l.commit(l.head, "fine\n", inline("a.md", "a\n"), 1700000100, "+0000")
+		wantRefusedBeforeAnyWrite(t, fake, drv, l, l.commit(first, "delete\n", `D "caf\351.md"`+"\n", 1700000200, "+0000"), "UTF-8")
 	})
 }
 

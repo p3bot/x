@@ -249,7 +249,7 @@ func (g *GitHub) doStream(ctx context.Context, method, path string, body func() 
 	start := time.Now()
 	reply, err := g.send(ctx, method, g.api+path, body, size, accept)
 	route, _, _ := strings.Cut(path, "?")
-	g.trace.emit(Event{Name: "github " + method + " " + route, Start: start, Duration: time.Since(start)})
+	g.trace.emit(Event{Name: "github " + method + " " + route, Start: start, Duration: time.Since(start), Status: reply.status})
 	return reply, err
 }
 

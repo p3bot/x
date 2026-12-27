@@ -113,7 +113,7 @@ func (r repo) lacking(ctx context.Context, files []treeFile) ([]treeFile, error)
 // commit despite.
 func (s *Stores) fetch(ctx context.Context, l lack) error {
 	st := l.st
-	host, err := s.hostedRepo(ctx, st)
+	host, err := s.hostedRepo(ctx, nil, st)
 	if err != nil {
 		return &fetchError{fmt.Errorf("fetch the content of store %s: %w", st.AddressName, err)}
 	}

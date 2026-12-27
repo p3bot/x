@@ -3,7 +3,6 @@ package githost
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,47 +14,6 @@ import (
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/git/gitcli"
 )
-
-// treeEntry is one entry of a git tree object.
-type treeEntry struct {
-	mode string // as git stores it, with no leading zero
-	name string
-	id   string
-}
-
-// apiMode is the mode as the Git Data API spells it.
-func (e treeEntry) apiMode() string {
-	if e.mode == "40000" {
-		return "040000"
-	}
-	return e.mode
-}
-
-func (e treeEntry) kind() string {
-	switch e.mode {
-	case "40000":
-		return "tree"
-	case "160000":
-		return "commit"
-	}
-	return "blob"
-}
-
-// parseTree reads a raw tree object: "<mode> <name>\0<binary id>" entries,
-// the id idLen bytes long.
-func parseTree(raw []byte, idLen int) ([]treeEntry, error) {
-	var entries []treeEntry
-	for len(raw) > 0 {
-		head, rest, ok := bytes.Cut(raw, []byte{0})
-		mode, name, hasName := strings.Cut(string(head), " ")
-		if !ok || !hasName || len(rest) < idLen {
-			return nil, fmt.Errorf("githost: malformed tree entry %q", head)
-		}
-		entries = append(entries, treeEntry{mode: mode, name: name, id: hex.EncodeToString(rest[:idLen])})
-		raw = rest[idLen:]
-	}
-	return entries, nil
-}
 
 // commitHeaders are the headers of a commit object the Git Data API carries.
 var commitHeaders = map[string]bool{"tree": true, "parent": true, "author": true, "committer": true}
@@ -197,13 +155,14 @@ func (g *GitHub) forgetIfRejected(err error) {
 
 // upload sends the commit and everything it needs that the host lacks:
 // what is reachable from it and not from a commit the updates expect to be
-// there, nor already confirmed by the host. It returns the id the host holds the commit under.
+// there, nor already confirmed by the host. Each commit costs one tree request
+// at most. It returns the id the host holds the commit under.
 //
 // An object the repository lacks is one the host holds, as the repository is
 // then a partial clone of it. It is left out, and never fetched to find out.
 //
-// A commit the API cannot carry unchanged, or a tree entry name that is not
-// UTF-8, is refused before any request. A blob or tree the host stores under
+// A commit the API cannot carry unchanged, or a changed path that is not UTF-8,
+// is refused before any request. A blob or tree the host stores under
 // another id than git computed is a refusal, since the content is then not
 // what was built. A commit under another id is returned, not refused: what was
 // sent is what was built, so the difference is the host's.
@@ -260,60 +219,44 @@ func (g *GitHub) upload(ctx context.Context, send Send, updates []RefUpdate) (st
 	if err != nil {
 		return "", usage, err
 	}
-	var blobs, trees []string
+	var blobs []string
 	for _, id := range all {
-		switch kinds[id] {
-		case "blob":
+		if kinds[id] == "blob" {
 			blobs = append(blobs, id)
-		case "tree":
-			trees = append(trees, id)
 		}
 	}
 	slices.Sort(blobs)
-	slices.Sort(trees)
 
-	// Trees and commits are small, read together; a blob is read when it is
-	// sent, so no more than one is held.
-	small := append(slices.Clone(trees), commits...)
-	records, err := g.localRun(ctx, send.From, strings.Join(small, "\n")+"\n", "cat-file", "--batch")
+	// Commits are small, read together; a blob is read when it is sent, so no
+	// more than one is held.
+	records, err := g.localRun(ctx, send.From, strings.Join(commits, "\n")+"\n", "cat-file", "--batch")
 	if err != nil {
 		return "", usage, err
 	}
-	bodies := make(map[string][]byte, len(small))
-	for _, id := range small {
+
+	// Every commit and the changes to its tree are checked before the first
+	// upload, so a send that cannot succeed makes no request.
+	parsedCommits := make([]Commit, len(commits))
+	trees := make([]*treeCreate, len(commits))
+	for i, id := range commits {
 		var rec gitcli.Object
 		if rec, records, err = gitcli.NextObject(records); err != nil {
 			return "", usage, notSent(err, true)
 		}
-		bodies[id] = rec.Body
-	}
-
-	// Every tree and commit is checked before the first upload, so a send
-	// that cannot succeed makes no request.
-	entries := make(map[string][]treeEntry, len(trees))
-	for _, id := range trees {
-		parsed, err := parseTree(bodies[id], len(id)/2)
-		if err != nil {
-			return "", usage, notSent(fmt.Errorf("githost: tree %s: %w", id, err), true)
-		}
-		for _, e := range parsed {
-			if !utf8.ValidString(e.name) {
-				return "", usage, refused(fault.CodeUpstreamRejected,
-					fmt.Sprintf("tree %s holds the name %q, which is not valid UTF-8 and so cannot be sent through the Git Data API", id, e.name))
-			}
-		}
-		entries[id] = parsed
-	}
-	parsedCommits := make([]Commit, len(commits))
-	for i, id := range commits {
-		c, err := parseCommit(id, bodies[id])
+		c, err := parseCommit(id, rec.Body)
 		if err != nil {
 			return "", usage, notSent(err, true)
 		}
-		if err := checkSendable(c, bodies[id]); err != nil {
+		if err := checkSendable(c, rec.Body); err != nil {
 			return "", usage, err
 		}
 		parsedCommits[i] = c
+		// A tree not among the new objects is in a commit the host already has.
+		if kinds[c.Tree] == "tree" && c.Tree != emptyTreeID {
+			if trees[i], err = g.treeCreate(ctx, send.From, c); err != nil {
+				return "", usage, err
+			}
+		}
 	}
 
 	for _, id := range blobs {
@@ -336,49 +279,16 @@ func (g *GitHub) upload(ctx context.Context, send Send, updates []RefUpdate) (st
 		g.noteHeld(id, id)
 	}
 
-	sent := make(map[string]bool, len(trees))
-	var sendTree func(id string) error
-	sendTree = func(id string) error {
-		if sent[id] || id == emptyTreeID {
-			return nil
-		}
-		sent[id] = true
-		// A tree is created after those below it, so they are held too.
-		if _, ok := g.heldID(id); ok {
-			return nil
-		}
-		type apiEntry struct {
-			Path string `json:"path"`
-			Mode string `json:"mode"`
-			Type string `json:"type"`
-			SHA  string `json:"sha"`
-		}
-		out := make([]apiEntry, len(entries[id]))
-		for i, e := range entries[id] {
-			if e.kind() == "tree" && kinds[e.id] == "tree" {
-				if err := sendTree(e.id); err != nil {
-					return err
-				}
-			}
-			out[i] = apiEntry{e.name, e.apiMode(), e.kind(), e.id}
-		}
-		body, err := json.Marshal(map[string]any{"tree": out})
-		if err != nil {
-			return err
-		}
-		return g.uploadChecked(ctx, "trees", id, body, &usage)
-	}
-	for _, id := range trees {
-		if err := sendTree(id); err != nil {
-			return "", usage, err
-		}
-	}
-
 	held := make(map[string]string, len(commits))
-	for _, c := range parsedCommits {
+	for i, c := range parsedCommits {
 		if host, ok := g.heldID(c.ID); ok {
 			held[c.ID] = host
 			continue
+		}
+		if trees[i] != nil {
+			if err := g.sendTree(ctx, c.Tree, trees[i], &usage); err != nil {
+				return "", usage, err
+			}
 		}
 		parents := make([]string, len(c.Parents))
 		for i, p := range c.Parents {
@@ -404,21 +314,111 @@ func (g *GitHub) upload(ctx context.Context, send Send, updates []RefUpdate) (st
 	return held[send.Commit], usage, nil
 }
 
-// uploadChecked creates a blob or tree and fails with UPSTREAM_REJECTED
-// unless the host returns the id git computed.
-func (g *GitHub) uploadChecked(ctx context.Context, kind, want string, body []byte, usage *Usage) error {
-	got, u, err := g.postObject(ctx, kind, body)
+// treeChange is one entry of a tree create: a file, symlink, or submodule at a
+// path from the root. A nil SHA deletes it, and with it a directory left empty.
+type treeChange struct {
+	Path string  `json:"path"`
+	Mode string  `json:"mode"`
+	Type string  `json:"type"`
+	SHA  *string `json:"sha"`
+}
+
+// treeCreate is the body of a tree create: the changes from Base, or a whole
+// tree when Base is empty.
+type treeCreate struct {
+	Base string       `json:"base_tree,omitempty"`
+	Tree []treeChange `json:"tree"`
+}
+
+// treeCreate returns the request that creates the root tree of c, whatever the
+// depth of its paths: the changes from the tree of c's first parent, which the
+// host holds, as c's ancestors are sent before it. With no parent in the
+// repository every entry is in it. A changed path that is not UTF-8 is refused,
+// as JSON cannot carry it; one that c leaves as it is is not sent.
+func (g *GitHub) treeCreate(ctx context.Context, dir string, c Commit) (*treeCreate, error) {
+	req := &treeCreate{}
+	from := emptyTreeID
+	if len(c.Parents) > 0 {
+		local, err := g.heldCommits(ctx, dir, c.Parents[:1])
+		if err != nil {
+			return nil, err
+		}
+		if local[c.Parents[0]] {
+			out, err := g.localRun(ctx, dir, "", "rev-parse", "--verify", c.Parents[0]+"^{tree}")
+			if err != nil {
+				return nil, err
+			}
+			from = strings.TrimSpace(string(out))
+		}
+	}
+	if from != emptyTreeID {
+		req.Base = from
+	}
+	var err error
+	if req.Tree, err = g.treeChanges(ctx, dir, from, c.Tree); err != nil {
+		return nil, err
+	}
+	for _, change := range req.Tree {
+		if !utf8.ValidString(change.Path) {
+			return nil, &RefusedError{Err: fault.CodeUpstreamRejected.New(
+				fmt.Sprintf("commit %s changes the path %q, which is not valid UTF-8 and so cannot be sent through the Git Data API", c.ID, change.Path),
+				"Ask the user to rename that path with git to a name in valid UTF-8 and push the rename, as a git push can carry any name; then run the command again")}
+		}
+	}
+	return req, nil
+}
+
+// sendTree creates the tree id with req, unless the host holds it, and fails
+// with UPSTREAM_REJECTED unless the host returns the id git computed.
+func (g *GitHub) sendTree(ctx context.Context, id string, req *treeCreate, usage *Usage) error {
+	if _, ok := g.heldID(id); ok {
+		return nil
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	got, u, err := g.postObject(ctx, "trees", body)
 	usage.Requests += u.Requests
 	usage.Writes += u.Writes
 	g.forgetIfRejected(err)
 	if err != nil {
 		return err
 	}
-	if err := checkObjectID(kind, want, got); err != nil {
+	if err := checkObjectID("trees", id, got); err != nil {
 		return err
 	}
-	g.noteHeld(want, want)
+	g.noteHeld(id, id)
 	return nil
+}
+
+// treeChanges returns what turns the tree from into the tree to. It compares
+// the trees alone and reads no blob, which a blobless clone may lack.
+func (g *GitHub) treeChanges(ctx context.Context, dir, from, to string) ([]treeChange, error) {
+	out, err := g.localRun(ctx, dir, "", "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", from, to)
+	if err != nil {
+		return nil, err
+	}
+	var changes []treeChange
+	for len(out) > 0 {
+		// ":<old mode> <new mode> <old id> <new id> <status>\0<path>\0"
+		head, rest, ok := bytes.Cut(out, []byte{0})
+		name, rest, hasName := bytes.Cut(rest, []byte{0})
+		fields := strings.Fields(strings.TrimPrefix(string(head), ":"))
+		if !ok || !hasName || len(fields) != 5 {
+			return nil, notSent(fmt.Errorf("githost: malformed tree difference %q", head), true)
+		}
+		change := treeChange{Path: string(name), Mode: fields[1], Type: "blob", SHA: &fields[3]}
+		if fields[4] == "D" {
+			change.Mode, change.SHA = fields[0], nil
+		}
+		if change.Mode == "160000" {
+			change.Type = "commit"
+		}
+		changes = append(changes, change)
+		out = rest
+	}
+	return changes, nil
 }
 
 func checkObjectID(kind, want, got string) error {

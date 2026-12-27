@@ -1514,7 +1514,7 @@ func TestContendedOneShot(t *testing.T) {
 		}})
 		out, err := s.set(t, idA, "status", "accepted")()
 		wantCode(t, err, "CONTENDED", 75)
-		if out.Cost.BranchAttempts != 8 {
+		if out.Cost.BranchAttempts != branchAttempts {
 			t.Errorf("cost = %+v", out.Cost)
 		}
 		wantNothingLeft(t, s, st)

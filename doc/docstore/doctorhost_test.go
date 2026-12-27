@@ -166,70 +166,57 @@ func TestDoctorOfANeverSyncedStoreWithTheHostDown(t *testing.T) {
 	wantHolds(t, "problem", resultOf(t, doctorOf(t, s), CheckIncomplete).Problem, "never been synced")
 }
 
-func TestDoctorReportsNamesTheAPICannotCarry(t *testing.T) {
+// A name that is not valid UTF-8 stops only a write that changes that path, and
+// doctor reports one that breaks the store's own rules as it does any other.
+func TestNamesThatAreNotUTF8(t *testing.T) {
 	t.Parallel()
-	const (
-		root   = `"caf\351.txt"`
-		top    = `".docstore/caf\351.md"`
-		nested = `".docstore/notes/` + idC + `-caf\351.md"`
-		dir    = `".docstore/d\351p/sub/ok.txt"`
-		// Nothing outside .docstore/ but the root is uploaded again.
-		outside = `"src/caf\351.txt"`
-	)
-	files := map[string]string{root: "x", top: "x", nested: "x", dir: "x", outside: "x"}
+	files := map[string]string{
+		`"caf\351.txt"`: "x", `".docstore/notes/caf\351.txt"`: "x",
+		`".docstore/notes/` + idA + `-att-caf\351.png"`: "x", `".docstore/d\351p/` + idC + `-x.md"`: "x\n",
+	}
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyOptimistic)
 		commitTo(t, hostDir(t, s, st), files)
+		if _, err := s.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		h := doctorOf(t, s)
-		got := map[string]CheckResult{}
+		wantHolds(t, "fix", resultOf(t, h, CheckBadDirectoryName).Fix, "rename the directory")
+		wantHolds(t, "fix", resultOf(t, h, "INVALID_FILENAME").Fix, "rename it with git")
 		for _, r := range h.Results() {
-			if r.Code == CheckTreeUnsendable {
-				got[r.Subject] = r
+			if strings.Contains(r.Subject, `:"caf`) {
+				t.Errorf("result = %+v for a name outside the store", r)
 			}
 		}
+
 		if b.host == nil {
-			if len(got) != 0 {
-				t.Errorf("a local store has %+v", got)
+			if _, err := s.Move(t.Context(), Input{Text: idC}, "scratch:notes/x", nil); err != nil {
+				t.Errorf("move out of the directory = %v", err)
 			}
-			return
-		}
-		want := map[string]string{
-			`scratch:"caf\xe9.txt"`:                            "every write to the store",
-			`scratch:".docstore/caf\xe9.md"`:                   "every write to the store",
-			`scratch:".docstore/notes/` + idC + `-caf\xe9.md"`: "every write under .docstore/notes/",
-			`scratch:".docstore/d\xe9p"`:                       "every write to the store",
-		}
-		for subject, stops := range want {
-			r, ok := got[subject]
-			if !ok || r.Level != LevelError {
-				t.Errorf("%s: result = %+v", subject, r)
-				continue
+		} else {
+			before := b.host.blobUploads.Load()
+			_, err := s.Move(t.Context(), Input{Text: idC}, "scratch:notes/x", nil)
+			p := wantCode(t, err, "UPSTREAM_REJECTED", 1)
+			wantHolds(t, "message", p.Message, "not valid UTF-8")
+			wantHolds(t, "fix", p.Fix, "rename that path with git")
+			if strings.Contains(p.Fix, "branch rule") {
+				t.Errorf("fix = %q names a branch rule, which did not refuse the write", p.Fix)
 			}
-			wantHolds(t, "problem", r.Problem, "not valid UTF-8", stops)
-			wantHolds(t, "fix", r.Fix, "cannot be made through the GitHub API driver", "git transport driver")
+			if n := b.host.blobUploads.Load() - before; n != 0 {
+				t.Errorf("%d blobs uploaded before the refusal", n)
+			}
 		}
-		if len(got) != len(want) {
-			t.Errorf("results = %+v", got)
+		write(t, s, st, WriteCommitted, s.set(t, idA, "status", "accepted"))
+		if _, err := s.CreateWithBody(t.Context(), "scratch:notes/fresh", []byte("x\n")); err != nil {
+			t.Errorf("create = %v", err)
 		}
-		wantHealth(t, h, false)
-
-		// The writes fail as the results say.
-		_, err := s.MetaSet(t.Context(), Input{Text: idA}, "status", "accepted")
-		wantCode(t, err, "UPSTREAM_REJECTED", 1)
+		if _, err := s.Move(t.Context(), Input{Text: idA}, "scratch:archive/plan", nil); err != nil {
+			t.Errorf("move = %v", err)
+		}
+		if _, err := s.Delete(t.Context(), Input{Text: idA}); err != nil {
+			t.Errorf("delete = %v", err)
+		}
 	})
-}
-
-// The name stops only writes, and this machine makes none.
-func TestDoctorOfAReadOnlyStoreAllowsNamesTheAPICannotCarry(t *testing.T) {
-	t.Parallel()
-	b := newHostedBackend(t)
-	s, st := b.doctorStore(t, docformat.PolicyOptimistic)
-	commitTo(t, hostDir(t, s, st), map[string]string{`"caf\351.txt"`: "x"})
-	wantCodes(t, doctorOf(t, s), CheckTreeUnsendable)
-	readOnlyHere(s)
-	h := doctorOf(t, s)
-	wantCodes(t, h)
-	wantHealth(t, h, true)
 }
 
 // What stops a write is not looked for while a store is read-only here, so a fix
@@ -241,7 +228,7 @@ func TestDoctorFixesOfAReadOnlyStoreRunTheChecksAgain(t *testing.T) {
 	s, st := b.doctorStore(t, docformat.PolicyExclusive)
 	stale := checkOut(t, s, "plan")
 	forceRelease(t, s, st, idA)
-	commitTo(t, hostDir(t, s, st), map[string]string{`"caf\351.txt"`: "x", ".docstore/" + rowPath(t, idB): gone})
+	commitTo(t, hostDir(t, s, st), map[string]string{".docstore/" + rowPath(t, idB): gone})
 	s.settings.Identity = gitcli.Identity{}
 	readOnlyHere(s)
 	h := doctorOf(t, s)
@@ -257,209 +244,33 @@ func TestDoctorFixesOfAReadOnlyStoreRunTheChecksAgain(t *testing.T) {
 
 	s.settings.Stores = nil
 	h = doctorOf(t, s)
-	wantCodes(t, h, "CONFIG_INVALID", CheckTreeUnsendable, CheckRowMissing, CheckStaleCheckout)
+	wantCodes(t, h, "CONFIG_INVALID", CheckRowMissing, CheckStaleCheckout)
 	if fix := resultOf(t, h, CheckRowMissing).Fix; strings.Contains(fix, again) {
 		t.Errorf("fix = %q", fix)
 	}
 }
 
-// A fix puts a name that the API cannot carry before a command exactly when the
-// command would be refused for it.
-func TestDoctorFixesWaitForUnsendableNames(t *testing.T) {
+// A checkin writes the document where the head has it, which another writer can
+// have changed since the checkout began, so its fix judges the policy there.
+func TestDoctorFixesOfACheckinJudgeWhereItWrites(t *testing.T) {
 	t.Parallel()
-	const settle = "settle each name that the GitHub API cannot carry"
-	shard := filepath.ToSlash(filepath.Dir(rowPath(t, idB)))
-	register := func(s *Stores) error {
-		co, err := s.Checkout(t.Context(), Input{Text: "scratch:loose"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = s.Checkin(t.Context(), co.Path)
-		return err
-	}
-	order := func(s *Stores) error {
-		_, err := s.Order(t.Context(), Input{Text: idB}, Place{Rank: RankLast})
-		return err
-	}
-	for dir, want := range map[string]struct{ order, checkin, register bool }{
-		"":                                     {true, true, true},
-		".docstore/":                           {true, true, true},
-		".docstore/notes/":                     {false, true, false},
-		".docstore/elsewhere/":                 {false, false, false},
-		".docstore/" + docformat.MetaDir + "/": {true, true, true},
-		".docstore/" + shard + "/":             {true, true, false},
-	} {
-		t.Run("in "+dir, func(t *testing.T) {
+	const file = idB + "-other.md"
+	for dir, blocked := range map[string]bool{"notes": false, "ideas": true} {
+		t.Run("moved, with a read-only "+dir, func(t *testing.T) {
+			t.Parallel()
 			b := newHostedBackend(t)
 			s, st := b.doctorStore(t, docformat.PolicyOptimistic)
+			s.settings.LockAgeWarning = new(time.Hour)
+			co := checkOut(t, s, idB)
+			writeFile(t, co.Path, "other\nmine\n")
 			commitTo(t, hostDir(t, s, st), map[string]string{
-				`"` + dir + `caf\351.txt"`: "x", ".docstore/loose.md": "x", ".docstore/" + rowPath(t, idB): gone,
+				configPath:                "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: " + dir + ": \"readonly\"}\nfields: {" + testFields + "}\n",
+				".docstore/notes/" + file: gone, ".docstore/ideas/" + file: "other\n", ".docstore/" + rowPath(t, idB): gone,
 			})
 			if _, err := s.Sync(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			check := func(code string, blocked bool, op func(*Stores) error) {
-				t.Helper()
-				fix := resultOf(t, doctorOf(t, s), code).Fix
-				if strings.Contains(fix, settle) != blocked {
-					t.Errorf("%s: fix = %q, want it to name the obstacle: %t", code, fix, blocked)
-				}
-				if err := op(s); hasCode(err, fault.CodeUpstreamRejected) != blocked || (err != nil) != blocked {
-					t.Errorf("%s: the write = %v, want it refused: %t", code, err, blocked)
-				}
-			}
-			// The refused write of a row leaves nothing, so the edit goes first.
-			co := checkOut(t, s, idB)
-			writeFile(t, co.Path, "mine\n")
-			check("ROW_MISSING", want.checkin, func(s *Stores) error {
-				if err := order(s); err != nil {
-					t.Fatal(err)
-				}
-				_, err := s.Checkin(t.Context(), co.Path)
-				return err
-			})
-			if want.checkin {
-				if _, err := s.Discard(t.Context(), co.Path); err != nil {
-					t.Fatal(err)
-				}
-				check("ROW_MISSING", want.order, order)
-			}
-			// The id that a registration mints could fall in the shard.
-			if !strings.Contains(dir, shard) {
-				check("UNREGISTERED", want.register, register)
-			}
-		})
-	}
-}
-
-// The fixes that create a document again, delete a copy, or move a document
-// wait for a name in a directory that they write, and for no other.
-func TestDoctorFixesOfOtherWritesWaitForUnsendableNames(t *testing.T) {
-	t.Parallel()
-	const settle = "settle each name that the GitHub API cannot carry"
-	// doctorWith is Doctor on a hosted store with files committed to it, and
-	// with a name in dir that the API cannot carry.
-	doctorWith := func(t *testing.T, dir string, files map[string]string, before func(*Stores, Store)) Health {
-		t.Helper()
-		b := newHostedBackend(t)
-		s, st := b.doctorStore(t, docformat.PolicyExclusive)
-		if before != nil {
-			before(s, st)
-		}
-		files[`"`+dir+`caf\351.txt"`] = "x"
-		commitTo(t, hostDir(t, s, st), files)
-		return doctorOf(t, s)
-	}
-	check := func(t *testing.T, fix string, blocked bool, command string) {
-		t.Helper()
-		if blocked {
-			wantInOrder(t, fix, settle, command)
-			return
-		}
-		wantHolds(t, "fix", fix, command)
-		if strings.Contains(fix, settle) {
-			t.Errorf("fix = %q names an obstacle", fix)
-		}
-	}
-	const elsewhere = ".docstore/elsewhere/"
-	t.Run("create a deleted document again", func(t *testing.T) {
-		for dir, blocked := range map[string]bool{".docstore/notes/": true, elsewhere: false} {
-			h := doctorWith(t, dir, map[string]string{".docstore/" + planFile: gone, ".docstore/" + rowPath(t, idA): gone},
-				func(s *Stores, st Store) {
-					checkOut(t, s, "plan")
-					forceRelease(t, s, st, idA)
-				})
-			check(t, resultOf(t, h, CheckStaleCheckout).Fix, blocked, "create the document again")
-		}
-	})
-	t.Run("delete a copy of a shared id", func(t *testing.T) {
-		// The copies are in directories of which neither holds the other, and
-		// have no attachment, so no path that a delete of one writes is in the
-		// other's directory.
-		for _, bad := range []string{"notes", "copies", "elsewhere"} {
-			h := doctorWith(t, ".docstore/"+bad+"/", map[string]string{".docstore/copies/" + idA + "-plan.md": "x"}, nil)
-			parts := strings.Split(resultOf(t, h, CheckDuplicateID).Fix, "; for ")
-			if len(parts) != 3 {
-				t.Fatalf("fix parts = %q", parts)
-			}
-			for i, dir := range []string{"copies", "notes"} {
-				part := parts[i+1]
-				wantHolds(t, "part", part, "scratch:"+dir+"/plan")
-				check(t, part, bad == dir, "run kb delete")
-			}
-		}
-	})
-	t.Run("move a document of a shared name", func(t *testing.T) {
-		for dir, blocked := range map[string]bool{".docstore/notes/": true, elsewhere: false} {
-			h := doctorWith(t, dir, map[string]string{
-				".docstore/notes/" + idC + "-plan.md": "x", ".docstore/" + rowPath(t, idC): "order: \"a5\"\n",
-			}, nil)
-			check(t, resultOf(t, h, "NAME_TAKEN").Fix, blocked, "run kb move")
-		}
-	})
-}
-
-// A checkin writes the document where the head has it, which another writer can
-// have changed since the checkout began.
-func TestDoctorFixesOfACheckinJudgeWhereItWrites(t *testing.T) {
-	t.Parallel()
-	const settle = "settle each name that the GitHub API cannot carry"
-	const file = idB + "-other.md"
-	// setup checks out notes/other, edits it, and commits files with a name in
-	// the directory bad that the API cannot carry.
-	setup := func(t *testing.T, config, bad string, files map[string]string) (*Stores, Checkout) {
-		t.Helper()
-		b := newHostedBackend(t)
-		s, st := b.doctorStore(t, docformat.PolicyOptimistic)
-		s.settings.LockAgeWarning = new(time.Hour)
-		co := checkOut(t, s, idB)
-		writeFile(t, co.Path, "other\nmine\n")
-		if bad != "" {
-			files[`".docstore/`+bad+`/caf\351.txt"`] = "x"
-		}
-		if config != "" {
-			files[configPath] = config
-		}
-		commitTo(t, hostDir(t, s, st), files)
-		if _, err := s.Sync(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		later(s)
-		return s, co
-	}
-	moved := func(t *testing.T) map[string]string {
-		return map[string]string{
-			".docstore/notes/" + file: gone, ".docstore/ideas/" + file: "other\n", ".docstore/" + rowPath(t, idB): gone,
-		}
-	}
-	refused := func(t *testing.T, err error, blocked bool) {
-		t.Helper()
-		if hasCode(err, fault.CodeUpstreamRejected) != blocked || (err != nil) != blocked {
-			t.Errorf("checkin = %v, want it refused: %t", err, blocked)
-		}
-	}
-	for bad, blocked := range map[string]bool{"notes": false, "ideas": true} {
-		t.Run("moved, with the name in "+bad, func(t *testing.T) {
-			s, co := setup(t, "", bad, moved(t))
-			h := doctorOf(t, s)
-			for _, code := range []string{CheckRowMissing, CheckOldCheckout} {
-				fix := resultOf(t, h, code).Fix
-				wantHolds(t, "fix", fix, "run kb checkin "+co.Path)
-				if strings.Contains(fix, settle) != blocked {
-					t.Errorf("%s: fix = %q, want it to name the obstacle: %t", code, fix, blocked)
-				}
-			}
-			if _, err := s.Checkin(t.Context(), co.Path); !hasCode(err, CodeRebased) {
-				t.Fatalf("checkin = %v, want REBASED", err)
-			}
-			_, err := s.Checkin(t.Context(), co.Path)
-			refused(t, err, blocked)
-		})
-	}
-	for dir, blocked := range map[string]bool{"notes": false, "ideas": true} {
-		t.Run("moved, with a read-only "+dir, func(t *testing.T) {
-			config := "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: " + dir + ": \"readonly\"}\nfields: {" + testFields + "}\n"
-			s, co := setup(t, config, "", moved(t))
+			later(s)
 			fix := resultOf(t, doctorOf(t, s), CheckOldCheckout).Fix
 			if strings.Contains(fix, "ask the user to change the store's policy") != blocked {
 				t.Errorf("fix = %q, want it to name the policy: %t", fix, blocked)
@@ -472,48 +283,6 @@ func TestDoctorFixesOfACheckinJudgeWhereItWrites(t *testing.T) {
 				t.Errorf("checkin = %v, want %s", err, want)
 			}
 		})
-	}
-	for bad, blocked := range map[string]bool{"notes": true, "ideas": false} {
-		t.Run("copied, with the name in "+bad, func(t *testing.T) {
-			s, co := setup(t, "", bad, map[string]string{".docstore/ideas/" + file: "other\n"})
-			h := doctorOf(t, s)
-			if fix := resultOf(t, h, CheckOldCheckout).Fix; strings.Contains(fix, settle) != blocked {
-				t.Errorf("fix = %q, want it to name the obstacle: %t", fix, blocked)
-			}
-			parts := strings.Split(resultOf(t, h, CheckDuplicateID).Fix, "; for ")
-			if len(parts) != 3 {
-				t.Fatalf("fix parts = %q", parts)
-			}
-			// Each part has the checkin, and that of ideas also deletes there.
-			for i, want := range []bool{true, blocked} {
-				wantHolds(t, "part", parts[i+1], "scratch:"+[]string{"ideas", "notes"}[i]+"/other", "run kb checkin "+co.Path)
-				if strings.Contains(parts[i+1], settle) != want {
-					t.Errorf("part = %q, want it to name the obstacle: %t", parts[i+1], want)
-				}
-			}
-			_, err := s.Checkin(t.Context(), co.Path)
-			refused(t, err, blocked)
-		})
-	}
-}
-
-func TestDoctorFixOfABadConfigWaitsForUnsendableNames(t *testing.T) {
-	t.Parallel()
-	const settle = "settle each name that the GitHub API cannot carry"
-	for dir, blocked := range map[string]bool{"": true, ".docstore/notes/": false} {
-		b := newHostedBackend(t)
-		s, st := b.doctorStore(t, docformat.PolicyExclusive)
-		s.settings.LockAgeWarning = new(time.Hour)
-		lockElsewhere(t, s, st, idC)
-		commitTo(t, hostDir(t, s, st), map[string]string{`"` + dir + `caf\351.txt"`: "x", configPath: "nope: 1\n"})
-		h := doctorOf(t, s)
-		if fix := resultOf(t, h, "STORE_CONFIG_INVALID").Fix; strings.HasPrefix(fix, settle) != blocked {
-			t.Errorf("in %q: fix = %q", dir, fix)
-		}
-		// A force-release commits nothing.
-		if fix := resultOf(t, h, CheckOldLock).Fix; strings.Contains(fix, settle) || !strings.Contains(fix, "lock release") {
-			t.Errorf("in %q: fix = %q", dir, fix)
-		}
 	}
 }
 

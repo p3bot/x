@@ -89,6 +89,50 @@ func TestRateLimitWaitsRetryAfter(t *testing.T) {
 	}
 }
 
+func TestRateLimitWaitIsReportedAsItStarts(t *testing.T) {
+	f := newFixture(t, time.Millisecond)
+	const wait = 50 * time.Millisecond
+	var got []RateLimitWait
+	var at time.Time
+	OnRateLimitWait(func(w RateLimitWait) { got, at = append(got, w), time.Now() })(f.host)
+
+	f.mem.InjectFault(RateLimit(wait))
+	if _, err := f.host.Transact(t.Context(), f.move()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []RateLimitWait{{Op: "transaction", Duration: wait}}; !slices.Equal(got, want) {
+		t.Fatalf("reported %+v, want %+v", got, want)
+	}
+	if after := time.Since(at); after < wait {
+		t.Errorf("reported %s before the end, want before the wait of %s", after, wait)
+	}
+}
+
+// Only a wait for a rate limit that is slept through is reported.
+func TestNoRateLimitWaitIsReported(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fault   Fault
+		timeout time.Duration
+	}{
+		"a backoff":             {DropBeforeApply(), time.Minute},
+		"past the deadline":     {RateLimit(time.Hour), time.Minute},
+		"past the longest wait": {RateLimit(61 * time.Second), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, time.Millisecond)
+			OnRateLimitWait(func(w RateLimitWait) { t.Errorf("reported %+v", w) })(f.host)
+			f.mem.InjectFault(tc.fault)
+			ctx := context.WithoutCancel(t.Context())
+			if tc.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+				defer cancel()
+			}
+			_, _ = f.host.Transact(ctx, f.move())
+		})
+	}
+}
+
 func TestRateLimitedOnEveryAttempt(t *testing.T) {
 	f := newFixture(t, time.Hour)
 	for range maxAttempts {

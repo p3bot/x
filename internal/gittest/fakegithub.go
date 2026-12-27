@@ -725,28 +725,63 @@ func (f *FakeGitHub) createTree(w http.ResponseWriter, r *http.Request) {
 			Path string `json:"path"`
 			Mode string `json:"mode"`
 			Type string `json:"type"`
-			SHA  string `json:"sha"`
+			// SHA is null for a delete.
+			SHA *string `json:"sha"`
 		} `json:"tree"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Problems parsing JSON"})
 		return
 	}
-	if in.BaseTree != "" {
-		f.failf(w, "base_tree is not supported by the fake")
-		return
-	}
 	if len(in.Tree) == 0 {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": "Invalid tree info"})
 		return
 	}
-	var input bytes.Buffer
-	for _, e := range in.Tree {
-		fmt.Fprintf(&input, "%s %s %s\t%s\x00", e.Mode, e.Type, e.SHA, e.Path)
+	reject := func(message string) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": message})
 	}
-	out, err := f.git(input.Bytes(), nil, "mktree", "-z")
+	index, err := os.CreateTemp("", "fake-github-index-")
 	if err != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": "GitRPC::BadObjectState"})
+		f.failf(w, "%v", err)
+		return
+	}
+	_ = index.Close()
+	defer func() { _ = os.Remove(index.Name()) }()
+	env := []string{"GIT_INDEX_FILE=" + index.Name()}
+	read := []string{"read-tree", "--empty"}
+	if in.BaseTree != "" {
+		read = []string{"read-tree", in.BaseTree}
+	}
+	if _, err := f.git(nil, env, read...); err != nil {
+		reject("base_tree is not a valid tree oid")
+		return
+	}
+	// Deletes go first, so that a file can take the place of a directory.
+	var deletes, writes bytes.Buffer
+	for _, e := range in.Tree {
+		if e.SHA == nil {
+			fmt.Fprintf(&deletes, "0 %s\t%s\x00", strings.Repeat("0", 40), e.Path)
+			continue
+		}
+		if e.Type != "commit" {
+			if kind, err := f.git(nil, nil, "cat-file", "-t", *e.SHA); err != nil || strings.TrimSpace(string(kind)) != e.Type {
+				reject("GitRPC::BadObjectState")
+				return
+			}
+		}
+		if e.Type == "tree" {
+			f.failf(w, "a tree entry of type tree is not supported by the fake")
+			return
+		}
+		fmt.Fprintf(&writes, "%s %s\t%s\x00", e.Mode, *e.SHA, e.Path)
+	}
+	if _, err := f.git(append(deletes.Bytes(), writes.Bytes()...), env, "update-index", "-z", "--add", "--replace", "--index-info"); err != nil {
+		reject("GitRPC::BadObjectState")
+		return
+	}
+	out, err := f.git(nil, env, "write-tree")
+	if err != nil {
+		reject("GitRPC::BadObjectState")
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"sha": f.answerID("trees", strings.TrimSpace(string(out)))})

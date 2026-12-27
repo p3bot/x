@@ -47,8 +47,8 @@ func (s *Stores) namedDriver(ctx context.Context, st Store, commit string) (docf
 // effect. A hosted store's driver is read from config.cue at its clone's head,
 // which the clone always holds: a config checkin keeps the driver while the store
 // has locks, so an older head names the driver of every lock there. Nothing is
-// cached between operations.
-func (s *Stores) hostOf(ctx context.Context, st Store) (*githost.Host, *gitlock.Locks, error) {
+// cached between operations; within one, rd holds the host, unless it is nil.
+func (s *Stores) hostOf(ctx context.Context, rd *reading, st Store) (*githost.Host, *gitlock.Locks, error) {
 	var named docformat.Driver
 	if st.hosted() {
 		err := s.withStore(ctx, st.Key, func() error {
@@ -63,13 +63,13 @@ func (s *Stores) hostOf(ctx context.Context, st Store) (*githost.Host, *gitlock.
 			return nil, nil, err
 		}
 	}
-	return s.hostFor(ctx, st, named)
+	return s.hostFor(ctx, rd, st, named)
 }
 
 // hostFor returns the host of a store's branch and locks, for a store whose
 // config.cue names the driver named, as namedDriver reads it. It takes no lock
 // and reaches no host, though a token helper may run.
-func (s *Stores) hostFor(ctx context.Context, st Store, named docformat.Driver) (*githost.Host, *gitlock.Locks, error) {
+func (s *Stores) hostFor(ctx context.Context, rd *reading, st Store, named docformat.Driver) (*githost.Host, *gitlock.Locks, error) {
 	var host *githost.Host
 	switch driver := driverFor(st.Backend, named); {
 	case st.Backend == BackendLocal:
@@ -77,10 +77,10 @@ func (s *Stores) hostFor(ctx context.Context, st Store, named docformat.Driver) 
 		if err != nil {
 			return nil, nil, err
 		}
-		host = githost.New(s.wrapDriver(local))
+		host = s.newHost(local)
 	case driver == docformat.DriverGitHubAPI && st.Backend == BackendGitHub:
 		var err error
-		if host, err = s.gitHubRepo(ctx, st.Repo); err != nil {
+		if host, err = s.gitHubRepo(ctx, rd, st.Repo); err != nil {
 			return nil, nil, err
 		}
 	default:
@@ -93,6 +93,10 @@ func (s *Stores) hostFor(ctx context.Context, st Store, named docformat.Driver) 
 		Vocabulary: gitlock.Vocabulary{Release: v.LockRelease, Get: v.Get},
 	})
 	return host, locks, err
+}
+
+func (s *Stores) newHost(d githost.Driver) *githost.Host {
+	return githost.New(s.wrapDriver(d), githost.OnRateLimitWait(s.onWait))
 }
 
 // branchHead is a store's content branch as its host has it, with its head in
@@ -111,7 +115,7 @@ type branchHead struct {
 // no lock.
 func (s *Stores) bringHead(ctx context.Context, rd *reading, st Store) (branchHead, error) {
 	if st.hosted() {
-		synced, err := s.syncClone(ctx, st, 0)
+		synced, err := s.syncClone(ctx, rd, st, 0)
 		rd.moved(synced.Store, synced.MovedFrom)
 		if err == nil {
 			rd.synced(st)

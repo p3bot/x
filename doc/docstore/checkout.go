@@ -140,7 +140,7 @@ func (s *Stores) Create(ctx context.Context, address string, meta ...FieldValue)
 		return Checkout{}, err
 	}
 	title := strings.ReplaceAll(path.Base(res.Address.Path()), "-", " ")
-	return s.createDocument(ctx, res, []byte("# "+strings.ToUpper(title[:1])+title[1:]+"\n"), meta)
+	return s.createDocument(ctx, nil, res, []byte("# "+strings.ToUpper(title[:1])+title[1:]+"\n"), meta)
 }
 
 // CreateWithBody is Create with the whole document given, checked in at once, so
@@ -156,13 +156,13 @@ func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte
 	if len(body) == 0 {
 		return CheckedIn{}, CodeDocumentEmpty.New("the text given for "+res.Address.String()+" is empty", "give the document's text")
 	}
-	co, err := s.createDocument(ctx, res, body, meta)
+	rd := newReading()
+	co, err := s.createDocument(ctx, rd, res, body, meta)
 	if err != nil {
 		return CheckedIn{}, err
 	}
-	rd := newReading()
 	out, err := s.checkin(ctx, rd, co.Path)
-	out.Notices = slices.Concat(co.Notices, rd.notices)
+	out.Notices = rd.notices
 	out.Cost.Add(co.Cost)
 	if out.Ckid == "" {
 		out.CheckoutInfo = co.CheckoutInfo
@@ -173,8 +173,8 @@ func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte
 	return out, nil
 }
 
-func (s *Stores) createDocument(ctx context.Context, res Resolution, body []byte, meta []FieldValue) (Checkout, error) {
-	return s.start(ctx, nil, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md"}, body, meta)
+func (s *Stores) createDocument(ctx context.Context, rd *reading, res Resolution, body []byte, meta []FieldValue) (Checkout, error) {
+	return s.start(ctx, rd, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md"}, body, meta)
 }
 
 // starter starts one checkout.
@@ -220,7 +220,7 @@ func (s *Stores) start(ctx context.Context, rd *reading, st Store, rec record, b
 	if b.settings.ReadOnly {
 		return Checkout{}, s.errReadOnlyMachine(st)
 	}
-	if _, b.locks, err = s.hostOf(ctx, st); err != nil {
+	if _, b.locks, err = s.hostOf(ctx, rd, st); err != nil {
 		return Checkout{}, err
 	}
 	plan, err := b.plan(ctx)
@@ -613,7 +613,7 @@ func (s *Stores) stale(ctx context.Context, st Store, rec record) (bool, error) 
 	if err != nil || lost || rec.Token == "" {
 		return lost, err
 	}
-	_, locks, err := s.hostOf(ctx, st)
+	_, locks, err := s.hostOf(ctx, nil, st)
 	if err != nil {
 		return false, err
 	}
@@ -684,7 +684,7 @@ func (s *Stores) Discard(ctx context.Context, p string) (Discarded, error) {
 		return Discarded{}, err
 	}
 	out := Discarded{CheckoutInfo: co.info()}
-	if out.Lock, out.Cost, err = s.releaseLock(ctx, co); err != nil {
+	if out.Lock, out.Cost, err = s.releaseLock(ctx, nil, co); err != nil {
 		return Discarded{}, s.kept(co, false, err)
 	}
 	dropped, err := s.end(ctx, co)
@@ -695,11 +695,11 @@ func (s *Stores) Discard(ctx context.Context, p string) (Discarded, error) {
 	return out, nil
 }
 
-func (s *Stores) releaseLock(ctx context.Context, co *checkout) (LockEnd, githost.Cost, error) {
+func (s *Stores) releaseLock(ctx context.Context, rd *reading, co *checkout) (LockEnd, githost.Cost, error) {
 	if co.rec.Token == "" {
 		return LockNone, githost.Cost{}, nil
 	}
-	_, locks, err := s.hostOf(ctx, co.st)
+	_, locks, err := s.hostOf(ctx, rd, co.st)
 	if err != nil {
 		return "", githost.Cost{}, err
 	}

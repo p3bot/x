@@ -209,6 +209,43 @@ func TestGitHubLiveSendKeepsIDs(t *testing.T) {
 	}
 }
 
+// GitHub builds the tree git computed from the changes to its parent's tree,
+// which the fake copies: a deep add, a change, a move, deletes that empty
+// directories, and a file and a directory that take each other's place.
+func TestGitHubLiveSendsTreeChanges(t *testing.T) {
+	owner, repo := liveRepo(t)
+	host := githost.New(liveDriver(t, owner, repo))
+	dir, base := rootCommit(t, map[string][]byte{
+		"keep.md": []byte("keep\n"), "change.md": []byte("old\n"), "move.md": []byte("move\n"),
+		"gone/a/b/c.md": []byte("c\n"), "dir/x.md": []byte("x\n"), "file": []byte("file\n"),
+	}, "live tree base\n")
+	ref := liveBranch(t, host, "tree")
+	send := func(old githost.RefValue, commit string) {
+		t.Helper()
+		res, err := host.Transact(t.Context(), githost.Transaction{
+			Send:    &githost.Send{From: dir, Commit: commit},
+			Updates: []githost.RefUpdate{{Name: ref, Old: old, New: githost.At(commit)}},
+		})
+		if err != nil || res.Outcome != githost.Applied || res.Written != commit {
+			t.Fatalf("transact = %+v, %v; want applied, written %s", res, err, commit)
+		}
+	}
+	send(githost.Absent(), base)
+
+	entry := func(content string) string {
+		return gittest.RunInput(t, dir, content, "hash-object", "-w", "--stdin")
+	}
+	remove := "0 " + strings.Repeat("0", 40) + "\t"
+	gittest.Run(t, dir, "read-tree", base)
+	gittest.RunInput(t, dir, remove+"move.md\n"+remove+"gone/a/b/c.md\n"+remove+"dir/x.md\n"+remove+"file\n"+
+		"100644 "+entry("new\n")+"\tchange.md\n"+
+		"100644 "+entry("move\n")+"\tto/move.md\n"+
+		"100644 "+entry("deep\n")+"\tv/w/x/y/z/deep.md\n"+
+		"100644 "+entry("now a file\n")+"\tdir\n"+
+		"100644 "+entry("now in a directory\n")+"\tfile/y.md\n", "update-index", "--add", "--index-info")
+	send(githost.At(base), gittest.Run(t, dir, "commit-tree", gittest.Run(t, dir, "write-tree"), "-p", base, "-m", "live tree changes"))
+}
+
 // GitHub stores a tree with a submodule entry under the id git computed. The
 // submodule's commit is one that the repository does not hold.
 func TestGitHubLiveSendsASubmodule(t *testing.T) {

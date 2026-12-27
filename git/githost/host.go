@@ -41,11 +41,44 @@ const (
 type Host struct {
 	driver  Driver
 	backoff func(retry int) time.Duration
+	onWait  func(RateLimitWait)
+}
+
+// RateLimitWait is a wait that the host's rate limit asked for.
+type RateLimitWait struct {
+	// Op is the operation that waits, such as "transaction".
+	Op string
+	// Duration is how long the wait is.
+	Duration time.Duration
+}
+
+// Option changes how New builds a Host.
+type Option func(*Host)
+
+// OnRateLimitWait has report called as each wait for a rate limit starts, from
+// the goroutine that then sleeps, so report must return promptly, and be safe
+// for concurrent use when the Host is used so. A limit that ends the call at
+// once is the error RATE_LIMITED, and is not reported. A nil report is silent.
+func OnRateLimitWait(report func(RateLimitWait)) Option {
+	return func(h *Host) { h.onWait = report }
 }
 
 // New returns a Host over d.
-func New(d Driver) *Host {
-	return &Host{driver: d, backoff: jitteredBackoff}
+func New(d Driver, opts ...Option) *Host {
+	h := &Host{driver: d, backoff: jitteredBackoff}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
+}
+
+// reporter returns the start hook of a rate-limit wait of op, for pause.
+func (h *Host) reporter(op string) func(time.Duration) {
+	return func(wait time.Duration) {
+		if h.onWait != nil {
+			h.onWait(RateLimitWait{Op: op, Duration: wait})
+		}
+	}
 }
 
 // jitteredBackoff is the wait before retry n, counted from 1: exponential
@@ -268,12 +301,13 @@ func (h *Host) write(ctx context.Context, op string, updates []RefUpdate, sent s
 			}
 		}
 		var wait time.Duration
+		var starts func(time.Duration)
 		var final func(retryAfter time.Duration) error
 		switch {
 		case isRefused:
 			return Result{Cost: cost}, refusal(refused)
 		case isLimited:
-			wait = h.rateLimitWait(limited, n)
+			wait, starts = h.rateLimitWait(limited, n), h.reporter(op)
 			final = func(after time.Duration) error { return rateLimited(op, n, after, err) }
 		case isUnsent && ctx.Err() != nil:
 			return Result{Cost: cost}, fmt.Errorf("githost: %s: %w", op, context.Cause(ctx))
@@ -287,7 +321,7 @@ func (h *Host) write(ctx context.Context, op string, updates []RefUpdate, sent s
 			wait = h.backoff(n)
 			final = func(after time.Duration) error { return upstreamError(op, why, n, after, err) }
 		}
-		if err := pause(ctx, n, wait, final); err != nil {
+		if err := pause(ctx, n, wait, starts, final); err != nil {
 			return Result{Cost: cost}, err
 		}
 		cost.TransportRetries++
@@ -356,7 +390,7 @@ func (h *Host) readBack(ctx context.Context, sent []sentWrite, cost *Cost, write
 		}
 		if limited, ok := errors.AsType[*RateLimitedError](err); ok {
 			giveUp := func(time.Duration) error { return err }
-			if pause(ctx, n, h.rateLimitWait(limited, n), giveUp) == nil {
+			if pause(ctx, n, h.rateLimitWait(limited, n), h.reporter("read-back"), giveUp) == nil {
 				cost.TransportRetries++
 				continue
 			}
@@ -375,8 +409,9 @@ func (h *Host) rateLimitWait(e *RateLimitedError, attempt int) time.Duration {
 // pause waits before the retry that follows attempt, or returns the error
 // that ends the call: final when the attempts are spent or the wait would
 // cross the context deadline, or, with no deadline, exceed
-// maxUndeadlinedWait; the context's error when it ends during the wait.
-func pause(ctx context.Context, attempt int, wait time.Duration, final func(retryAfter time.Duration) error) error {
+// maxUndeadlinedWait; the context's error when it ends during the wait. starts,
+// when not nil, is called just before the wait, and only when there is one.
+func pause(ctx context.Context, attempt int, wait time.Duration, starts func(time.Duration), final func(retryAfter time.Duration) error) error {
 	if attempt >= maxAttempts {
 		return final(wait)
 	}
@@ -386,6 +421,9 @@ func pause(ctx context.Context, attempt int, wait time.Duration, final func(retr
 		}
 	} else if wait > maxUndeadlinedWait {
 		return final(wait)
+	}
+	if starts != nil && ctx.Err() == nil {
+		starts(wait)
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
@@ -426,7 +464,7 @@ func retryRateLimited[T any](ctx context.Context, h *Host, op string, call func(
 			return zero, cost, h.callError(ctx, op, err)
 		}
 		final := func(after time.Duration) error { return rateLimited(op, n, after, err) }
-		if err := pause(ctx, n, h.rateLimitWait(limited, n), final); err != nil {
+		if err := pause(ctx, n, h.rateLimitWait(limited, n), h.reporter(op), final); err != nil {
 			return zero, cost, err
 		}
 		cost.TransportRetries++

@@ -579,8 +579,13 @@ func TestContendedCheckin(t *testing.T) {
 			}})
 			out, err := s.Checkin(t.Context(), co.Path)
 			p := wantCode(t, err, "CONTENDED", 75)
-			if !strings.HasPrefix(detail(p, "kept"), "checkout") || out.Cost.BranchAttempts != 8 || n != 8 || len(waits) != 7 || waits[6] <= waits[0] {
+			if !strings.HasPrefix(detail(p, "kept"), "checkout") || out.Cost.BranchAttempts != branchAttempts || n != branchAttempts || len(waits) != branchAttempts-1 {
 				t.Errorf("%s: %v after %d writes, waits %v, cost %+v", policy, p.Details, n, waits, out.Cost)
+			}
+			for i, wait := range waits {
+				if limit := min(50*time.Millisecond<<i, 8*time.Second); wait < 0 || wait >= limit {
+					t.Errorf("%s: wait %d is %s, want one under %s", policy, i+1, wait, limit)
+				}
 			}
 			if committed(t, s, st, idA+"-plan.md") != "plan" {
 				t.Error("the edit was committed")

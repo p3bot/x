@@ -62,21 +62,30 @@ func parseRepo(address string) (Repo, error) {
 // before the clone has its key. A store key never starts with a dot.
 const cloneDirPrefix = ".clone-"
 
-// gitHubRepo returns the host of a GitHub repository. It reaches no host, and
-// is UNAUTHENTICATED without a token.
-func (s *Stores) gitHubRepo(ctx context.Context, repo Repo) (*githost.Host, error) {
+// gitHubRepo returns the host of a GitHub repository, the same one each time for
+// one rd: its driver keeps the node id that a read of the repository gives, which
+// a ref update needs, and what the host holds of an upload. It reaches no host,
+// and is UNAUTHENTICATED without a token.
+func (s *Stores) gitHubRepo(ctx context.Context, rd *reading, repo Repo) (*githost.Host, error) {
+	if rd != nil && rd.hosts[repo.address()] != nil {
+		return rd.hosts[repo.address()], nil
+	}
 	driver, err := githost.NewGitHub(ctx, repo.Owner, repo.Name, s.gitHub)
 	if err != nil {
 		return nil, err
 	}
-	return githost.New(s.wrapDriver(driver)), nil
+	host := s.newHost(driver)
+	if rd != nil {
+		rd.hosts[repo.address()] = host
+	}
+	return host, nil
 }
 
 // identify asks the host which repository is at repo's address, and returns it
 // with its id and the address the host has it under now, which differs when it
 // was renamed or transferred, with the host of that address and the host's info.
 func (s *Stores) identify(ctx context.Context, repo Repo) (Repo, githost.RepoInfo, *githost.Host, error) {
-	host, err := s.gitHubRepo(ctx, repo)
+	host, err := s.gitHubRepo(ctx, nil, repo)
 	if err != nil {
 		return Repo{}, githost.RepoInfo{}, nil, err
 	}
@@ -86,7 +95,7 @@ func (s *Stores) identify(ctx context.Context, repo Repo) (Repo, githost.RepoInf
 	}
 	now := Repo{Host: repo.Host, Owner: info.Owner, Name: info.Name, ID: info.ID}
 	if now.address() != repo.address() {
-		if host, err = s.gitHubRepo(ctx, now); err != nil {
+		if host, err = s.gitHubRepo(ctx, nil, now); err != nil {
 			return Repo{}, githost.RepoInfo{}, nil, err
 		}
 	}

@@ -65,7 +65,7 @@ func hostCommit(t *testing.T, b *backend, st Store, files map[string]string) str
 // fetchCommit brings a commit of the host into the clone, and moves no branch.
 func fetchCommit(t *testing.T, s *Stores, st Store, id string) {
 	t.Helper()
-	host, err := s.gitHubRepo(t.Context(), st.Repo)
+	host, err := s.gitHubRepo(t.Context(), nil, st.Repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -701,7 +701,7 @@ func TestSyncThatLosesTheBranch(t *testing.T) {
 		gittest.Run(t, s.layout.repoDir(st.Key), "update-ref", "refs/heads/main", other)
 		return nil
 	}})
-	got, err := s.syncClone(t.Context(), st, 0)
+	got, err := s.syncClone(t.Context(), nil, st, 0)
 	if err != nil || got.Moved || got.Head != head || got.Branch != "refs/heads/main" {
 		t.Errorf("syncClone = %+v, %v", got, err)
 	}
@@ -833,7 +833,7 @@ func TestSyncFetchesAChangedConfig(t *testing.T) {
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	config := configWith("team", docformat.PolicyReadonly, "")
 	head := hostCommit(t, b, st, map[string]string{docformat.ConfigFile: config})
-	got, err := s.syncClone(t.Context(), st, 0)
+	got, err := s.syncClone(t.Context(), nil, st, 0)
 	if err != nil || !got.Moved || got.Head != head {
 		t.Fatalf("syncClone = %+v, %v", got, err)
 	}
@@ -851,7 +851,7 @@ func TestSyncWhoseConfigCannotBeFetched(t *testing.T) {
 	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: configWith("team", docformat.PolicyReadonly, "")})
 	s.hook(hooks{fetch: func([]string, func() error) error { return errors.New("unreachable") }})
 	clock.add(time.Minute)
-	if _, err := s.syncClone(t.Context(), st, 0); err == nil {
+	if _, err := s.syncClone(t.Context(), nil, st, 0); err == nil {
 		t.Fatal("no error")
 	}
 	if headOf(t, s, st) != from || !lastSync(t, s, st).Synced.Equal(syncedAt) {

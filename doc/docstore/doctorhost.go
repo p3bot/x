@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -81,7 +80,7 @@ func (d *doctor) reachHead(ctx context.Context, e *exam) (head string, missed bo
 		e.failedAt, e.hostErr = stepSkipped, cause
 		return "", true, nil
 	}
-	host, err := s.hostedRepo(ctx, st)
+	host, err := s.hostedRepo(ctx, nil, st)
 	if err != nil {
 		e.failedAt, e.hostErr = stepHead, err
 		return "", true, nil
@@ -95,7 +94,7 @@ func (d *doctor) reachHead(ctx context.Context, e *exam) (head string, missed bo
 	// The checks that follow ask the host about the repository where it is now.
 	if at.moved(st) {
 		e.movedTo = at.repo
-		if host, err = s.gitHubRepo(ctx, at.repo); err != nil {
+		if host, err = s.gitHubRepo(ctx, nil, at.repo); err != nil {
 			e.failedAt, e.hostErr = stepHead, err
 			return "", true, nil
 		}
@@ -321,54 +320,6 @@ func (d *doctor) writeRefused(e *exam, err error) []CheckResult {
 	return []CheckResult{fromError(name, err)}
 }
 
-// checkTreeNames reports each name that the store's driver cannot send in a tree
-// that a write uploads: the root and .docstore/ for every write, and a directory
-// below it for a write there. A store that is read-only on this machine takes no
-// write from it, so none is reported.
-func (d *doctor) checkTreeNames(e *exam) []CheckResult {
-	if e.view == nil || e.settings.ReadOnly {
-		return nil
-	}
-	out := make([]CheckResult, 0, len(e.view.unsendable))
-	for _, p := range e.view.unsendable {
-		stops, writes := "every write to the store", "writes to the store"
-		if dir := path.Dir(p); dir != "." && dir != docformat.StoreDir {
-			stops = "every write under " + shown(dir+"/")
-			writes = "writes under " + shown(dir+"/")
-		}
-		out = append(out, CheckResult{
-			Level: LevelError, Code: CheckTreeUnsendable, Subject: e.subject(p),
-			Problem: fmt.Sprintf("the name of %s is not valid UTF-8, which the GitHub API cannot carry, so %s fails", shown(p), stops),
-			Fix: writes + " cannot be made through the GitHub API driver while the entry has that name: ask the user to rename it with git, " +
-				"or to wait for a version of this tool with the git transport driver, which can carry it",
-		})
-	}
-	return out
-}
-
-// unsendable reports whether a commit of the written paths uploads a tree that
-// holds a name the store's driver cannot send.
-func (e *exam) unsendable(written []string) bool {
-	if e.view == nil {
-		return false
-	}
-	return slices.ContainsFunc(e.view.unsendable, func(p string) bool {
-		return slices.ContainsFunc(written, func(w string) bool {
-			dir := path.Dir(p)
-			return dir == "." || strings.HasPrefix(docformat.StoreDir+"/"+w, dir+"/")
-		})
-	})
-}
-
-// writtenRow is the row that a write to the document with id commits. A document
-// with none yet gets one whose place below the rows' directory is not known.
-func writtenRow(id string) string {
-	if row, err := docformat.RowPath(id); err == nil {
-		return row
-	}
-	return docformat.MetaDir + "/<id>.cue"
-}
-
 // headPath is where a checkin of the checkout writes its document: where the head
 // has it, as tree.document finds it, or the checkout's own path when the head has
 // none with its id or was not read.
@@ -383,41 +334,6 @@ func (e *exam) headPath(rec record) string {
 	return docs[0].path
 }
 
-// checkinWrites is what a checkin of the checkout may commit.
-func (e *exam) checkinWrites(rec record) []string {
-	out := []string{e.headPath(rec)}
-	if rec.StagedRow != "" || rec.Kind == kindNew || rec.Kind == kindUnregistered {
-		out = append(out, writtenRow(rec.ID))
-	}
-	return out
-}
-
-// heldWrites is what a checkin of the live checkout that holds the document f may
-// commit, or nothing when there is none that finished starting.
-func (e *exam) heldWrites(f viewFile) []string {
-	if c := e.holder(f.ID, f.path); c != nil && c.rec.Base != "" {
-		return e.checkinWrites(c.rec)
-	}
-	return nil
-}
-
-// metaWrites is what a metadata change of the document f may commit. In a
-// checkout the change is only staged, and its checkin commits the text too.
-func (e *exam) metaWrites(f viewFile) []string {
-	return append([]string{writtenRow(f.ID)}, e.heldWrites(f)...)
-}
-
-// allWrites is what a move or a delete of the document f may commit.
-func (e *exam) allWrites(f viewFile) []string {
-	out := []string{f.path, writtenRow(f.ID)}
-	for _, o := range e.view.files {
-		if o.Class == docformat.ClassAttachment && o.ID == f.ID {
-			out = append(out, o.path)
-		}
-	}
-	return out
-}
-
 // checkPublic warns of a public store whose policy takes locks, whose refs
 // anyone can read.
 func (d *doctor) checkPublic(e *exam) []CheckResult {
@@ -426,7 +342,7 @@ func (d *doctor) checkPublic(e *exam) []CheckResult {
 	}
 	return []CheckResult{warning(CheckPublicLocks, e.st.AddressName,
 		fmt.Sprintf("%s is public, and the store's policy makes documents exclusive, so anyone can read its locks, which name the holder's host and the document being edited", e.st.Repo),
-		steps(append(d.obstacles(e, "", docformat.ConfigFile), d.vocab.optimisticFix(e.st.AddressName))...))}
+		steps(append(d.obstacles(e, ""), d.vocab.optimisticFix(e.st.AddressName))...))}
 }
 
 // exclusiveAnywhere reports whether the policies resolve any directory to

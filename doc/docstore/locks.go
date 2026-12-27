@@ -44,7 +44,7 @@ func (s *Stores) ListLocks(ctx context.Context, store string) (LockList, error) 
 	if err != nil {
 		return LockList{}, err
 	}
-	_, locks, err := s.hostOf(ctx, st)
+	_, locks, err := s.hostOf(ctx, nil, st)
 	if err != nil {
 		return LockList{}, err
 	}
@@ -182,7 +182,7 @@ func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (out fou
 	if err := rd.unavailable(out.Store); err != nil {
 		return out, err
 	}
-	return out, s.readLock(ctx, &out)
+	return out, s.readLock(ctx, rd, &out)
 }
 
 // lockByID finds a lock whose id names no document, such as one whose document
@@ -198,7 +198,7 @@ func (s *Stores) lockByID(ctx context.Context, rd *reading, id string, missing e
 		out := foundLock{LockState: LockState{Store: st, ID: id}, settings: s.settings.store(reg, st)}
 		err := rd.unavailable(st)
 		if err == nil {
-			err = s.readLock(ctx, &out)
+			err = s.readLock(ctx, rd, &out)
 		}
 		if err != nil {
 			unread = join(unread, fmt.Errorf("store %s: %w", st.AddressName, err))
@@ -211,9 +211,9 @@ func (s *Stores) lockByID(ctx context.Context, rd *reading, id string, missing e
 }
 
 // readLock reads into out the lock of its ID.
-func (s *Stores) readLock(ctx context.Context, out *foundLock) error {
+func (s *Stores) readLock(ctx context.Context, rd *reading, out *foundLock) error {
 	var err error
-	if _, out.locks, err = s.hostOf(ctx, out.Store); err != nil {
+	if _, out.locks, err = s.hostOf(ctx, rd, out.Store); err != nil {
 		return err
 	}
 	info, held, err := out.locks.Read(ctx, out.ID)
