@@ -299,6 +299,108 @@ func TestListItemsAreTrimmed(t *testing.T) {
 	})
 }
 
+func TestValuesAreSplitAtCommas(t *testing.T) {
+	t.Parallel()
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, st := b.metaStore(t, docformat.PolicyExclusive)
+		doc := Input{Text: idA}
+		add := func(field string, values ...string) func() (Written, error) {
+			return func() (Written, error) { return s.MetaAdd(t.Context(), doc, field, values...) }
+		}
+		remove := func(field string, values ...string) func() (Written, error) {
+			return func() (Written, error) { return s.MetaRemove(t.Context(), doc, field, values...) }
+		}
+		want := func(field, value string) {
+			t.Helper()
+			if got := fields(t, s, st, idA)[field]; got != value {
+				t.Errorf("%s = %s, want %s", field, got, value)
+			}
+		}
+		refused := func(op func() (Written, error)) {
+			t.Helper()
+			head := headOf(t, s, st)
+			_, err := op()
+			if p := wantCode(t, err, "INVALID_VALUE", 2); !strings.Contains(p.Fix, "space") || !strings.Contains(p.Fix, "quote") {
+				t.Errorf("fix = %q", p.Fix)
+			}
+			if headOf(t, s, st) != head {
+				t.Error("the branch moved")
+			}
+		}
+
+		before := headOf(t, s, st)
+		write(t, s, st, WriteCommitted, add("tags", "a,b", " c "))
+		want("tags", `["x", "y", "a", "b", "c"]`)
+		if parent, err := s.repo(st).run(t.Context(), nil, "rev-parse", "main^"); err != nil || strings.TrimSpace(string(parent)) != before {
+			t.Errorf("more than one commit: %s, %v", parent, err)
+		}
+		write(t, s, st, WriteUnchanged, add("tags", "a, a", "b"))
+		write(t, s, st, WriteCommitted, remove("tags", "a, b", "x,none"))
+		want("tags", `["y", "c"]`)
+
+		both := `["` + idA + `", "` + idB + `"]`
+		write(t, s, st, WriteCommitted, add("related", "scratch:notes/plan,scratch:notes/other"))
+		want("related", both)
+		write(t, s, st, WriteCommitted, remove("related", "scratch:notes/plan, "+idB))
+		want("related", "")
+		write(t, s, st, WriteCommitted, add("related", "scratch:notes/plan, scratch:notes/other"))
+		want("related", both)
+
+		for _, field := range []string{"tags", "related"} {
+			for _, value := range []string{idA + ",," + idB, idA + ",", ","} {
+				refused(add(field, value))
+				refused(remove(field, value))
+			}
+		}
+
+		// Committed outside docstore, with items that no write can add.
+		setRow(t, s, st, strings.Replace(planRow, `["x", "y"]`, `["a", "b", "a,b", " b", ""]`, 1)+"area: [\"old\", \"cli\"]\nrelated: [\"dddddddddd\", \""+idB+"\"]\n")
+		refused(remove("tags", "a,,b"))
+		refused(remove("tags", "a", "b,"))
+		_, err := add("tags", "z")()
+		wantCode(t, err, "SCHEMA_INVALID", 5)
+		// Two fields hold an invalid item, so one commit has to mend both.
+		co := checkOut(t, s, "plan")
+		write(t, s, st, WriteStaged, remove("tags", "a,b"))
+		write(t, s, st, WriteStaged, remove("area", "old, cli"))
+		checkIn(t, s, co.Path)
+		want("tags", `["a", "b", " b", ""]`)
+		want("area", "")
+		write(t, s, st, WriteCommitted, remove("tags", "a, b"))
+		want("tags", `[" b", ""]`)
+		write(t, s, st, WriteCommitted, remove("tags", ""))
+		want("tags", `[" b"]`)
+		write(t, s, st, WriteCommitted, remove("tags", " b"))
+		want("tags", "")
+		write(t, s, st, WriteCommitted, remove("related", "dddddddddd,"+idB))
+		want("related", "")
+
+		// Where the field has a closed set, only its exact text removes a blank item.
+		setRow(t, s, st, planRow+"area: [\"\"]\n")
+		_, err = remove("area", "  ")()
+		wantCode(t, err, "INVALID_VALUE", 2)
+		want("area", `[""]`)
+		write(t, s, st, WriteCommitted, remove("area", ""))
+		want("area", "")
+
+		// An item with a comma goes alone, and the document can be written again.
+		setRow(t, s, st, strings.Replace(planRow, `["x", "y"]`, `["a", "b", "a,b"]`, 1))
+		write(t, s, st, WriteCommitted, remove("tags", "a,b"))
+		want("tags", `["a", "b"]`)
+		write(t, s, st, WriteCommitted, remove("tags", "a,b"))
+		want("tags", "")
+
+		co = checkOut(t, s, "plan")
+		refused(add("tags", "auth,,api"))
+		if got := stagedNames(metaGet(t, s, idA)); got != nil {
+			t.Errorf("staged = %v", got)
+		}
+		write(t, s, st, WriteStaged, add("tags", "a,b", " c "))
+		checkIn(t, s, co.Path)
+		want("tags", `["a", "b", "c"]`)
+	})
+}
+
 func TestRefusedFieldTypes(t *testing.T) {
 	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
@@ -343,7 +445,11 @@ func TestRefusedValues(t *testing.T) {
 			"outside the enum":       {set("status", "done"), "INVALID_VALUE", 2, []string{"draft", "accepted", "dropped"}, ""},
 			"outside the list":       {add("area", "cli", "api"), "INVALID_VALUE", 2, []string{"cli", "web"}, ""},
 			"not utf-8":              {set("summary", "\xff"), "INVALID_VALUE", 2, nil, ""},
-			"comma":                  {add("tags", "a,b"), "INVALID_VALUE", 2, nil, ""},
+			"one part outside":       {add("area", "cli,api"), "INVALID_VALUE", 2, []string{"cli", "web"}, ""},
+			"a tab in a part":        {add("tags", "a,b\tc"), "INVALID_VALUE", 2, nil, ""},
+			"a part not utf-8":       {add("tags", "a,\xff"), "INVALID_VALUE", 2, nil, ""},
+			"one part to nothing":    {add("related", "scratch:notes/other,scratch:notes/none"), "NOT_FOUND", 3, nil, ""},
+			"blank relation":         {add("related", " "), "INVALID_VALUE", 2, nil, "leave the empty item out"},
 			"tab":                    {add("tags", "a\tb"), "INVALID_VALUE", 2, nil, ""},
 			"carriage return":        {add("tags", "a\rb"), "INVALID_VALUE", 2, nil, ""},
 			"line feed":              {remove("tags", "a\nb"), "INVALID_VALUE", 2, nil, ""},
@@ -383,6 +489,15 @@ func TestRefusedValues(t *testing.T) {
 					t.Errorf("accepted = %v, fix = %q", p.ValidValues, p.Fix)
 				}
 			})
+		}
+		for want, op := range map[string]func() (Written, error){
+			`an item of tags cannot hold a tab or line break, as "a\tb" does`:           add("tags", "a\tb"),
+			`an item of aliases cannot hold a comma, tab, or line break, as "a,b" does`: tests["alias with a comma"].op,
+		} {
+			_, err := op()
+			if p := wantCode(t, err, "INVALID_VALUE", 2); p.Message != want {
+				t.Errorf("message = %q, want %q", p.Message, want)
+			}
 		}
 		s.unhook()
 		// The value outside the schema goes first, as a row that keeps it is refused.
@@ -1162,11 +1277,11 @@ func TestMetadataOfANewDocument(t *testing.T) {
 	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.metaStore(t, docformat.PolicyExclusive)
-		co, err := s.Create(t.Context(), "scratch:notes/new", FieldValue{"tags", "a"}, FieldValue{"status", "draft"}, FieldValue{"tags", "b"}, FieldValue{"related", "scratch:notes/plan"})
+		co, err := s.Create(t.Context(), "scratch:notes/new", FieldValue{"tags", "a,b"}, FieldValue{"status", "draft"}, FieldValue{"tags", "b, c"}, FieldValue{"related", "scratch:notes/plan, scratch:notes/other"},
+			FieldValue{"summary", "Working a ticket, start to finish"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		write(t, s, st, WriteStaged, s.set(t, co.ID, "summary", "new"))
 		write(t, s, st, WriteStaged, func() (Written, error) { return s.AddAliases(t.Context(), Input{Text: co.ID}, "old-1") })
 		write(t, s, st, WriteStaged, func() (Written, error) {
 			return s.Order(t.Context(), Input{Text: co.ID}, Place{Rank: RankBefore, Target: Input{Text: "scratch:notes/other"}})
@@ -1176,7 +1291,8 @@ func TestMetadataOfANewDocument(t *testing.T) {
 			t.Errorf("metadata = %+v", m)
 		}
 		checkIn(t, s, co.Path)
-		want := map[string]string{"order": `"a0V"`, "aliases": `["old-1"]`, "status": `"draft"`, "summary": `"new"`, "tags": `["a", "b"]`, "related": `["` + idA + `"]`}
+		want := map[string]string{"order": `"a0V"`, "aliases": `["old-1"]`, "status": `"draft"`, "summary": `"Working a ticket, start to finish"`,
+			"tags": `["a", "b", "c"]`, "related": `["` + idA + `", "` + idB + `"]`}
 		if got := fields(t, s, st, co.ID); !maps.Equal(got, want) {
 			t.Errorf("row = %v", got)
 		}
@@ -1209,6 +1325,7 @@ func TestCreateWithBodyAndMetadata(t *testing.T) {
 		}{
 			"bad value":          {[]FieldValue{{"tags", "a"}, {"status", "odd"}}, "INVALID_VALUE", 2},
 			"blank item":         {[]FieldValue{{"tags", "a"}, {"tags", " "}}, "INVALID_VALUE", 2},
+			"blank part":         {[]FieldValue{{"tags", "a,,b"}}, "INVALID_VALUE", 2},
 			"unknown field":      {[]FieldValue{{"owner", "a"}}, "INVALID_ARGUMENT", 2},
 			"order":              {[]FieldValue{{"order", "a1"}}, "INVALID_ARGUMENT", 2},
 			"scalar given twice": {[]FieldValue{{"status", "draft"}, {"status", "draft"}}, "INVALID_ARGUMENT", 2},

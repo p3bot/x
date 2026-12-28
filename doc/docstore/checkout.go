@@ -130,8 +130,8 @@ func (s *Stores) CheckoutConfig(ctx context.Context, store string) (Checkout, er
 // Create starts a checkout of a document that does not exist yet, at an exact
 // new address, holding a scaffold. Nothing is committed before its checkin, and
 // until then only its id names it. meta is its first metadata, read and checked
-// as MetaSet and MetaAdd do theirs before anything is made, and staged in the
-// checkout.
+// as MetaSet and MetaAdd do theirs before anything is made, so that a value for a
+// list or relation field is split at its commas, and staged in the checkout.
 func (s *Stores) Create(ctx context.Context, address string, meta ...FieldValue) (Checkout, error) {
 	res, err := s.resolveNew(ctx, address)
 	if err != nil {
@@ -142,10 +142,10 @@ func (s *Stores) Create(ctx context.Context, address string, meta ...FieldValue)
 }
 
 // CreateWithBody is Create with the whole document given, checked in at once, so
-// that one commit holds the body and the metadata. An empty body is
-// DOCUMENT_EMPTY, and starts no checkout. A checkin that is refused keeps the
-// checkout, and its error carries the CheckedIn with fault.WithResult, as
-// Checkin's does.
+// that one commit holds the body and the metadata, whose list and relation values
+// are split at their commas too. An empty body is DOCUMENT_EMPTY, and starts no
+// checkout. A checkin that is refused keeps the checkout, and its error carries
+// the CheckedIn with fault.WithResult, as Checkin's does.
 func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte, meta ...FieldValue) (CheckedIn, error) {
 	res, err := s.resolveNew(ctx, address)
 	if err != nil {

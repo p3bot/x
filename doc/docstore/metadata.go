@@ -459,19 +459,21 @@ func (s *Stores) MetaUnset(ctx context.Context, in Input, field string) (Written
 }
 
 // MetaAdd adds items to a list or relation field in one write, as MetaSet does.
-// A relation item is the exact address, id, or alias of a committed document,
-// and is kept as its id. A list item is kept without the whitespace around it,
-// and one that is then empty is INVALID_VALUE.
+// Each value is split at its commas, and each part, without the whitespace
+// around it, is an item. A part that is then empty is INVALID_VALUE, and nothing
+// is written. A relation item is the exact address, id, or alias of a committed
+// document, and is kept as its id.
 func (s *Stores) MetaAdd(ctx context.Context, in Input, field string, values ...string) (Written, error) {
 	return s.writeField(ctx, in, fieldWrite{op: opAdd, field: field, values: values})
 }
 
 // MetaRemove removes items from a list or relation field in one write, as
-// MetaSet does. An item the field holds is removed as it is, so a relation to a
-// document that is gone can be removed by its id, and a list item that is blank
-// or padded by its exact text. Any other is read as MetaAdd reads it, except
-// that a blank one given to a list field is refused only where the field has a
-// closed set of values.
+// MetaSet does. A value that is the exact text of an item the field holds removes
+// that item alone, even one that is blank or padded or holds a comma. Any other
+// is split as MetaAdd splits it, with an empty part refused. Each item is then
+// one the field holds, such as the id of a document that is gone, or is read as
+// MetaAdd reads it. A blank value with no comma, given to a list field, is
+// refused only where the field has a closed set of values.
 func (s *Stores) MetaRemove(ctx context.Context, in Input, field string, values ...string) (Written, error) {
 	return s.writeField(ctx, in, fieldWrite{op: opRemove, field: field, values: values})
 }
@@ -536,28 +538,9 @@ func (s *Stores) prepareField(ctx context.Context, rd *reading, label gitlock.Ar
 	if len(w.values) == 0 {
 		return nil, invalidArgument("no value is given to "+string(w.op), "give at least one value")
 	}
-	held := row[w.field].Items()
-	items := make([]string, len(w.values))
-	for i, value := range w.values {
-		items[i] = value
-		if w.op == opRemove && slices.ContainsFunc(held, docformat.StringValue(value).Equal) {
-			continue
-		}
-		if spec.Type == docformat.FieldRelation {
-			doc, err := s.reference(ctx, rd, Input{Text: value})
-			if err != nil {
-				return nil, err
-			}
-			items[i] = doc.ID
-			continue
-		}
-		items[i] = strings.TrimSpace(value)
-		if w.op == opAdd && items[i] == "" {
-			return nil, CodeInvalidValue.New(fmt.Sprintf("an item given to %s is empty", w.field), "leave the empty item out, or check the command that gives it")
-		}
-		if err := checkValues(docformat.Schema{spec}, w.field, docformat.StringListValue(items[i]), "give items the field accepts, each as one value"); err != nil {
-			return nil, err
-		}
+	items, err := s.fieldItems(ctx, rd, w, spec, row[w.field].Items())
+	if err != nil {
+		return nil, err
 	}
 	if w.op == opAdd {
 		return addItems(w.field, items), nil
@@ -569,6 +552,48 @@ func (s *Stores) prepareField(ctx context.Context, rd *reading, label gitlock.Ar
 		setField(row, w.field, docformat.ListValue(itemsBeyond(row[w.field], docformat.StringListValue(items...))...))
 		return nil
 	}, nil
+}
+
+// fieldItems returns the items that the values of an add or a remove name, as
+// the row keeps them. held is the items the field has now.
+func (s *Stores) fieldItems(ctx context.Context, rd *reading, w fieldWrite, spec docformat.FieldSpec, held []docformat.Value) ([]string, error) {
+	removes := func(item string) bool {
+		return w.op == opRemove && slices.ContainsFunc(held, docformat.StringValue(item).Equal)
+	}
+	var items []string
+	for _, value := range w.values {
+		// An item committed by hand can hold a comma, or be blank or padded.
+		if removes(value) {
+			items = append(items, value)
+			continue
+		}
+		parts := strings.Split(value, ",")
+		for _, part := range parts {
+			item := strings.TrimSpace(part)
+			if item == "" && (w.op == opAdd || len(parts) > 1) {
+				fix := "leave the empty item out, or check the command that gives it"
+				if len(parts) > 1 {
+					fix = "leave out the space after the comma or quote the list, and leave out any empty item"
+				}
+				return nil, CodeInvalidValue.New(fmt.Sprintf("an item given to %s is empty", w.field), fix)
+			}
+			switch {
+			case item != "" && removes(item):
+			case spec.Type == docformat.FieldRelation:
+				doc, err := s.reference(ctx, rd, Input{Text: item})
+				if err != nil {
+					return nil, err
+				}
+				item = doc.ID
+			default:
+				if err := checkValues(docformat.Schema{spec}, w.field, docformat.StringListValue(item), "give items the field accepts"); err != nil {
+					return nil, err
+				}
+			}
+			items = append(items, item)
+		}
+	}
+	return items, nil
 }
 
 // addItems adds the items that a list field lacks.
@@ -662,7 +687,12 @@ func checkValues(schema docformat.Schema, field string, v docformat.Value, fix s
 	first := violations[0]
 	message := fmt.Sprintf("%s does not accept %s", field, first.Value)
 	if first.Rule == docformat.RuleForbiddenCharacter {
-		message = fmt.Sprintf("an item of %s cannot hold a comma, tab, or line break, as %s does", field, first.Value)
+		// A comma splits a list field's value, so only an alias can hold one here.
+		forbidden := "tab or line break"
+		if text, _ := first.Value.Text(); strings.Contains(text, ",") {
+			forbidden = "comma, tab, or line break"
+		}
+		message = fmt.Sprintf("an item of %s cannot hold a %s, as %s does", field, forbidden, first.Value)
 	}
 	err := CodeInvalidValue.New(message, fix)
 	if len(first.Accepted) > 0 {
@@ -929,8 +959,9 @@ func (s *Stores) errGone(label string) error {
 		command(s.settings.Vocabulary.Get, "read "+label, arg(label))+" to confirm it is gone before running the command again")
 }
 
-// FieldValue is one initial value of a new document's metadata: the value of a
-// text or enum field, or one item of a list or relation field.
+// FieldValue is one initial value of a new document's metadata: the whole value
+// of a text or enum field, commas included, or items of a list or relation field,
+// separated by commas as MetaAdd takes them.
 type FieldValue struct{ Field, Value string }
 
 // initialRow checks the metadata given to a new document of st against the
