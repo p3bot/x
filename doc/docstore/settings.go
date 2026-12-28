@@ -161,8 +161,8 @@ type Vocabulary struct {
 	ConfigCheckout gitlock.Template
 	// StoreInit creates a local store, and takes its name.
 	StoreInit gitlock.Template
-	// StoreInitHosted creates a store in a hosted repository, and takes the
-	// repository as host/owner/repo.
+	// StoreInitHosted creates a store in a hosted repository, and takes its name,
+	// then the repository as host/owner/repo.
 	StoreInitHosted gitlock.Template
 	// StoreRegister takes a repository as host/owner/repo.
 	StoreRegister gitlock.Template
@@ -247,13 +247,13 @@ func (v Vocabulary) checkedOutFix() string {
 }
 
 // aliasNewFix is the fix of a new hosted store whose name is taken. t is the command
-// that adds the store, and label what it takes.
-func (v Vocabulary) aliasNewFix(t gitlock.Template, label string) string {
+// that adds the store, and args what it takes.
+func (v Vocabulary) aliasNewFix(t gitlock.Template, args ...gitlock.Arg) string {
 	if v.AliasFlag == "" {
 		return "give the new store an alias for this machine"
 	}
 	return "give the new store an alias for this machine: " +
-		command(t, "repeat the command with "+v.AliasFlag+" <alias>", arg(label), arg(v.AliasFlag), choice("<alias>"))
+		command(t, "repeat the command with "+v.AliasFlag+" <alias>", append(args, arg(v.AliasFlag), choice("<alias>"))...)
 }
 
 // localNameFix is the fix of a new local store whose name is taken. It offers no
@@ -322,8 +322,9 @@ func (v Vocabulary) clashAfterPushFix(reg registry, st Store) string {
 }
 
 func (v Vocabulary) noStoreFix(repo Repo) string {
-	return "ask the user whether to initialise a store there, since that pushes a commit to the default branch; only then " +
-		command(v.StoreInitHosted, "initialise a store in "+repo.String(), arg(repo.String()))
+	return "ask the user whether to initialise a store there, since that pushes a commit to the default branch, " +
+		"and what to name it, since the name never changes; only then " +
+		command(v.StoreInitHosted, "initialise a store in "+repo.String(), choice("<name>"), arg(repo.String()))
 }
 
 func (v Vocabulary) aliasOtherFix(store string) string {

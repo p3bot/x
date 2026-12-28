@@ -251,7 +251,7 @@ func (s *Stores) register(ctx context.Context, address, alias string) (_ Registe
 	}()
 	v := s.settings.Vocabulary
 	held, err = s.addHosted(ctx, st, func(reg registry) error {
-		return s.checkNew(reg, name, alias, v.aliasNewFix(v.StoreRegister, repo.String()))
+		return s.checkNew(reg, name, alias, v.aliasNewFix(v.StoreRegister, arg(repo.String())))
 	})
 	if held == (Store{}) {
 		return RegisteredStore{}, err
@@ -394,8 +394,7 @@ type NewHostedStore struct {
 	// Repo is the repository, as host/owner/repo or an HTTPS URL. It must exist,
 	// and may be empty.
 	Repo string
-	// Name is the store's canonical name, which never changes. Empty is the
-	// repository's owner in lower case.
+	// Name is the store's canonical name, which never changes.
 	Name string
 	// Alias is required when a registered store already has the name.
 	Alias string
@@ -429,9 +428,7 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 	if err != nil {
 		return CreatedStore{}, err
 	}
-	byDefault := strings.ToLower(repo.Owner)
-	name := cmp.Or(n.Name, byDefault)
-	config, err := newConfig(name, n.Alias, n.Schema)
+	config, err := newConfig(n.Name, n.Alias, n.Schema)
 	if err != nil {
 		return CreatedStore{}, err
 	}
@@ -443,14 +440,11 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 		return CreatedStore{}, errRegisteredRepo(repo, held)
 	}
 	v := s.settings.Vocabulary
-	aliasFix := v.aliasNewFix(v.StoreInitHosted, repo.String())
-	if name != byDefault {
-		aliasFix += ", with the name " + name + " again"
-	}
-	if err := s.checkNew(reg, name, n.Alias, aliasFix); err != nil {
+	aliasFix := v.aliasNewFix(v.StoreInitHosted, arg(n.Name), arg(repo.String()))
+	if err := s.checkNew(reg, n.Name, n.Alias, aliasFix); err != nil {
 		return CreatedStore{}, err
 	}
-	st, author, err := s.prepareNew(ctx, reg, Store{Name: name, Alias: n.Alias, Backend: BackendGitHub, Repo: repo})
+	st, author, err := s.prepareNew(ctx, reg, Store{Name: n.Name, Alias: n.Alias, Backend: BackendGitHub, Repo: repo})
 	if err != nil {
 		return CreatedStore{}, err
 	}
@@ -463,7 +457,7 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 	}
 	st.Repo = repo
 
-	if st.Key, err = s.makeRepoDir(reg, name); err != nil {
+	if st.Key, err = s.makeRepoDir(reg, n.Name); err != nil {
 		return CreatedStore{}, err
 	}
 	var held Store
@@ -489,7 +483,7 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 	var clashFix string
 	if err = first.record(ctx, out.Commit); err == nil {
 		held, err = s.addHosted(ctx, st, func(reg registry) error {
-			err := s.checkNew(reg, name, n.Alias, "")
+			err := s.checkNew(reg, n.Name, n.Alias, "")
 			if err != nil {
 				clashFix = v.clashAfterPushFix(reg, st)
 			}
@@ -609,7 +603,7 @@ func (f *firstCommit) attempt(ctx context.Context) (bool, error) {
 	}
 	return false, errUnresolved("the commit that creates the store in "+hosted.String(),
 		v.registerFix(hosted)+", or if that finds no store, "+
-			command(v.StoreInitHosted, "initialise the store", arg(hosted.String()))+" again",
+			command(v.StoreInitHosted, "initialise the store", arg(f.st.Name), arg(hosted.String()))+" again",
 		causeOf(res.Cause))
 }
 

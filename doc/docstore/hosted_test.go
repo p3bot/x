@@ -434,7 +434,7 @@ func TestRegisterWithoutAStore(t *testing.T) {
 			_, err := s.Register(t.Context(), hostedAddress, "")
 			p := wantCode(t, err, tc.code, tc.exit)
 			if !strings.Contains(p.Fix, "ask the user") || strings.Contains(p.Fix, "--local") ||
-				strings.Contains(p.Fix, "run kb store init "+hostedAddress) != (tc.code == "NO_STORE") {
+				strings.Contains(p.Fix, "run kb store init <name> "+hostedAddress) != (tc.code == "NO_STORE") {
 				t.Errorf("fix = %q", p.Fix)
 			}
 			if !reflect.DeepEqual(before, snapshot(t, s.layout)) {
@@ -576,7 +576,7 @@ func TestHostedTrace(t *testing.T) {
 			t.Errorf("event holds the token: %s", text)
 		}
 	})
-	if _, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress}); err != nil {
+	if _, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Forget(t.Context(), "owner"); err != nil {
@@ -605,7 +605,7 @@ func TestInitHosted(t *testing.T) {
 			if files != nil {
 				before = gittest.Run(t, fake.Dir(), "ls-tree", "-r", "main") + "\n"
 			}
-			created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: "https://github.com/owner/repo", Schema: schema})
+			created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: "https://github.com/owner/repo", Name: "owner", Schema: schema})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -650,7 +650,7 @@ func TestInitHostedReportsAPublicRepository(t *testing.T) {
 	fake.ReplyNext("GET "+fake.RepoPath(), gittest.Reply{
 		Status: 200, Body: `{"id":7,"node_id":"R_fake","name":"repo","owner":{"login":"owner"},"default_branch":"main","visibility":"public","private":false}`,
 	})
-	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	if err != nil || created.Visibility != githost.VisibilityPublic {
 		t.Errorf("created = %+v, %v; want a public store", created, err)
 	}
@@ -664,7 +664,7 @@ func TestHostedRepositoryWithoutItsDefaultBranch(t *testing.T) {
 	dev := hostHead(t, fake)
 	_, err := s.Register(t.Context(), hostedAddress, "")
 	wantCode(t, err, "NO_STORE", 3)
-	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +684,7 @@ func TestInitHostedWhoseBranchIsDeletedMeanwhile(t *testing.T) {
 		}
 		return call()
 	}})
-	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -700,7 +700,7 @@ func TestInitHostedWhereThereIsAnEntry(t *testing.T) {
 			fake, s := storelessRepo(t, tc.files, tc.link)
 			head, before := hostHead(t, fake), snapshot(t, s.layout)
 			_, registerErr := s.Register(t.Context(), hostedAddress, "")
-			_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+			_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 			if tc.code == "NO_STORE" {
 				if err != nil || hostHead(t, fake) == head {
 					t.Errorf("InitHosted = %v, want a store", err)
@@ -729,22 +729,19 @@ func TestInitHostedRefusals(t *testing.T) {
 		exit   int
 		fix    string
 	}{
-		"other host":     {code, NewHostedStore{Repo: "gitlab.com/o/r"}, nil, "INVALID_ARGUMENT", 2, "github.com"},
-		"bad name":       {code, NewHostedStore{Repo: hostedAddress, Name: "No"}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
-		"bad owner name": {code, NewHostedStore{Repo: "github.com/a_b/r"}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
-		"bad alias":      {code, NewHostedStore{Repo: hostedAddress, Alias: "No"}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
-		"bad schema":     {code, NewHostedStore{Repo: hostedAddress, Schema: docformat.Schema{{Name: "title", Type: "text"}}}, nil, "INVALID_ARGUMENT", 2, "schema"},
-		"no identity":    {code, NewHostedStore{Repo: hostedAddress}, noIdentity, "CONFIG_INVALID", 78, "stores.owner.author"},
-		"read-only here": {code, NewHostedStore{Repo: hostedAddress}, func(_ *testing.T, _ *gittest.FakeGitHub, s *Stores) {
+		"other host":  {code, NewHostedStore{Repo: "gitlab.com/o/r", Name: "owner"}, nil, "INVALID_ARGUMENT", 2, "github.com"},
+		"bad name":    {code, NewHostedStore{Repo: hostedAddress, Name: "No"}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
+		"no name":     {code, NewHostedStore{Repo: hostedAddress}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
+		"bad alias":   {code, NewHostedStore{Repo: hostedAddress, Name: "owner", Alias: "No"}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
+		"bad schema":  {code, NewHostedStore{Repo: hostedAddress, Name: "owner", Schema: docformat.Schema{{Name: "title", Type: "text"}}}, nil, "INVALID_ARGUMENT", 2, "schema"},
+		"no identity": {code, NewHostedStore{Repo: hostedAddress, Name: "owner"}, noIdentity, "CONFIG_INVALID", 78, "stores.owner.author"},
+		"read-only here": {code, NewHostedStore{Repo: hostedAddress, Name: "owner"}, func(_ *testing.T, _ *gittest.FakeGitHub, s *Stores) {
 			s.settings.Stores = map[string]StoreSettings{"owner": {ReadOnly: true}}
 		}, "READONLY", 4, "stores.owner.readonly false"},
-		"no token":       {code, NewHostedStore{Repo: hostedAddress}, func(_ *testing.T, _ *gittest.FakeGitHub, s *Stores) { s.gitHub.Env = githost.Env{} }, "UNAUTHENTICATED", 4, "GITHUB_TOKEN"},
-		"cannot be seen": {code, NewHostedStore{Repo: hostedAddress}, func(_ *testing.T, f *gittest.FakeGitHub, _ *Stores) { f.Hide() }, "NOT_FOUND", 3, "check the address " + hostedAddress},
-		"name taken":     {code, NewHostedStore{Repo: hostedAddress, Name: "other"}, nil, "CONFLICT", 5, "run kb store init " + hostedAddress + " --alias <alias>, with the name other"},
-		"default name taken": {code, NewHostedStore{Repo: hostedAddress}, func(t *testing.T, _ *gittest.FakeGitHub, s *Stores) {
-			initStore(t, s, "owner", "")
-		}, "CONFLICT", 5, "run kb store init " + hostedAddress + " --alias <alias>"},
-		"a store there": {map[string]string{configPath: "junk"}, NewHostedStore{Repo: hostedAddress}, nil, "CONFLICT", 5, "run kb store register " + hostedAddress},
+		"no token":       {code, NewHostedStore{Repo: hostedAddress, Name: "owner"}, func(_ *testing.T, _ *gittest.FakeGitHub, s *Stores) { s.gitHub.Env = githost.Env{} }, "UNAUTHENTICATED", 4, "GITHUB_TOKEN"},
+		"cannot be seen": {code, NewHostedStore{Repo: hostedAddress, Name: "owner"}, func(_ *testing.T, f *gittest.FakeGitHub, _ *Stores) { f.Hide() }, "NOT_FOUND", 3, "check the address " + hostedAddress},
+		"name taken":     {code, NewHostedStore{Repo: hostedAddress, Name: "other"}, nil, "CONFLICT", 5, "run kb store init other " + hostedAddress + " --alias <alias>"},
+		"a store there":  {map[string]string{configPath: "junk"}, NewHostedStore{Repo: hostedAddress, Name: "owner"}, nil, "CONFLICT", 5, "run kb store register " + hostedAddress},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake, s := hostedStores(t, tc.files)
@@ -795,7 +792,7 @@ func TestInitHostedThatLosesItsLease(t *testing.T) {
 				}
 				return call()
 			}})
-			created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+			created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -826,7 +823,7 @@ func TestInitHostedWhoseCommitIsBuiltOn(t *testing.T) {
 				commitTo(t, fake.Dir(), theirs)
 				return usage, errors.Join(err, errors.New("connection lost"))
 			}})
-			created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+			created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -851,7 +848,7 @@ func TestInitHostedBeatenToTheStore(t *testing.T) {
 		return call()
 	}})
 	before := hostedSnapshot(t, s.layout)
-	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	if p := wantCode(t, err, "CONFLICT", 5); !strings.Contains(p.Fix, "kb store register") {
 		t.Errorf("fix = %q", p.Fix)
 	}
@@ -869,7 +866,7 @@ func TestInitHostedContended(t *testing.T) {
 		commitTo(t, fake.Dir(), map[string]string{"main.go": fmt.Sprint(pushes)})
 		return call()
 	}})
-	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	if p := wantCode(t, err, "CONTENDED", 75); pushes != branchAttempts || !strings.Contains(p.Message, "store owner") {
 		t.Errorf("%d pushes, message = %q", pushes, p.Message)
 	}
@@ -888,10 +885,10 @@ func TestInitHostedUnresolved(t *testing.T) {
 		readRefs: func() error { return lost },
 	})
 	before := hostedSnapshot(t, s.layout)
-	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	p := wantCode(t, err, "UPSTREAM_ERROR", 75)
 	if !strings.Contains(p.Message, "may have") ||
-		p.Fix != "run kb store register "+hostedAddress+", or if that finds no store, run kb store init "+hostedAddress+" again" {
+		p.Fix != "run kb store register "+hostedAddress+", or if that finds no store, run kb store init owner "+hostedAddress+" again" {
 		t.Errorf("payload = %+v", p)
 	}
 	if !reflect.DeepEqual(before, hostedSnapshot(t, s.layout)) {
@@ -912,7 +909,7 @@ func TestInitHostedThatClashesAfterItsPush(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake, s := hostedStores(t, map[string]string{"main.go": "x"})
 			afterPush(s, func() { takeName(t, s, tc.name, tc.alias) })
-			_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+			_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 			p := wantCode(t, err, "CONFLICT", 5)
 			if !strings.Contains(p.Message, "the store now exists in "+hostedAddress) ||
 				!strings.HasSuffix(p.Fix, tc.fix) || strings.Contains(p.Fix, "kb store init") {
@@ -942,7 +939,7 @@ func TestInitHostedWhoseAliasIsTakenAfterItsPush(t *testing.T) {
 	t.Parallel()
 	_, s := hostedStores(t, map[string]string{"main.go": "x"})
 	afterPush(s, func() { takeName(t, s, "third", "mine") })
-	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Alias: "mine"})
+	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner", Alias: "mine"})
 	if p := wantCode(t, err, "CONFLICT", 5); !strings.HasSuffix(p.Fix, "run kb store register "+hostedAddress+" --alias <alias>") {
 		t.Errorf("fix = %q", p.Fix)
 	}
@@ -954,7 +951,7 @@ func TestInitHostedRegisteredByAnotherProcess(t *testing.T) {
 	theirs := storesOn(t, fake, s.layout, nil)
 	var other RegisteredStore
 	afterPush(s, func() { other = register(t, theirs, hostedAddress, "") })
-	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -974,7 +971,7 @@ func TestInitHostedInterruptedAfterItsPush(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	afterPush(s, cancel)
-	created, err := s.InitHosted(ctx, NewHostedStore{Repo: hostedAddress})
+	created, err := s.InitHosted(ctx, NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	if err != nil || ctx.Err() == nil {
 		t.Fatalf("InitHosted = %v, with the context at %v; want the init finished after the cancellation", err, ctx.Err())
 	}
@@ -995,7 +992,7 @@ func TestInitHostedInterruptedBeforeItsPush(t *testing.T) {
 		cancel()
 		return call()
 	}})
-	if _, err := s.InitHosted(ctx, NewHostedStore{Repo: hostedAddress}); !errors.Is(err, context.Canceled) {
+	if _, err := s.InitHosted(ctx, NewHostedStore{Repo: hostedAddress, Name: "owner"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("InitHosted = %v, want the cancellation", err)
 	}
 	if hostHead(t, fake) != head || !reflect.DeepEqual(before, hostedSnapshot(t, s.layout)) {
@@ -1021,7 +1018,7 @@ func TestInitHostedThatCannotReadTheRegistryAfterItsPush(t *testing.T) {
 	} {
 		_, s := hostedStores(t, map[string]string{"main.go": "x"})
 		afterPush(s, func() { tc.breakIt(s.layout) })
-		_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+		_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 		if p := wantCode(t, err, code, tc.exit); !strings.HasSuffix(p.Fix, tc.fix) || !strings.Contains(p.Message, "the store now exists in") {
 			t.Errorf("%s: fix = %q", code, p.Fix)
 		}
@@ -1035,7 +1032,7 @@ func TestHostedStoresReportAnUnsyncedRegistry(t *testing.T) {
 	t.Parallel()
 	_, s := hostedStores(t, map[string]string{"main.go": "x"})
 	unsyncedConfig(t, s)
-	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	wantResult(t, err, created)
 	if created.Store.Name != "owner" || !exists(t, created.Path) {
 		t.Errorf("InitHosted = %+v, want the registered store", created)
@@ -1075,7 +1072,7 @@ func TestRegisterAndInitOfACloneThatCannotBeWritten(t *testing.T) {
 	for name, run := range map[string]func(*Stores) error{
 		"register": func(s *Stores) error { _, err := s.Register(t.Context(), hostedAddress, ""); return err },
 		"init": func(s *Stores) error {
-			_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+			_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 			return err
 		},
 	} {
@@ -1111,7 +1108,7 @@ func TestHostedFixesWithoutAVocabulary(t *testing.T) {
 		t.Errorf("fix = %q", p.Fix)
 	}
 	afterPush(s, func() { takeName(t, s, "owner", "") })
-	_, err = s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress})
+	_, err = s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "owner"})
 	if p := wantCode(t, err, "CONFLICT", 5); p.Fix != "register "+hostedAddress+" with an alias for this machine that no store uses" {
 		t.Errorf("fix = %q", p.Fix)
 	}

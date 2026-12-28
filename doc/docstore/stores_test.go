@@ -28,7 +28,7 @@ func words(command string) gitlock.Template { return gitlock.Template{Words: str
 var kbVocabulary = Vocabulary{
 	Get: words("kb get"), Search: words("kb search"), List: words("kb list"), Checkouts: words("kb checkout"),
 	Checkin: words("kb checkin"), Discard: words("kb discard"), ConfigCheckout: words("kb store config checkout"),
-	StoreInit: words("kb store init --local"), StoreInitHosted: words("kb store init"), StoreRegister: words("kb store register"),
+	StoreInit: gitlock.Template{Words: []string{"kb", "store", "init"}, Flags: []string{"--local"}}, StoreInitHosted: words("kb store init"), StoreRegister: words("kb store register"),
 	StoreForget: words("kb store forget"), StoreAlias: words("kb store alias"), StoreList: words("kb store list"), ConfigSet: words("kb config set"),
 	Diff: words("kb diff"), LockRelease: gitlock.Template{Words: []string{"kb", "lock", "release"}, Flags: []string{"--force"}},
 	Checkout: words("kb checkout"), MetaGet: words("kb meta get"), MetaSet: words("kb meta set"), MetaUnset: words("kb meta unset"), MetaRemove: words("kb meta remove"), Reindex: words("kb reindex"), Order: gitlock.Template{Words: []string{"kb", "order"}, Flags: []string{"<position>"}},
@@ -148,7 +148,7 @@ func TestInitLocalNameClashFix(t *testing.T) {
 		want       string
 	}{
 		"full vocabulary": {kbVocabulary, "if the registered store is the one wanted, use it (run kb store list for the name that addresses it); " +
-			"otherwise choose another name and run kb store init --local <name>"},
+			"otherwise choose another name and run kb store init <name> --local"},
 		"zero vocabulary": {Vocabulary{}, "if the registered store is the one wanted, use it (list the registered stores for the name that addresses it); " +
 			"otherwise choose another name and create the store"},
 	} {
