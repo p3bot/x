@@ -1,6 +1,7 @@
 package docstore
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -195,6 +196,21 @@ func corruptIndex(t *testing.T, s *Stores, offset int64) {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sqlExec runs statement on the index file, which no Stores may have open.
+func sqlExec(t *testing.T, s *Stores, statement string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", s.layout.indexFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), statement); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 }

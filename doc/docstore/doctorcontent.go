@@ -27,6 +27,9 @@ type view struct {
 	irregular []treeFile
 	// ownerlessRows is the paths of the rows whose id no document has.
 	ownerlessRows []string
+	// misplacedRows is the rows that are not where their id puts them, by id, but
+	// for the ownerless ones.
+	misplacedRows map[string]misplacedRow
 	// addresses counts the documents at each address.
 	addresses map[string]int
 	// rows is the rows of the documents that have one, by id.
@@ -120,6 +123,13 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 	for _, p := range sortedKeys(t) {
 		if isRow(p) && !owned[rowID(p)] {
 			v.ownerlessRows = append(v.ownerlessRows, p)
+		}
+	}
+	v.misplacedRows = t.misplacedRows()
+	for _, id := range sortedKeys(v.misplacedRows) {
+		if !owned[id] {
+			v.ownerlessRows = append(v.ownerlessRows, v.misplacedRows[id].paths...)
+			delete(v.misplacedRows, id)
 		}
 	}
 	contents, err := r.contents(ctx, rows)
@@ -231,6 +241,9 @@ func (d *doctor) target(e *exam, f viewFile) (label string, first []string) {
 	if shared {
 		first = append(first, "settle the documents that share its id, as their own result says")
 	}
+	if m := e.view.misplacedRows[f.ID]; len(m.paths) > 0 && !m.held {
+		first = append(first, "move its metadata row, as its own result says")
+	}
 	return label, first
 }
 
@@ -334,8 +347,32 @@ func (d *doctor) checkOwnerlessRows(e *exam) []CheckResult {
 	for _, row := range e.view.ownerlessRows {
 		id := rowID(row)
 		out = append(out, warning(CheckOwnerlessRow, e.subject(id),
-			"the metadata row "+row+" belongs to no document: none in the store has the id "+id,
+			"the metadata row "+shown(row)+" belongs to no document: none in the store has the id "+id,
 			d.ownerlessFix(e, id, "the row")))
+	}
+	return out
+}
+
+// checkMisplacedRows warns of each row of a document that is not where its id
+// puts it, as in a store written before rows were kept by the start of their id.
+func (d *doctor) checkMisplacedRows(e *exam) []CheckResult {
+	var out []CheckResult
+	for _, id := range sortedKeys(e.view.misplacedRows) {
+		row, err := docformat.RowPath(id)
+		if err != nil {
+			continue
+		}
+		m, want := e.view.misplacedRows[id], docformat.StoreDir+"/"+row
+		for i, p := range m.paths {
+			fix := "ask the user to move it to " + want + " " + d.byGit(e)
+			// Of several with no row in place, the first is the one to move.
+			if m.held || i > 0 {
+				fix = "ask the user to add to " + want + " each field that only " + shown(docformat.StoreDir+"/"+p) +
+					" has, and then to remove that file, " + d.byGit(e)
+			}
+			out = append(out, warning(CheckMisplacedRow, e.subject(p),
+				"the metadata row of "+e.label(e.view.byID(id)[0])+" is not at "+want+", so nothing reads it", fix))
+		}
 	}
 	return out
 }
@@ -908,6 +945,8 @@ func (d *doctor) checkRows(e *exam) []CheckResult {
 		row, held := e.view.rows[f.ID]
 		code := CodeSchemaInvalid.String()
 		switch {
+		case !held && len(e.view.misplacedRows[f.ID].paths) > 0:
+			// Its own result has the row moved. A command would write a second one.
 		case !held:
 			label, first := d.target(e, f)
 			if e.holder(f.ID, f.path) != nil && e.sharesName(f) {

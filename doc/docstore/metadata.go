@@ -235,6 +235,14 @@ func (s *Stores) committedMetadata(ctx context.Context, doc Document, schema doc
 		if err != nil {
 			return err
 		}
+		again := "run the command again"
+		if doc.Store.hosted() {
+			// A read is served from the clone until a sync is due.
+			again = s.settings.Vocabulary.syncFix(doc.Store) + ", then " + again
+		}
+		if err := s.rowInPlace(doc.Store, t, doc.ID, documentLabel(doc), again); err != nil {
+			return err
+		}
 		file, err := docformat.RowPath(doc.ID)
 		if err != nil {
 			return fmt.Errorf("docstore: %w", err)
@@ -781,8 +789,10 @@ func (s *Stores) stageWrite(ctx context.Context, rd *reading, tgt target, w rowW
 			file = body.path
 		}
 		d.dir = storeDir(file)
-		_, err = s.writable(at.cfg, file, documentLabel(tgt.doc))
-		return err
+		if _, err = s.writable(at.cfg, file, documentLabel(tgt.doc)); err != nil {
+			return err
+		}
+		return s.rowInPlace(st, at.tree, rec.ID, documentLabel(tgt.doc), "run the command again")
 	}
 	// held brings the host's head into the clone, and runs read under the
 	// store's lock at it, once a hosted store's clone holds the row at the
@@ -898,6 +908,9 @@ func (s *Stores) commitWrite(ctx context.Context, rd *reading, tgt target, w row
 		if _, err := s.writable(at.cfg, doc.Path, label); err != nil {
 			return err
 		}
+		if err := s.rowInPlace(st, at.tree, doc.ID, label, "run the command again"); err != nil {
+			return err
+		}
 		schema = at.cfg.Schema
 		base, err = s.readRow(ctx, st, at.tree, doc.ID)
 		return err
@@ -916,6 +929,9 @@ func (s *Stores) commitWrite(ctx context.Context, rd *reading, tgt target, w row
 		}
 		policy, err := s.writable(at.cfg, body.path, label)
 		if err != nil {
+			return writePlan{}, err
+		}
+		if err := s.rowInPlace(st, at.tree, doc.ID, label, "run the command again"); err != nil {
 			return writePlan{}, err
 		}
 		head, err := s.readRow(ctx, st, at.tree, doc.ID)

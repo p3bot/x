@@ -41,6 +41,10 @@ func stateMigrations() []migration {
 		// a binary of version 3 would drop from a record it saves. A record with
 		// none keeps none, since a hosted clone can lack the row they come from.
 		func(context.Context, Layout) error { return nil },
+		// Version 5 names a row's directory by the first two characters of its id.
+		// A binary of version 4 looks for rows elsewhere, and so would index every
+		// document without its metadata.
+		func(context.Context, Layout) error { return nil },
 	}
 }
 

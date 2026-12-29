@@ -1,6 +1,6 @@
 // Package docformat is the .docstore/ format with no I/O: id and ckid
 // minting, document and attachment filenames and the classification of any
-// path under .docstore/, the .meta row shard, rows as CUE data with their
+// path under .docstore/, the path of a row file, rows as CUE data with their
 // validation against a schema, and decoding of config.cue with policy
 // resolution.
 //
@@ -10,8 +10,6 @@
 package docformat
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -79,18 +77,12 @@ func draw(r io.Reader, alphabet string) (byte, error) {
 	}
 }
 
-// Shard returns the .meta shard of id: the first two hex characters of the
-// SHA-256 of id.
-func Shard(id string) string {
-	sum := sha256.Sum256([]byte(id))
-	return hex.EncodeToString(sum[:1])
-}
-
-// RowPath returns the path of id's row file, .meta/<shard>/<id>.cue. An id
-// that fails docaddress.IsID is ErrInvalidID.
+// RowPath returns the path of id's row file, .meta/<dir>/<id>.cue, where dir is
+// the first two characters of id: ids are random, so they spread the rows. An
+// id that fails docaddress.IsID is ErrInvalidID.
 func RowPath(id string) (string, error) {
 	if !docaddress.IsID(id) {
 		return "", fmt.Errorf("row path: %w: %q", ErrInvalidID, id)
 	}
-	return path.Join(MetaDir, Shard(id), id+".cue"), nil
+	return path.Join(MetaDir, id[:2], id+".cue"), nil
 }

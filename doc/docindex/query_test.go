@@ -61,7 +61,7 @@ func TestContentWrittenOutsideKbNeverFailsABuild(t *testing.T) {
 		rowPath(t, idD):                broken,
 		"stray.txt":                    "ownerless",
 		idE + "-wrong.txt":             "invalid",
-		".meta/00/" + idA + ".cue":     `status: "wrong shard"`,
+		".meta/bf/" + idA + ".cue":     `status: "at its SHA-256 path"`,
 		".other/" + idB + "-hidden.md": "hidden",
 	})
 	x := built(t, alpha, head, r)
@@ -76,6 +76,11 @@ func TestContentWrittenOutsideKbNeverFailsABuild(t *testing.T) {
 
 	docs, err = x.ByID(ctx, stores, idA)
 	assertPaths(t, "two files of one id", docs, err, idA+"-twin.md", "copies/"+idA+"-twin.md")
+	for _, d := range docs {
+		if d.Row != nil || d.RowError != "" {
+			t.Errorf("%s: row = %v, error = %q, want neither from a row at another path", d.Path, d.Row, d.RowError)
+		}
+	}
 	docs, err = x.ByAddress(ctx, stores, "notes/same")
 	assertPaths(t, "two files of one address", docs, err, "notes/"+idB+"-same.md", "notes/"+idC+"-same.md")
 

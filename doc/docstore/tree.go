@@ -102,6 +102,54 @@ func isRow(p string) bool {
 	return err == nil && row == p
 }
 
+// misplacedRow is the row files of one id that are not where its row is kept, so
+// that no read sees them.
+type misplacedRow struct {
+	paths []string
+	// held reports that the id also has a row where it is kept.
+	held bool
+}
+
+// misplacedRows returns the misplaced row files, by id. It needs no blob, so a
+// hosted clone can lack them.
+func (t tree) misplacedRows() map[string]misplacedRow {
+	out := map[string]misplacedRow{}
+	for _, p := range sortedKeys(t) {
+		id, isCue := strings.CutSuffix(path.Base(p), ".cue")
+		if !isCue || !strings.HasPrefix(p, docformat.MetaDir+"/") {
+			continue
+		}
+		row, err := docformat.RowPath(id)
+		if err != nil || row == p {
+			continue
+		}
+		m := out[id]
+		m.paths = append(m.paths, p)
+		_, m.held = t[row]
+		out[id] = m
+	}
+	return out
+}
+
+// rowInPlace refuses to go on when the only row of document id in the tree is
+// misplaced: a read would show the document without its metadata, and a write
+// would start a second row. A read or a write of metadata asks it of the head
+// alone, since the row base of a checkout can be older than the move that
+// corrects this. again is what to do after that move.
+func (s *Stores) rowInPlace(st Store, t tree, id, label, again string) error {
+	m := t.misplacedRows()[id]
+	if len(m.paths) == 0 || m.held {
+		return nil
+	}
+	row, err := docformat.RowPath(id)
+	if err != nil {
+		return fmt.Errorf("docstore: %w", err)
+	}
+	at, want := shown(docformat.StoreDir+"/"+m.paths[0]), docformat.StoreDir+"/"+row
+	return CodeSchemaInvalid.New(fmt.Sprintf("the metadata of %s is at %s, where it is not read, and not at %s", label, at, want),
+		"ask the user to move "+at+" to "+want+" "+s.byGit(st)+", then "+again)
+}
+
 // attachments returns the attachments of doc by filename, as files does.
 func (t tree) attachments(doc Document) fileSet {
 	set := t.files(record{Kind: kindDocument, ID: doc.ID, Path: doc.Path})

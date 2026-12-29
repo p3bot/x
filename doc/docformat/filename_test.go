@@ -48,7 +48,7 @@ func TestClassify(t *testing.T) {
 		want docformat.Classification
 	}{
 		{"config.cue", docformat.Classification{Class: docformat.ClassNotContent}},
-		{".meta/64/sv9qk2m7xp.cue", docformat.Classification{Class: docformat.ClassNotContent}},
+		{".meta/sv/sv9qk2m7xp.cue", docformat.Classification{Class: docformat.ClassNotContent}},
 		{"notes/.drafts/sv9qk2m7xp-store.md", docformat.Classification{Class: docformat.ClassNotContent}},
 		{
 			"notes/./sv9qk2m7xp-store.md",

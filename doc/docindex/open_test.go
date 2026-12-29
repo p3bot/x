@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -311,7 +312,7 @@ func TestOpenUnderAWriteLockDiscardsNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			if x == nil {
-				exec(t, path, `PRAGMA user_version=1`)
+				exec(t, path, fmt.Sprintf(`PRAGMA user_version=%d`, SchemaVersion))
 				x = openIndex(t, path)
 			} else {
 				defer func() { _ = x.Close() }()

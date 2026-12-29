@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/doc/docindex"
 	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/git/githost"
@@ -46,6 +48,27 @@ func TestRecoversACorruptIndex(t *testing.T) {
 					t.Errorf("search after a reindex = %+v, %v", page, err)
 				}
 			})
+		}
+	})
+}
+
+// An index of schema version 1 found rows by another rule for their path, and
+// its head has not moved, so only the version tells that its rows are wrong.
+func TestAnIndexOfAnOlderSchemaIsRebuiltByARead(t *testing.T) {
+	t.Parallel()
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s, _ := b.metaStore(t, docformat.PolicyExclusive)
+		want := metaGet(t, s, idA).Document.Row
+		if len(want) == 0 {
+			t.Fatal("the fixture has no row")
+		}
+		sqlExec(t, s, `DELETE FROM rows; PRAGMA user_version=1`)
+		writeFile(t, s.layout.versionFile(), "4\n")
+		if got := metaGet(t, s, idA).Document.Row; !reflect.DeepEqual(got, want) {
+			t.Errorf("row = %v, want %v", got, want)
+		}
+		if v, err := s.stateVersion(t.Context()); err != nil || v != 5 {
+			t.Errorf("state version = %d, %v; want 5", v, err)
 		}
 	})
 }

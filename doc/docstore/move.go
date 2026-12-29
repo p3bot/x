@@ -119,6 +119,9 @@ func (s *Stores) move(ctx context.Context, rd *reading, tgt target, dest Resolut
 		if !moves && place == nil {
 			return p, nil
 		}
+		if err := s.rowInPlace(st, at.tree, doc.ID, label, "run the command again"); err != nil {
+			return writePlan{}, err
+		}
 		row, err := s.readRow(ctx, st, at.tree, doc.ID)
 		if err != nil {
 			return writePlan{}, err

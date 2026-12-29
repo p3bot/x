@@ -47,6 +47,9 @@ const (
 	CheckInterruptedMove = "INTERRUPTED_MOVE"
 	// CheckMisplacedAttachment: an attachment is not beside its document.
 	CheckMisplacedAttachment = "MISPLACED_ATTACHMENT"
+	// CheckMisplacedRow: a metadata row of a document is not where its id puts
+	// it, so nothing reads it.
+	CheckMisplacedRow = "MISPLACED_ROW"
 	// CheckRowMissing: a document with an id has no metadata row.
 	CheckRowMissing = "ROW_MISSING"
 	// CheckUndeclaredField: a document's metadata holds a value whose field the
@@ -491,6 +494,10 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 	}
 	if e.configErr != nil {
 		out = append(out, d.badConfig(e))
+	}
+	if e.view != nil {
+		// It judges paths alone, so a clone that lacks content does not stop it.
+		out = append(out, d.checkMisplacedRows(e)...)
 	}
 	if e.view != nil && !e.partial {
 		out = append(out, d.checkFiles(e)...)

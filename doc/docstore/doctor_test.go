@@ -2,7 +2,6 @@ package docstore
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -803,19 +802,6 @@ func TestDoctorRegistry(t *testing.T) {
 
 func TestDoctorIndex(t *testing.T) {
 	t.Parallel()
-	sqlExec := func(t *testing.T, s *Stores, statement string) {
-		t.Helper()
-		db, err := sql.Open("sqlite", s.layout.indexFile())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.ExecContext(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for name, change := range map[string]func(*testing.T, *Stores){
 		"not a database":      func(t *testing.T, s *Stores) { corruptIndex(t, s, 0) },
 		"found by the check":  func(t *testing.T, s *Stores) { sqlExec(t, s, `DELETE FROM fts_data WHERE id > 10`) },

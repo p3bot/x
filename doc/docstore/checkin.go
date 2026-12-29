@@ -580,6 +580,9 @@ func (c *committer) buildDocument(ctx context.Context, head string) (string, err
 // staged row is first moved onto head, where the next checkin applies it.
 func (c *committer) mergeStaged(ctx context.Context, head string, t tree) (docformat.Row, error) {
 	s, co := c.stores, c.co
+	if err := s.rowInPlace(co.st, t, co.rec.ID, co.label(), s.settings.Vocabulary.againFix()); err != nil {
+		return nil, err
+	}
 	base, staged, err := s.stagedRows(ctx, co.st, co.rec)
 	if err != nil {
 		return nil, err

@@ -31,10 +31,11 @@ func writeNewerState(t *testing.T, s *Stores) {
 
 // A failure means the index schema changed: add a step to stateMigrations and
 // raise both numbers here. Version 2 added the sync records, version 3 the
-// repository ids of hosted stores, and version 4 the names of staged fields.
+// repository ids of hosted stores, version 4 the names of staged fields, and
+// version 5 the row directories named by id.
 func TestStateVersionCoversTheIndexSchema(t *testing.T) {
 	t.Parallel()
-	const state, schema = 4, 1
+	const state, schema = 5, 2
 	if got := len(stateMigrations()) + 1; got != state || docindex.SchemaVersion != schema {
 		t.Errorf("state version %d with index schema %d, want the pair %d and %d", got, docindex.SchemaVersion, state, schema)
 	}
@@ -72,7 +73,7 @@ func TestNewerStateIsRefusedUntouched(t *testing.T) {
 		"sync":               func() error { _, err := s.Sync(ctx); return err },
 	} {
 		p := wantCode(t, op(), "UPGRADE_REQUIRED", 78)
-		if detail(p, "state_version") != "7" || detail(p, "supported_version") != "4" {
+		if detail(p, "state_version") != "7" || detail(p, "supported_version") != "5" {
 			t.Errorf("%s: details = %v", name, p.Details)
 		}
 		if after := snapshot(t, s.layout); !maps.Equal(before, after) {

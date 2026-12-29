@@ -89,35 +89,19 @@ func TestMintReadError(t *testing.T) {
 	}
 }
 
-func TestShardAndRowPath(t *testing.T) {
-	// printf %s <id> | sha256sum
-	tests := []struct{ id, shard string }{
-		{"sv9qk2m7xp", "64"},
-		{"hm4tq8wz3k", "82"},
-		{"kd7wm3pq2x", "da"},
-	}
-	for _, tt := range tests {
-		if got := docformat.Shard(tt.id); got != tt.shard {
-			t.Errorf("Shard(%q) = %q, want %q", tt.id, got, tt.shard)
-		}
-		got, err := docformat.RowPath(tt.id)
-		if err != nil {
-			t.Fatalf("RowPath(%q): %v", tt.id, err)
-		}
-		if want := ".meta/" + tt.shard + "/" + tt.id + ".cue"; got != want {
-			t.Errorf("RowPath(%q) = %q, want %q", tt.id, got, want)
+func TestRowPath(t *testing.T) {
+	for id, want := range map[string]string{
+		"sv9qk2m7xp": ".meta/sv/sv9qk2m7xp.cue",
+		"hm4tq8wz3k": ".meta/hm/hm4tq8wz3k.cue",
+		"z6dypgmqyz": ".meta/z6/z6dypgmqyz.cue",
+	} {
+		if got, err := docformat.RowPath(id); err != nil || got != want {
+			t.Errorf("RowPath(%q) = %q, %v; want %q", id, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "../escape1", "SV9QK2M7XP", "sv9qk2m7x", "9v9qk2m7xp"} {
+	for _, bad := range []string{"", "s", "../escape1", "SV9QK2M7XP", "sv9qk2m7x", "9v9qk2m7xp"} {
 		if _, err := docformat.RowPath(bad); !errors.Is(err, docformat.ErrInvalidID) {
 			t.Errorf("RowPath(%q) err = %v, want ErrInvalidID", bad, err)
 		}
-	}
-}
-
-func TestShardKnownValue(t *testing.T) {
-	// printf %s abc | sha256sum starts ba7816bf.
-	if got := docformat.Shard("abc"); got != "ba" {
-		t.Fatalf("Shard(abc) = %q, want ba", got)
 	}
 }
