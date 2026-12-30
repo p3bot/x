@@ -2,14 +2,15 @@ package skill_test
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/skill"
 )
 
@@ -134,6 +135,19 @@ func TestListOmitsForeignCopies(t *testing.T) {
 	}
 }
 
+// requireNoAccess checks that err is the coded permission error for path.
+func requireNoAccess(t *testing.T, op string, err error, path string) {
+	t.Helper()
+	var pathErr *fs.PathError
+	if !errors.Is(err, skill.ErrNoAccess) || !errors.Is(err, fs.ErrPermission) || !errors.As(err, &pathErr) || pathErr.Path != path {
+		t.Fatalf("%s error = %v, want ErrNoAccess for %s", op, err, path)
+	}
+	p := fault.Payload(err)
+	if p.Code != fault.CodePermissionDenied.String() || p.Exit() != fault.ExitPermission || !strings.Contains(p.Message, path) || p.Fix == "" {
+		t.Errorf("%s payload = %+v, want PERMISSION_DENIED naming %s, with a fix", op, p, path)
+	}
+}
+
 func TestListReportsUninspectableDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory modes do not refuse reads on Windows")
@@ -149,14 +163,15 @@ func TestListReportsUninspectableDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	got, err := newSkill(t).List(env, skill.Global)
-	if !errors.Is(err, os.ErrPermission) {
-		t.Errorf("List = %+v, %v; want an error matching os.ErrPermission", got, err)
+	if len(got) != 0 {
+		t.Errorf("List = %+v, want no copies", got)
 	}
+	requireNoAccess(t, "List", err, dir)
 }
 
-// An unreadable SKILL.md reaches the caller as the raw *fs.PathError from every
-// operation, with no package-internal wrapper around it.
-func TestUnreadableCopyErrorIsRaw(t *testing.T) {
+// An unreadable SKILL.md is ErrNoAccess from List and Uninstall, and still
+// matches the file system's own error.
+func TestUnreadableCopyIsNoAccess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file modes do not refuse reads on Windows")
 	}
@@ -171,8 +186,6 @@ func TestUnreadableCopyErrorIsRaw(t *testing.T) {
 	_, listErr := s.List(env, skill.Global)
 	_, uninstallErr := s.Uninstall(env, skill.Global, nil)
 	for name, err := range map[string]error{"List": listErr, "Uninstall": uninstallErr} {
-		if !errors.Is(err, fs.ErrPermission) || fmt.Sprintf("%T", err) != "*fs.PathError" {
-			t.Errorf("%s error = %#v, want a bare *fs.PathError", name, err)
-		}
+		requireNoAccess(t, name, err, file)
 	}
 }

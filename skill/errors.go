@@ -3,6 +3,7 @@ package skill
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 
 	"github.com/p3bot/x/skill/catalog"
@@ -29,9 +30,13 @@ var (
 	// ErrForeignCopy is a copy at a skills root that the skill does not own,
 	// which install refuses to replace. Code CONFLICT.
 	ErrForeignCopy = errors.New("existing copy is not this skill")
+	// ErrNoAccess is a skill directory or SKILL.md that the system refuses to
+	// read or remove, so whether a copy is there, or whose it is, may be
+	// unknown. Code PERMISSION_DENIED.
+	ErrNoAccess = errors.New("no access to a skill directory")
 )
 
-// joinErrors returns nil for no errors, a lone error unchanged, and several
+// joinErrors returns nil for no errors, a lone error as it is, and several
 // joined.
 func joinErrors(errs []error) error {
 	if len(errs) == 1 {
@@ -47,9 +52,13 @@ const (
 	codeNoSkillsRoot    = "NO_SKILLS_ROOT"
 	codeNoAgents        = "NO_AGENTS"
 	codeConflict        = "CONFLICT"
+	codeNoAccess        = "PERMISSION_DENIED"
 )
 
-const conflictFix = "inspect the copy named in the message, remove it if unwanted, and rerun"
+const (
+	conflictFix = "inspect the copy named in the message, remove it if unwanted, and rerun"
+	noAccessFix = "give your user access to each path named in the message and the directories above it, then rerun"
+)
 
 // operation names the skill subcommand a call serves, for fixes that repeat it.
 type operation string
@@ -154,5 +163,20 @@ func errForeignCopy(path, reason string) error {
 		code:     codeConflict,
 		message:  fmt.Sprintf("foreign copy at %s: %s", path, reason),
 		fix:      conflictFix,
+	}
+}
+
+// accessErr makes a permission failure ErrNoAccess and returns any other error
+// unchanged.
+func accessErr(err error) error {
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	return &codedError{
+		sentinel: ErrNoAccess,
+		code:     codeNoAccess,
+		message:  "no access to a skill directory: " + err.Error(),
+		fix:      noAccessFix,
+		cause:    err,
 	}
 }

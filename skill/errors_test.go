@@ -3,6 +3,7 @@ package skill_test
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
@@ -92,26 +93,28 @@ func TestAgentSelectionErrors(t *testing.T) {
 	}
 }
 
+// Only a refused permission is coded: another I/O error, here a symbolic link
+// loop, reaches the caller unchanged.
 func TestOtherErrorsPassThrough(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("directory modes do not refuse reads on Windows")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory modes")
+		t.Skip("symbolic links need a privilege on Windows")
 	}
 	env := newEnv(t, "claude-code")
-	dir := home(env, ".claude/skills/tk")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	root := home(env, ".claude/skills")
+	dir := filepath.Join(root, "tk")
+	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o000); err != nil {
+	if err := os.Symlink(root, root); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	_, err := newSkill(t).Uninstall(env, skill.Global, nil)
 	var pathErr *os.PathError
 	if !errors.As(err, &pathErr) || pathErr.Path != dir {
 		t.Fatalf("Uninstall error = %v, want the *os.PathError for %s", err, dir)
+	}
+	if errors.Is(err, skill.ErrNoAccess) {
+		t.Errorf("error %v is ErrNoAccess, want it unchanged", err)
 	}
 	if code := fault.Payload(err).Code; code != fault.CodeUnknown.String() {
 		t.Errorf("code = %q, want %q", code, fault.CodeUnknown)

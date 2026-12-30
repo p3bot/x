@@ -22,7 +22,8 @@ import (
 //
 // Every root is checked before any is written, so a foreign copy at any root
 // fails with ErrForeignCopy and writes nothing. A failure while writing
-// returns the paths already written with the error.
+// returns the paths already written with the error. A SKILL.md that permission
+// refuses to read fails with ErrNoAccess, also before any write.
 //
 // It returns ErrNoSkillsRoot when env lacks the directory loc's roots start from.
 func (s Skill) Install(env catalog.Env, loc Location, agents []string) ([]string, error) {
@@ -75,8 +76,8 @@ func (s Skill) Install(env catalog.Env, loc Location, agents []string) ([]string
 }
 
 // rootErr makes a refused write at root ErrNoSkillsRoot and returns any other
-// error unchanged. Windows reports neither error, so there a refused write
-// stays an ordinary I/O error.
+// error unchanged. Windows reports a read-only volume as neither, so there that
+// refusal stays an ordinary I/O error.
 func (s Skill) rootErr(root string, err error) error {
 	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) {
 		return s.errNoSkillsRoot(fmt.Sprintf("skills root %s refuses writes: %v", root, err), err)
@@ -87,13 +88,13 @@ func (s Skill) rootErr(root string, err error) error {
 // checkReplaceable returns ErrForeignCopy when root holds a copy install must
 // not replace, and nil when there is no copy or an owned one. A directory that
 // cannot be read for permission means the root refuses writes and is
-// ErrNoSkillsRoot; a SKILL.md that cannot be read is returned unchanged,
+// ErrNoSkillsRoot; a SKILL.md that cannot be read for permission is ErrNoAccess,
 // because nothing is known about whose copy it is.
 func (s Skill) checkReplaceable(root string) error {
 	st, err := s.inspect(filepath.Join(root, s.id))
 	switch {
 	case err != nil && st.unreadable:
-		return err
+		return accessErr(err)
 	case err != nil:
 		return s.rootErr(root, err)
 	}

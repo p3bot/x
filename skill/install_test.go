@@ -2,7 +2,6 @@ package skill_test
 
 import (
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -261,7 +260,7 @@ func TestInstallSymlinkedSkillDirIsForeign(t *testing.T) {
 	}
 }
 
-func TestInstallUnreadableSkillFilePassesThrough(t *testing.T) {
+func TestInstallUnreadableSkillFileIsNoAccess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file modes do not refuse reads on Windows")
 	}
@@ -275,18 +274,9 @@ func TestInstallUnreadableSkillFilePassesThrough(t *testing.T) {
 	writeFile(t, file, testText, 0o000)
 	t.Cleanup(func() { _ = os.Chmod(file, 0o644) })
 	written, err := newSkill(t).Install(env, skill.Global, nil)
-	var pathErr *fs.PathError
-	if !errors.As(err, &pathErr) || pathErr.Path != file {
-		t.Fatalf("error = %v, want the *fs.PathError for %s", err, file)
-	}
-	if !errors.Is(err, os.ErrPermission) {
-		t.Errorf("error %v does not match os.ErrPermission", err)
-	}
+	requireNoAccess(t, "Install", err, file)
 	if errors.Is(err, skill.ErrNoSkillsRoot) {
-		t.Errorf("error %v is ErrNoSkillsRoot, want it unchanged", err)
-	}
-	if p := fault.Payload(err); p.Code != "UNKNOWN" {
-		t.Errorf("code = %q, want UNKNOWN", p.Code)
+		t.Errorf("error %v is ErrNoSkillsRoot, want only ErrNoAccess", err)
 	}
 	if written != nil {
 		t.Errorf("written = %q, want nil", written)

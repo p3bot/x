@@ -45,9 +45,10 @@ type Removal struct {
 // directory, so it holds when the two reach it by different paths, as through a
 // symbolic link.
 //
-// An I/O error at one root does not stop the others: Uninstall returns the
-// other roots' removals with the error, or several errors joined. A copy whose
-// directory cannot be removed keeps its SKILL.md, so uninstall can be retried.
+// An I/O error at one root, ErrNoAccess when permission is refused, does not
+// stop the others: Uninstall returns the other roots' removals with the error,
+// or several errors joined. A copy whose directory cannot be removed keeps its
+// SKILL.md, so uninstall can be retried.
 //
 // It returns ErrNoSkillsRoot when env lacks the directory loc's roots start from.
 func (s Skill) Uninstall(env catalog.Env, loc Location, agents []string) ([]Removal, error) {
@@ -95,7 +96,7 @@ func (s Skill) Uninstall(env catalog.Env, loc Location, agents []string) ([]Remo
 			if _, err := os.Lstat(dir); err == nil {
 				r = Removal{Outcome: Kept, Dir: dir, Reason: "claimed by " + strings.Join(claimants, ",")}
 			} else if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-				errs = append(errs, err)
+				errs = append(errs, accessErr(err))
 				continue
 			}
 			out = append(out, r)
@@ -108,7 +109,7 @@ func (s Skill) Uninstall(env catalog.Env, loc Location, agents []string) ([]Remo
 			distinct = append(distinct, root)
 			st, err := s.inspectExisting(dir)
 			if err != nil {
-				errs = append(errs, err)
+				errs = append(errs, accessErr(err))
 				continue
 			}
 			if st.kind != ownedCopy {
@@ -117,7 +118,7 @@ func (s Skill) Uninstall(env catalog.Env, loc Location, agents []string) ([]Remo
 		}
 		r, err := s.removeOwned(dir)
 		if err != nil {
-			errs = append(errs, err)
+			errs = append(errs, accessErr(err))
 			continue
 		}
 		out = append(out, r)

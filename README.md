@@ -32,7 +32,7 @@ skill packages:
 
 | Package | What it provides |
 | --- | --- |
-| `skill` | A CLI's agent skill built from its embedded `SKILL.md`: install into, list, and uninstall from agent skills roots, touching only copies the CLI owns, with coded errors (`AGENT_UNKNOWN`, `NO_SKILLS_CONCEPT`, `NO_SKILLS_ROOT`, `NO_AGENTS`, `CONFLICT`) |
+| `skill` | A CLI's agent skill built from its embedded `SKILL.md`: install into, list, and uninstall from agent skills roots, touching only copies the CLI owns, with coded errors (`AGENT_UNKNOWN`, `NO_SKILLS_CONCEPT`, `NO_SKILLS_ROOT`, `NO_AGENTS`, `CONFLICT`, `PERMISSION_DENIED`) |
 | `skill/catalog` | The known AI coding agents (binary, config directories, skills roots, providers) from an embedded `agents.json`, and detection of which are installed with their paths resolved |
 
 The catalog is `skill/catalog/agents.json`, edited by hand and validated by the package tests. It needs no network, no CUE, and no first-run fetch. While start still reads the agentdex registry catalog, `agents.json` is frozen: it must stay equivalent to agentdex's `catalog/agents.cue`, and neither file is edited.
@@ -157,6 +157,8 @@ A CLI's skill commands are thin calls into `skill`. Its errors already carry the
 With no agents named, `Install` targets the installed agents. `List` and `Uninstall` also cover every other catalog agent's roots, because a copy outlives its agent's binary and an agent can be installed but not on `PATH`. A `Copy` with no `Agents` is one that no installed agent claims; print it with an empty agents column.
 
 `List` and `Uninstall` carry on past a skills directory they cannot read or change, and return what they found or did together with the error, or several errors joined. Print the results before you return the error, as the `Install` example below does.
+
+A refused permission is `PERMISSION_DENIED`, except where `Install` cannot read or write a skills directory, which is `NO_SKILLS_ROOT`. `Install` returns `PERMISSION_DENIED` only for a `SKILL.md` it cannot read, and then writes nothing.
 
 ```go
 //go:embed skill.md

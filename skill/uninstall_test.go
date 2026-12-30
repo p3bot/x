@@ -7,8 +7,10 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/skill"
 )
 
@@ -402,10 +404,7 @@ func TestUninstallReadOnlyRootKeepsCopyForRetry(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(root, 0o755) })
 	s := newSkill(t)
 	got, err := s.Uninstall(env, skill.Global, nil)
-	var pathErr *os.PathError
-	if !errors.As(err, &pathErr) || pathErr.Path != dir || !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("Uninstall error = %v, want the permission error for %s", err, dir)
-	}
+	requireNoAccess(t, "Uninstall", err, dir)
 	if len(got) != 0 {
 		t.Errorf("Uninstall = %+v, want no removals", got)
 	}
@@ -522,23 +521,49 @@ func TestUnreadableRootDoesNotStopOthers(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
 
 	copies, err := s.List(env, skill.Global)
-	if !errors.Is(err, os.ErrPermission) {
-		t.Errorf("List error = %v, want permission denied", err)
-	}
+	requireNoAccess(t, "List", err, filepath.Join(blocked, "skills", "tk"))
 	wantCopies := []skill.Copy{{Path: written[0], Agents: []string{"claude-code"}}, {Path: written[1]}}
 	if !reflect.DeepEqual(copies, wantCopies) {
 		t.Errorf("List = %+v, want %+v", copies, wantCopies)
 	}
 	got, err := s.Uninstall(env, skill.Global, nil)
-	if !errors.Is(err, os.ErrPermission) {
-		t.Errorf("Uninstall error = %v, want permission denied", err)
-	}
+	requireNoAccess(t, "Uninstall", err, filepath.Join(blocked, "skills", "tk"))
 	want := []skill.Removal{
 		{Outcome: skill.Removed, Dir: filepath.Dir(written[0])},
 		{Outcome: skill.Removed, Dir: filepath.Dir(written[1])},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Uninstall = %+v, want %+v", got, want)
+	}
+}
+
+// Refusals at a root another agent claims and at one only the target uses are
+// both reported, and the payload names each path its fix refers to.
+func TestUninstallJoinsRefusals(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs permission bits that bind this user")
+	}
+	// amp claims the agents root, which codex shares.
+	env := newEnv(t, "codex", "amp")
+	var dirs []string
+	for _, name := range []string{".agents", ".codex"} {
+		blocked := home(env, name)
+		if err := os.MkdirAll(blocked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(blocked, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
+		dirs = append(dirs, filepath.Join(blocked, "skills", "tk"))
+	}
+	got, err := newSkill(t).Uninstall(env, skill.Global, []string{"codex"})
+	if len(got) != 0 {
+		t.Errorf("Uninstall = %+v, want no removals", got)
+	}
+	requireNoAccess(t, "Uninstall", err, dirs[0])
+	if p := fault.Payload(err); !strings.Contains(p.Message, dirs[1]) {
+		t.Errorf("message = %q, want it to name %s too", p.Message, dirs[1])
 	}
 }
 

@@ -25,7 +25,8 @@ type Copy struct {
 // path is the first by which an installed agent reaches it, or the first of all
 // when none does.
 // It returns ErrNoSkillsRoot when env lacks the directory loc's roots start
-// from. A skill directory that cannot be inspected does not stop the search:
+// from. A skill directory that cannot be inspected, ErrNoAccess when
+// permission is refused, does not stop the search:
 // List returns the copies it found with the error, or several errors joined.
 func (s Skill) List(env catalog.Env, loc Location) ([]Copy, error) {
 	if err := s.check(env, loc); err != nil {
@@ -46,7 +47,7 @@ func (s Skill) List(env catalog.Env, loc Location) ([]Copy, error) {
 			if !seen {
 				st, err := s.inspectExisting(filepath.Join(root, s.id))
 				if err != nil {
-					errs = append(errs, err)
+					errs = append(errs, accessErr(err))
 				}
 				isOwned = st.kind == ownedCopy
 				owned[root] = isOwned

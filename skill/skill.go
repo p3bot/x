@@ -5,9 +5,10 @@
 // Install, List, and Uninstall from its skill commands. The package touches
 // only copies it owns: a copy is owned when <root>/<id> is a real directory,
 // not a symbolic link, and <root>/<id>/SKILL.md is a regular file whose
-// frontmatter name is the skill id. Failures in agent selection,
-// a root that refuses writes, and a foreign copy are coded errors that
-// clikit's fault package turns into error payloads; every other error is
+// frontmatter name is the skill id. Failures in agent selection, a root that
+// refuses writes, a foreign copy, and a copy or directory that permissions keep
+// this process from are coded errors that clikit's fault package turns into
+// error payloads; every other error is
 // returned unchanged, or joined when List or Uninstall meets several. Results
 // can come with an error, so print them first.
 package skill
