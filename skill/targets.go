@@ -12,29 +12,25 @@ func hasSkillsConcept(a catalog.Agent) bool {
 	return a.Skills.Global.Primary() != "" || a.Skills.Local.Primary() != ""
 }
 
-// installedSet returns every installed agent with a skills concept, sorted by
-// id: the default target set, and the agents whose claims a root keeps.
-func installedSet(env catalog.Env) []catalog.Detection {
-	var out []catalog.Detection
-	for _, d := range catalog.DetectAll(env) {
-		if d.Binary.Found && hasSkillsConcept(d.Agent) {
-			out = append(out, d)
-		}
-	}
-	return out
+// skillsAgents returns every catalog agent with a skills concept, installed or
+// not, sorted by id: the agents whose roots can hold a copy.
+func skillsAgents(env catalog.Env) []catalog.Detection {
+	return slices.DeleteFunc(catalog.DetectAll(env), func(d catalog.Detection) bool {
+		return !hasSkillsConcept(d.Agent)
+	})
 }
 
-// selectTargets returns the agents op acts on: the named agents, installed or
-// not, in the order given without repeats, or the installed set when none are
-// named.
-func (s Skill) selectTargets(env catalog.Env, op operation, ids []string) ([]catalog.Detection, error) {
-	if len(ids) == 0 {
-		set := installedSet(env)
-		if len(set) == 0 {
-			return nil, s.errNoAgents()
-		}
-		return set, nil
-	}
+// installedSet returns every installed agent with a skills concept, sorted by
+// id: install's default target set, and the agents whose claims a root keeps.
+func installedSet(env catalog.Env) []catalog.Detection {
+	return slices.DeleteFunc(skillsAgents(env), func(d catalog.Detection) bool {
+		return !d.Binary.Found
+	})
+}
+
+// namedAgents returns the agents called ids, installed or not, in the order
+// given without repeats. Its errors name op as the command to correct.
+func (s Skill) namedAgents(env catalog.Env, op operation, ids []string) ([]catalog.Detection, error) {
 	out := make([]catalog.Detection, 0, len(ids))
 	for i, id := range ids {
 		if slices.Contains(ids[:i], id) {

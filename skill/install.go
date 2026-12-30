@@ -29,11 +29,17 @@ func (s Skill) Install(env catalog.Env, loc Location, agents []string) ([]string
 	if err := s.check(env, loc); err != nil {
 		return nil, err
 	}
-	targets, err := s.selectTargets(env, opInstall, agents)
-	if err != nil {
-		return nil, err
-	}
 	named := len(agents) > 0
+	targets := installedSet(env)
+	if named {
+		var err error
+		if targets, err = s.namedAgents(env, opInstall, agents); err != nil {
+			return nil, err
+		}
+	}
+	if len(targets) == 0 {
+		return nil, s.errNoAgents()
+	}
 	var roots []string
 	for _, d := range targets {
 		root := installRoot(scopeAt(d, loc), named)

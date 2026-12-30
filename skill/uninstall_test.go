@@ -52,6 +52,53 @@ func TestUninstallDefaultSet(t *testing.T) {
 	}
 }
 
+// A copy outlives its agent's binary, so the default set removes every copy
+// List reports, and reports no other root of an agent that is not installed.
+func TestUninstallDefaultSetWithoutInstalledAgent(t *testing.T) {
+	for name, installed := range map[string][]string{"none installed": nil, "another installed": {"claude-code"}} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, installed...)
+			s := newSkill(t)
+			written, err := s.Install(env, skill.Global, []string{"kiro"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			foreign := home(env, ".hermes/skills/tk/SKILL.md")
+			writeFile(t, foreign, "---\nname: webctl\n---\n", 0o644)
+
+			copies, err := s.List(env, skill.Global)
+			if err != nil || !reflect.DeepEqual(copies, []skill.Copy{{Path: written[0]}}) {
+				t.Fatalf("List = %+v, %v; want %s with no agents", copies, err, written[0])
+			}
+			got, err := s.Uninstall(env, skill.Global, nil)
+			if err != nil {
+				t.Fatalf("Uninstall: %v", err)
+			}
+			var want []skill.Removal
+			if len(installed) > 0 {
+				want = append(want, skill.Removal{Outcome: skill.Absent, Dir: home(env, ".claude/skills/tk")})
+			}
+			want = append(want, skill.Removal{Outcome: skill.Removed, Dir: filepath.Dir(written[0])})
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("Uninstall = %+v, want %+v", got, want)
+			}
+			if copies, err := s.List(env, skill.Global); err != nil || len(copies) != 0 {
+				t.Errorf("List after Uninstall = %+v, %v; want none", copies, err)
+			}
+			if _, err := os.Lstat(foreign); err != nil {
+				t.Errorf("foreign copy: %v", err)
+			}
+		})
+	}
+}
+
+func TestUninstallNothingInstalled(t *testing.T) {
+	got, err := newSkill(t).Uninstall(newEnv(t), skill.Global, nil)
+	if err != nil || len(got) != 0 {
+		t.Errorf("Uninstall = %+v, %v; want empty and nil", got, err)
+	}
+}
+
 func TestUninstallKeepsWhatItDoesNotOwn(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -384,7 +431,7 @@ func TestUninstallReadOnlyRootKeepsCopyForRetry(t *testing.T) {
 	}
 }
 
-func TestUninstallErrorReturnsRemovalsMade(t *testing.T) {
+func TestUninstallErrorDoesNotStopOtherRoots(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory modes do not refuse reads on Windows")
 	}
@@ -407,7 +454,10 @@ func TestUninstallErrorReturnsRemovalsMade(t *testing.T) {
 	if !errors.As(err, &pathErr) || pathErr.Path != dir {
 		t.Fatalf("Uninstall error = %v, want the *os.PathError for %s", err, dir)
 	}
-	want := []skill.Removal{{Outcome: skill.Removed, Dir: home(env, ".agents/skills/tk")}}
+	want := []skill.Removal{
+		{Outcome: skill.Removed, Dir: home(env, ".agents/skills/tk")},
+		{Outcome: skill.Absent, Dir: home(env, ".codex/skills/tk")},
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Uninstall = %+v, want %+v", got, want)
 	}
@@ -450,5 +500,124 @@ func TestLocalRoundTrip(t *testing.T) {
 		if got := readFile(t, path); got != testText {
 			t.Errorf("%s = %q, want it unchanged", path, got)
 		}
+	}
+}
+
+// One directory that cannot be read, here of an agent that is not installed,
+// hides no other copy and is still reported.
+func TestUnreadableRootDoesNotStopOthers(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs permission bits that bind this user")
+	}
+	env := newEnv(t, "claude-code")
+	s := newSkill(t)
+	written, err := s.Install(env, skill.Global, []string{"claude-code", "kiro"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := home(env, ".codex")
+	if err := os.Mkdir(blocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
+
+	copies, err := s.List(env, skill.Global)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Errorf("List error = %v, want permission denied", err)
+	}
+	wantCopies := []skill.Copy{{Path: written[0], Agents: []string{"claude-code"}}, {Path: written[1]}}
+	if !reflect.DeepEqual(copies, wantCopies) {
+		t.Errorf("List = %+v, want %+v", copies, wantCopies)
+	}
+	got, err := s.Uninstall(env, skill.Global, nil)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Errorf("Uninstall error = %v, want permission denied", err)
+	}
+	want := []skill.Removal{
+		{Outcome: skill.Removed, Dir: filepath.Dir(written[0])},
+		{Outcome: skill.Removed, Dir: filepath.Dir(written[1])},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Uninstall = %+v, want %+v", got, want)
+	}
+}
+
+func TestRootBelowFileHoldsNoCopy(t *testing.T) {
+	env := newEnv(t, "claude-code", "codex", "amp")
+	s := newSkill(t)
+	writeFile(t, home(env, ".codex"), "", 0o644)
+	writeFile(t, home(env, ".agents"), "", 0o644)
+	if copies, err := s.List(env, skill.Global); err != nil || len(copies) != 0 {
+		t.Errorf("List = %+v, %v; want none", copies, err)
+	}
+	// amp claims the agents root, so this covers the claimed path too.
+	got, err := s.Uninstall(env, skill.Global, []string{"codex"})
+	want := []skill.Removal{
+		{Outcome: skill.Absent, Dir: home(env, ".agents/skills/tk")},
+		{Outcome: skill.Absent, Dir: home(env, ".codex/skills/tk")},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Uninstall = %+v, %v; want %+v", got, err, want)
+	}
+
+	// Install still refuses the root before it writes any other.
+	if written, err := s.Install(env, skill.Global, []string{"claude-code", "codex"}); err == nil || len(written) != 0 {
+		t.Errorf("Install = %v, %v; want an error and nothing written", written, err)
+	}
+}
+
+// A copy that agents not installed reach by a link has one Removal, at the path
+// List gives it.
+func TestUninstallDefaultSetReportsLinkedCopyOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	tests := []struct {
+		name         string
+		target, link string
+		installed    []string
+		extraFile    bool
+		want         string
+		outcome      skill.Outcome
+	}{
+		{"installed agent's root is the link", ".agents/skills", ".claude/skills", []string{"claude-code"}, false,
+			".claude/skills/tk", skill.Removed},
+		{"installed agent's root is the target", ".claude/skills", ".agents/skills", []string{"claude-code"}, false,
+			".claude/skills/tk", skill.Removed},
+		{"kept", ".agents/skills", ".claude/skills", []string{"claude-code"}, true,
+			".claude/skills/tk", skill.Kept},
+		{"none installed", ".kiro/skills", ".claude/skills", nil, false,
+			".claude/skills/tk", skill.Removed},
+		{"none installed, kept", ".kiro/skills", ".claude/skills", nil, true,
+			".claude/skills/tk", skill.Kept},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newEnv(t, tt.installed...)
+			s := newSkill(t)
+			writeFile(t, home(env, tt.target+"/tk/SKILL.md"), testText, 0o644)
+			if tt.extraFile {
+				writeFile(t, home(env, tt.target+"/tk/notes.md"), "mine\n", 0o644)
+			}
+			if err := os.MkdirAll(filepath.Dir(home(env, tt.link)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(home(env, tt.target), home(env, tt.link)); err != nil {
+				t.Fatal(err)
+			}
+			dir := home(env, tt.want)
+			copies, err := s.List(env, skill.Global)
+			if err != nil || len(copies) != 1 || filepath.Dir(copies[0].Path) != dir {
+				t.Fatalf("List = %+v, %v; want one copy in %s", copies, err, dir)
+			}
+			got, err := s.Uninstall(env, skill.Global, nil)
+			if err != nil || len(got) != 1 || got[0].Dir != dir || got[0].Outcome != tt.outcome {
+				t.Errorf("Uninstall = %+v, %v; want only %s %s", got, err, tt.outcome, dir)
+			}
+			_, err = os.Lstat(home(env, tt.target+"/tk/SKILL.md"))
+			if gone := errors.Is(err, os.ErrNotExist); gone != (tt.outcome == skill.Removed) {
+				t.Errorf("copy after Uninstall: %v, want outcome %s", err, tt.outcome)
+			}
+		})
 	}
 }

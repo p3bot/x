@@ -23,13 +23,22 @@ var (
 	// a target with no skills root at the location, or a root that refuses
 	// writes. Code NO_SKILLS_ROOT.
 	ErrNoSkillsRoot = errors.New("no writable skills root")
-	// ErrNoAgents is an empty default set: no installed agent has a skills
-	// concept. Code NO_AGENTS.
+	// ErrNoAgents is an empty default set for install: no installed agent has a
+	// skills concept. Code NO_AGENTS.
 	ErrNoAgents = errors.New("no installed agents with a skills concept")
 	// ErrForeignCopy is a copy at a skills root that the skill does not own,
 	// which install refuses to replace. Code CONFLICT.
 	ErrForeignCopy = errors.New("existing copy is not this skill")
 )
+
+// joinErrors returns nil for no errors, a lone error unchanged, and several
+// joined.
+func joinErrors(errs []error) error {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return errors.Join(errs...)
+}
 
 // Canonical payload codes, from the p3bot CLI code table.
 const (

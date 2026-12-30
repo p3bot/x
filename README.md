@@ -154,6 +154,10 @@ A CLI's skill commands are thin calls into `skill`. Its errors already carry the
 
 `catalog.ProcessEnv` leaves a home or working directory it cannot read empty and records the reason in `HomeErr` or `WorkingDirErr`. `Install`, `List`, and `Uninstall` return `NO_SKILLS_ROOT` when the directory their location needs is missing: the home directory for `skill.Global`, the working directory for `skill.Local`. The other directory may be missing.
 
+With no agents named, `Install` targets the installed agents. `List` and `Uninstall` also cover every other catalog agent's roots, because a copy outlives its agent's binary and an agent can be installed but not on `PATH`. A `Copy` with no `Agents` is one that no installed agent claims; print it with an empty agents column.
+
+`List` and `Uninstall` carry on past a skills directory they cannot read or change, and return what they found or did together with the error, or several errors joined. Print the results before you return the error, as the `Install` example below does.
+
 ```go
 //go:embed skill.md
 var skillText string

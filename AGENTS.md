@@ -92,7 +92,7 @@ Any other directory, including every other `internal/` directory, is held to the
 - Injected process state (`mode.Env`, `xdg.Env`, `catalog.Env`, `gitcli.Env`) has a hermetic zero value; `ProcessEnv()` returns the running process
 - A clock time in an error or a `Doctor` result is the machine's local time with its offset, never UTC, so a person can compare it with a clock
 - Text output, error rendering, and field selection get the design and test effort; keep the JSON envelope minimal
-- Design documents are in the design store at `p3bot:designs/x/`, read and written with `kb`. A design whose behaviour a CLI owns goes in that repository's directory, such as `p3bot:designs/kb/`
+- Design documents are in the design store at `p3doc:designs/x/`, read and written with `kb`. A design whose behaviour a CLI owns goes in that repository's directory, such as `p3doc:designs/kb/`
 - MPL-2.0. Scoped Commits messages. No `Co-Authored-By` trailers
 
 ### Tests

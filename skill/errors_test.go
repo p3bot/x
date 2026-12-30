@@ -84,7 +84,6 @@ func TestAgentSelectionErrors(t *testing.T) {
 			"NO_SKILLS_CONCEPT", manual, nil},
 		// aider is installed but has no skills concept, so the set is empty.
 		{"install no agents", install(newEnv(t, "aider")), skill.ErrNoAgents, "NO_AGENTS", manual, nil},
-		{"uninstall no agents", uninstall(newEnv(t)), skill.ErrNoAgents, "NO_AGENTS", manual, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -19,7 +19,7 @@ func TestList(t *testing.T) {
 	for _, rel := range []string{".agents/skills", ".claude/skills", ".config/amp/skills"} {
 		writeFile(t, filepath.Join(home(env, rel), "tk", "SKILL.md"), testText, 0o644)
 	}
-	// Not a candidate root of any installed agent.
+	// hermes is not installed, so its copy has no claimant.
 	writeFile(t, home(env, ".hermes/skills/tk/SKILL.md"), testText, 0o644)
 	// A directory where SKILL.md should be is not a copy.
 	if err := os.MkdirAll(home(env, ".codex/skills/tk/SKILL.md"), 0o755); err != nil {
@@ -34,9 +34,53 @@ func TestList(t *testing.T) {
 		{Path: home(env, ".agents/skills/tk/SKILL.md"), Agents: []string{"amp", "codex"}},
 		{Path: home(env, ".claude/skills/tk/SKILL.md"), Agents: []string{"claude-code"}},
 		{Path: home(env, ".config/amp/skills/tk/SKILL.md"), Agents: []string{"amp"}},
+		{Path: home(env, ".hermes/skills/tk/SKILL.md")},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("List = %+v, want %+v", got, want)
+	}
+}
+
+// Agents that share a skills directory through a link share one copy.
+func TestListLinkedRootsHoldOneCopy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	tests := []struct {
+		name         string
+		target, link string
+		installed    []string
+		want         []skill.Copy
+	}{
+		{"link's agent not installed", ".claude/skills", ".kiro/skills", []string{"claude-code"},
+			[]skill.Copy{{Path: ".claude/skills/tk/SKILL.md", Agents: []string{"claude-code"}}}},
+		{"only the link's agent installed", ".claude/skills", ".kiro/skills", []string{"kiro"},
+			[]skill.Copy{{Path: ".kiro/skills/tk/SKILL.md", Agents: []string{"kiro"}}}},
+		{"both installed", ".claude/skills", ".kiro/skills", []string{"claude-code", "kiro"},
+			[]skill.Copy{{Path: ".claude/skills/tk/SKILL.md", Agents: []string{"claude-code", "kiro"}}}},
+		{"none installed", ".kiro/skills", ".claude/skills", nil,
+			[]skill.Copy{{Path: ".claude/skills/tk/SKILL.md"}}},
+		{"two roots of one agent", ".agents/skills", ".codex/skills", []string{"codex"},
+			[]skill.Copy{{Path: ".agents/skills/tk/SKILL.md", Agents: []string{"codex"}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newEnv(t, tt.installed...)
+			writeFile(t, home(env, tt.target+"/tk/SKILL.md"), testText, 0o644)
+			if err := os.MkdirAll(filepath.Dir(home(env, tt.link)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(home(env, tt.target), home(env, tt.link)); err != nil {
+				t.Fatal(err)
+			}
+			for i := range tt.want {
+				tt.want[i].Path = home(env, tt.want[i].Path)
+			}
+			got, err := newSkill(t).List(env, skill.Global)
+			if err != nil || !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("List = %+v, %v; want %+v", got, err, tt.want)
+			}
+		})
 	}
 }
 

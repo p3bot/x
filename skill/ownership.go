@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // copyKind classifies what a skill directory <root>/<id> holds.
@@ -31,6 +32,17 @@ type copyState struct {
 	// Unlike a directory that cannot be read, that says nothing about whether
 	// the root accepts writes.
 	unreadable bool
+}
+
+// inspectExisting is inspect for List and Uninstall, which look for copies
+// already there: a dir whose path runs through a file holds none. Install uses
+// inspect, because it must refuse such a root before it writes any other.
+func (s Skill) inspectExisting(dir string) (copyState, error) {
+	st, err := s.inspect(dir)
+	if errors.Is(err, syscall.ENOTDIR) {
+		return copyState{kind: noEntry}, nil
+	}
+	return st, err
 }
 
 // inspect applies the ownership rule to dir, the skill directory <root>/<id>:

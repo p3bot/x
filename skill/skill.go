@@ -8,7 +8,8 @@
 // frontmatter name is the skill id. Failures in agent selection,
 // a root that refuses writes, and a foreign copy are coded errors that
 // clikit's fault package turns into error payloads; every other error is
-// returned unchanged.
+// returned unchanged, or joined when List or Uninstall meets several. Results
+// can come with an error, so print them first.
 package skill
 
 import (
