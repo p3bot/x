@@ -51,7 +51,7 @@ func (s *Stores) readEdit(ctx context.Context, co *checkout) (*edit, error) {
 		return nil, err
 	}
 	if co.rec.Kind != kindNew {
-		t, err := r.tree(ctx, co.rec.Base)
+		t, err := r.tree(ctx, co.rec.base())
 		if err != nil {
 			return nil, err
 		}
@@ -128,7 +128,7 @@ func (s *Stores) headSizeCap(ctx context.Context, co *checkout) (sizeCap int64, 
 	if err != nil {
 		return 0, false, err
 	}
-	src, err := s.config(ctx, co.st, head)
+	src, err := s.config(ctx, co.st, co.st.at(head))
 	if configUnusable(err) {
 		return 0, false, nil
 	}

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/p3bot/x/clikit/fault"
-	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/internal/gittest"
 )
 
@@ -80,6 +79,24 @@ func TestReadFollowsAMovedRepository(t *testing.T) {
 	got, err = get(t, s, "team:new")
 	if err != nil || string(got.Body) != "new\n" || len(got.Notices) != 0 {
 		t.Errorf("Get after the old address was taken = %+v, %v", got, err)
+	}
+}
+
+// The move and the reason that the store was left out are one notice.
+func TestListReportsAMoveOfAStoreItLeavesOut(t *testing.T) {
+	t.Parallel()
+	b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
+	b.init(t, s, "other", "")
+	hostCommit(t, b, st, map[string]string{"config.cue": gone})
+	b.host.move(st, movedRepo(st))
+	clock.add(DefaultSyncTTL)
+	page := listAll(t, s)
+	if len(page.Notices) != 1 {
+		t.Fatalf("notices = %+v, want one", page.Notices)
+	}
+	n := page.Notices[0]
+	if n.Store.Key != st.Key || n.Store.Repo != movedRepo(st) || n.MovedFrom != st.Repo || !n.LeftOut || !notHeld(n.Cause) {
+		t.Errorf("notice = %+v", n)
 	}
 }
 
@@ -179,16 +196,16 @@ func TestRegisterTheNewAddressOfAMovedStore(t *testing.T) {
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	b.host.move(st, movedRepo(st))
 	dirs := repoDirs(t, s)
-	got := register(t, s, "github.com/people/notes", "")
+	got := register(t, s, "github.com/people/notes")
 	moved := movedRepo(st)
 	if !got.Existing || got.Store.Key != st.Key || got.Store.Repo != moved || got.Path != s.layout.repoDir(st.repoKey) {
 		t.Errorf("Register = %+v, want store %s at %s as existing", got, st.Key, moved)
 	}
-	if len(got.Notices) != 1 || got.Notices[0].MovedFrom != st.Repo || got.Notices[0].Store.Repo != moved {
-		t.Errorf("notices = %+v, want one move from %s", got.Notices, st.Repo)
+	if got.MovedFrom != st.Repo {
+		t.Errorf("moved from %s, want %s", got.MovedFrom, st.Repo)
 	}
-	if again := register(t, s, "github.com/people/notes", ""); !again.Existing || len(again.Notices) != 0 {
-		t.Errorf("Register again = %+v, want existing with no notice", again)
+	if again := register(t, s, "github.com/people/notes"); !again.Existing || again.MovedFrom != (Repo{}) {
+		t.Errorf("Register again = %+v, want existing with no move", again)
 	}
 	if e := entryOf(t, s, st.Key); e.Repo != moved {
 		t.Errorf("entry = %+v, want %+v", e.Repo, moved)
@@ -203,16 +220,18 @@ func TestInitHostedInARegisteredRepositoryByID(t *testing.T) {
 	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	b.host.move(st, movedRepo(st))
-	before := hostHead(t, b.host.repo("people"))
-	_, err := s.InitHosted(t.Context(), NewHostedStore{Repo: "github.com/people/notes", Name: "crew"})
-	p := wantCode(t, err, "CONFLICT", fault.ExitConflict)
-	if !strings.Contains(p.Message, "already registered on this machine as store "+st.AddressName) {
-		t.Errorf("message = %q", p.Message)
+	created, err := s.InitHosted(t.Context(), NewHostedStore{Directory: testDir, Repo: "github.com/people/notes", Name: "crew"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if after := hostHead(t, b.host.repo("people")); after != before {
-		t.Errorf("host refs = %s, want %s", after, before)
+	if created.Store.repoKey != st.repoKey || created.Store.Repo != movedRepo(st) || created.Path != s.layout.repoDir(st.repoKey) {
+		t.Errorf("created %+v, want it in the clone of %+v", created, st)
 	}
-	wantOnly(t, s, "team")
+	if e := entryOf(t, s, st.Key); e.Repo != movedRepo(st) {
+		t.Errorf("entry = %+v, want %+v", e.Repo, movedRepo(st))
+	}
+	wantOnly(t, s, "crew", "team")
+	wantNoLeftovers(t, s, 1)
 }
 
 // Another process registers the repository, under its old address, while this
@@ -220,23 +239,25 @@ func TestInitHostedInARegisteredRepositoryByID(t *testing.T) {
 func TestRegisterOfARepositoryRegisteredMeanwhileByID(t *testing.T) {
 	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{configPath: teamConfig})
-	other := Store{Key: "team-" + idA, Name: "team", Backend: BackendGitHub,
-		Repo: Repo{Host: gitHubHost, Owner: "before", Name: "rename", ID: fake.ID()}, repoKey: "team-" + idA}
+	theirs := storesOn(t, fake, s.layout, nil)
+	var other Store
 	var once sync.Once
 	s.hook(hooks{fetch: func(_ []string, call func() error) error {
 		once.Do(func() {
-			if _, err := s.updateRegistry(t.Context(), func(reg registry) (registry, error) { return reg.with(other), nil }); err != nil {
+			other = register(t, theirs, hostedAddress).Store
+			before := Repo{Host: gitHubHost, Owner: "before", Name: "rename", ID: fake.ID()}
+			if _, err := s.updateRegistry(t.Context(), func(reg registry) (registry, error) { return reg.relocated(other.repoKey, before), nil }); err != nil {
 				t.Error(err)
 			}
 		})
 		return call()
 	}})
-	got := register(t, s, hostedAddress, "")
-	if !got.Existing || got.Store.Key != other.Key {
-		t.Errorf("Register = %+v, want store %s as existing", got, other.Key)
+	got := register(t, s, hostedAddress)
+	if !got.Existing || got.Store != other || got.MovedFrom.Owner != "before" {
+		t.Errorf("Register = %+v, want store %+v as existing", got, other)
 	}
 	wantOnly(t, s, "other", "team")
-	if dirs := repoDirs(t, s); len(dirs) != 1 {
+	if dirs := repoDirs(t, s); len(dirs) != 2 {
 		t.Errorf("repositories = %v, want the new clone removed", dirs)
 	}
 }
@@ -278,7 +299,7 @@ func TestRegistryWithTwoEntriesOfOneRepository(t *testing.T) {
 	t.Parallel()
 	entry := func(name string, repo registryRepo) registryRepository {
 		return registryRepository{Key: name + "-" + idA, Backend: "github", Repo: &repo,
-			Stores: []registryStore{{Key: name + "-" + idB, Name: name, Directory: docformat.StoreDir}}}
+			Stores: []registryStore{{Key: name + "-" + idB, Name: name, Directory: testDir}}}
 	}
 	team := registryRepo{Host: gitHubHost, Owner: "o", Name: "a", ID: "7"}
 	for name, tc := range map[string]struct {
@@ -373,7 +394,7 @@ func TestSyncOfARepositoryWhoseNameChangedCase(t *testing.T) {
 func TestSyncOfAMoveOntoAnotherEntry(t *testing.T) {
 	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
-	other := Store{Key: "crew-" + idA, Name: "crew", Backend: BackendGitHub, Repo: movedRepo(st).address(), repoKey: "crew-" + idA}
+	other := Store{Key: "crew-" + idA, Name: "crew", Directory: "crew", Backend: BackendGitHub, Repo: movedRepo(st).address(), repoKey: "crew-" + idA}
 	if _, err := s.updateRegistry(t.Context(), func(reg registry) (registry, error) { return reg.with(other), nil }); err != nil {
 		t.Fatal(err)
 	}

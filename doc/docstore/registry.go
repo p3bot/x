@@ -14,7 +14,6 @@ import (
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/xdg"
 	"github.com/p3bot/x/doc/docaddress"
-	"github.com/p3bot/x/doc/docformat"
 )
 
 // Backend is where a store's repository lives.
@@ -83,6 +82,10 @@ type Store struct {
 	Name string
 	// Alias is the store's other name on this machine, or "".
 	Alias string
+	// Directory is the store's directory at the root of its repository, as Register
+	// last found it, or as it was created. A store in a hosted repository can be moved
+	// with git, and Register then corrects this.
+	Directory string
 	// Backend and Repo are those of the store's repository. Repo is zero for a
 	// local store.
 	Backend Backend
@@ -122,8 +125,8 @@ type repoEntry struct {
 
 // storeEntry is what the registry records of a store beside its repository.
 type storeEntry struct {
-	key, name, alias string
-	settings         StoreSettings
+	key, name, alias, directory string
+	settings                    StoreSettings
 }
 
 func newRegistry(repos []repoEntry) registry {
@@ -137,7 +140,10 @@ func newRegistry(repos []repoEntry) registry {
 	var stores []Store
 	for _, r := range repos {
 		for _, e := range r.stores {
-			st := Store{Key: e.key, Name: e.name, Alias: e.alias, AddressName: e.name, Backend: r.backend, Repo: r.repo, repoKey: r.key}
+			st := Store{
+				Key: e.key, Name: e.name, Alias: e.alias, Directory: e.directory, AddressName: e.name,
+				Backend: r.backend, Repo: r.repo, repoKey: r.key,
+			}
 			if named[e.name] > 1 && e.alias != "" {
 				st.AddressName = e.alias
 			}
@@ -186,7 +192,7 @@ func (r registry) settings(key string) StoreSettings {
 
 // with adds a store, and its repository when that has no other.
 func (r registry) with(st Store) registry {
-	e := storeEntry{key: st.Key, name: st.Name, alias: st.Alias}
+	e := storeEntry{key: st.Key, name: st.Name, alias: st.Alias, directory: st.Directory}
 	repos := r.clone()
 	if i := slices.IndexFunc(repos, func(e repoEntry) bool { return e.key == st.repoKey }); i >= 0 {
 		repos[i].stores = append(repos[i].stores, e)
@@ -290,6 +296,17 @@ func (s *Stores) findStore(r registry, input string) (Store, error) {
 	return st, nil
 }
 
+// inRepoNamed returns the store of a repository with the canonical name, of which
+// there is at most one.
+func (r registry) inRepoNamed(key repoKey, name string) (Store, bool) {
+	for _, s := range r.inRepo(key) {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return Store{}, false
+}
+
 // nameOwner returns the store that has name as its canonical name.
 func (r registry) nameOwner(name string) (Store, bool) {
 	i := slices.IndexFunc(r.stores, func(s Store) bool { return s.Name == name })
@@ -332,7 +349,8 @@ func (r registry) otherOf(key repoKey, repo Repo) (Store, bool) {
 
 // checkNew reports why a store of this name and alias cannot be added: names
 // and aliases are one input namespace, so each must mean one store. nameFix is
-// the fix of a name that is taken.
+// the fix of a name that is taken. It does not ask whether the store's repository
+// has another of the name, which no alias allows.
 func (s *Stores) checkNew(r registry, name, alias, nameFix string) error {
 	v := s.settings.Vocabulary
 	if other, ok := r.aliasOwner(name); ok {
@@ -384,9 +402,11 @@ func checkStoreName(what, name string) error {
 	return nil
 }
 
+func (s *Stores) readRegistry() (registry, error) { return s.layout.readRegistry() }
+
 // readRegistry reads the registry file. A missing file is an empty registry.
-func (s *Stores) readRegistry() (registry, error) {
-	path := s.layout.registryFile()
+func (l Layout) readRegistry() (registry, error) {
+	path := l.registryFile()
 	src, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return registry{}, nil
@@ -423,15 +443,20 @@ func registryOf(entries []registryRepository) (registry, error) {
 		if len(e.Stores) == 0 || (len(e.Stores) > 1 && r.backend == BackendLocal) {
 			return registry{}, fmt.Errorf("repository %q has %d stores: a local repository has one, and a hosted one has at least one", e.Key, len(e.Stores))
 		}
+		names := map[string]bool{}
 		for _, st := range e.Stores {
 			entry, err := storeEntryOf(st)
-			if err == nil && seen[st.Key] {
+			switch {
+			case err != nil:
+			case seen[st.Key]:
 				err = errors.New("another repository has the key too")
+			case names[st.Name]:
+				err = fmt.Errorf("another store of the repository is named %s too, and their locks would mix", st.Name)
 			}
 			if err != nil {
 				return registry{}, fmt.Errorf("store %q: %w", st.Key, err)
 			}
-			seen[st.Key] = true
+			seen[st.Key], names[st.Name] = true, true
 			r.stores = append(r.stores, entry)
 		}
 		repos[i] = r
@@ -483,15 +508,14 @@ func storeEntryOf(e registryStore) (storeEntry, error) {
 			return storeEntry{}, fmt.Errorf("alias: %w", err)
 		}
 	}
-	// Reading another directory as this one would serve the wrong store.
-	if e.Directory != docformat.StoreDir {
-		return storeEntry{}, fmt.Errorf("the directory is %q, and this version supports %s alone", e.Directory, docformat.StoreDir)
+	if err := checkDirectory(e.Directory); err != nil {
+		return storeEntry{}, err
 	}
 	set, err := decodeSettings(e.Settings)
 	if err != nil {
 		return storeEntry{}, err
 	}
-	return storeEntry{key: e.Key, name: e.Name, alias: e.Alias, settings: set}, nil
+	return storeEntry{key: e.Key, name: e.Name, alias: e.Alias, directory: e.Directory, settings: set}, nil
 }
 
 // writeRegistry replaces the registry file. The caller holds the Layout lock
@@ -506,7 +530,7 @@ func (s *Stores) writeRegistry(reg registry) error {
 		}
 		for _, e := range r.stores {
 			entries[i].Stores = append(entries[i].Stores, registryStore{
-				Key: e.key, Name: e.name, Alias: e.alias, Directory: docformat.StoreDir, Settings: encodeSettings(e.settings),
+				Key: e.key, Name: e.name, Alias: e.alias, Directory: e.directory, Settings: encodeSettings(e.settings),
 			})
 		}
 	}

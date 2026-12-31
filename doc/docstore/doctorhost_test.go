@@ -171,8 +171,8 @@ func TestDoctorOfANeverSyncedStoreWithTheHostDown(t *testing.T) {
 func TestNamesThatAreNotUTF8(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{
-		`"caf\351.txt"`: "x", `".docstore/notes/caf\351.txt"`: "x",
-		`".docstore/notes/` + idA + `-att-caf\351.png"`: "x", `".docstore/d\351p/` + idC + `-x.md"`: "x\n",
+		`"caf\351.txt"`: "x", `"scratch/notes/caf\351.txt"`: "x",
+		`"scratch/notes/` + idA + `-att-caf\351.png"`: "x", `"scratch/d\351p/` + idC + `-x.md"`: "x\n",
 	}
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyOptimistic)
@@ -228,7 +228,7 @@ func TestDoctorFixesOfAReadOnlyStoreRunTheChecksAgain(t *testing.T) {
 	s, st := b.doctorStore(t, docformat.PolicyExclusive)
 	stale := checkOut(t, s, "plan")
 	forceRelease(t, s, st, idA)
-	commitTo(t, hostDir(t, s, st), map[string]string{".docstore/" + rowPath(t, idB): gone})
+	commitTo(t, hostDir(t, s, st), map[string]string{"scratch/" + rowPath(t, idB): gone})
 	s.settings.Identity = gitcli.Identity{}
 	readOnlyHere(t, s)
 	h := doctorOf(t, s)
@@ -264,8 +264,8 @@ func TestDoctorFixesOfACheckinJudgeWhereItWrites(t *testing.T) {
 			co := checkOut(t, s, idB)
 			writeFile(t, co.Path, "other\nmine\n")
 			commitTo(t, hostDir(t, s, st), map[string]string{
-				configPath:                declared + "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: " + dir + ": \"readonly\"}\nfields: {" + testFields + "}\n",
-				".docstore/notes/" + file: gone, ".docstore/ideas/" + file: "other\n", ".docstore/" + rowPath(t, idB): gone,
+				"scratch/config.cue":    declared + "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: " + dir + ": \"readonly\"}\nfields: {" + testFields + "}\n",
+				"scratch/notes/" + file: gone, "scratch/ideas/" + file: "other\n", "scratch/" + rowPath(t, idB): gone,
 			})
 			if _, err := s.Sync(t.Context()); err != nil {
 				t.Fatal(err)
@@ -534,7 +534,7 @@ func TestDoctorOfACloneWithoutItsConfigAndTheHostDown(t *testing.T) {
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "team", "")
-	loseObject(t, s.layout.repoDir(st.repoKey), "HEAD:"+configPath)
+	loseObject(t, s.layout.repoDir(st.repoKey), "HEAD:"+st.configPath())
 	b.host.down.Store(true)
 	h := doctorOf(t, s)
 	// One for the host, one for the documents that could not be read.
@@ -569,10 +569,10 @@ func TestDoctorOfAStagedRowWhoseBaseTheCloneLacks(t *testing.T) {
 	}
 	hostCommit(t, b, st, map[string]string{rowPath(t, idA): "order: \"a0\"\nstatus: \"draft\"\n"})
 	clone := s.layout.repoDir(st.repoKey)
-	loseObject(t, clone, base+":.docstore/"+rowPath(t, idA))
+	loseObject(t, clone, base+":"+st.at("").path(rowPath(t, idA)))
 	fix := resultOf(t, doctorOf(t, s), CheckStaleCheckout).Fix
 	wantHolds(t, "fix", fix, "could not be read, so keep it")
-	lacked, err := s.repo(st).lacking(t.Context(), []treeFile{{path: rowPath(t, idA), blob: gittest.Run(t, b.repoDir(s, st), "rev-parse", base+":.docstore/"+rowPath(t, idA))}})
+	lacked, err := s.repo(st).lacking(t.Context(), []treeFile{{path: rowPath(t, idA), blob: gittest.Run(t, b.repoDir(s, st), "rev-parse", base+":"+st.at("").path(rowPath(t, idA)))}})
 	if err != nil || len(lacked) != 1 {
 		t.Errorf("the clone lacks %v, %v; want the row at the base still lacked", lacked, err)
 	}

@@ -14,7 +14,7 @@ import (
 // Document is one indexed document, as search, listings, and lookups return it.
 type Document struct {
 	Store Store
-	// Path is the file, relative to .docstore/.
+	// Path is the file, relative to the store's directory.
 	Path string
 	// Address is the path part of store:path. It is not unique.
 	Address string
@@ -37,7 +37,7 @@ type Document struct {
 // Attachment is one attachment of a document id.
 type Attachment struct {
 	Name string
-	// Path is the file, relative to .docstore/, which need not sit beside its
+	// Path is the file, relative to the store's directory, which need not sit beside its
 	// owner.
 	Path string
 }

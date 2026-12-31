@@ -1,6 +1,7 @@
 package docstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -209,13 +210,23 @@ func (d *doctor) run(ctx context.Context) Health {
 		d.noGit = true
 		h.Machine = append(h.Machine, fromError("", err))
 	}
-	if _, err := s.stateVersion(ctx); err != nil {
+	version, err := s.stateVersion(ctx)
+	if err != nil {
 		h.Machine = append(h.Machine, badFile(s.layout.versionFile(), err))
 		return h
 	}
 	reg, regErr := s.readRegistry()
 	if regErr != nil {
 		h.Machine = append(h.Machine, badFile(s.layout.registryFile(), regErr))
+	}
+	if version < s.supportedVersion() {
+		// A record from before the step that adds directories to it.
+		former := *s
+		former.formerDirs = map[string]string{}
+		for _, st := range reg.stores {
+			former.formerDirs[st.Key] = st.Directory
+		}
+		d.stores = &former
 	}
 	d.examine(ctx, reg)
 
@@ -431,9 +442,6 @@ type repoExam struct {
 	// hostLost is why the host stopped answering after it gave the head, which
 	// stops every later check that asks it.
 	hostLost error
-	// partial reports that the clone lacks some of the content at that head, so
-	// that the documents there are not judged.
-	partial bool
 }
 
 // first reports whether no store has the result named what of the repository yet,
@@ -451,6 +459,11 @@ type exam struct {
 	settings StoreSettings
 	// kind is the store's kind, or the zero kind when it was not read.
 	kind docformat.StoreKind
+	// partial reports that the clone lacks some of the store's content at the head
+	// judged, so that its documents are not judged.
+	partial bool
+	// lostConfig is why nothing of the store can be read at that head, or nil.
+	lostConfig error
 	// view is nil when the store's documents were not read, or cannot be told apart
 	// because its kind cannot be read.
 	view *view
@@ -494,8 +507,10 @@ func (d *doctor) read(ctx context.Context, r *repoExam) {
 	}
 	for i, e := range r.exams {
 		listed := false
-		if e.unread = r.headErr; e.unread == nil && !d.noGit {
-			e.unread = d.readView(ctx, e, head)
+		if e.unread = cmp.Or(r.headErr, e.lostConfig); r.headErr == nil && !d.noGit {
+			if e.unread == nil {
+				e.unread = d.readView(ctx, e, e.st.at(head))
+			}
 			// Without a head, git may have found another repository in the
 			// directories above, whose locks say nothing of this store's.
 			listed = d.readLocks(ctx, e, recs[i])
@@ -585,9 +600,10 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 
 func (d *doctor) badConfig(e *exam) CheckResult {
 	r := fromError(e.st.AddressName, e.configErr)
-	// A config checkout on this machine refuses another. A missing config is
-	// restored with git, which needs none.
-	if c := e.holder("", docformat.ConfigFile); c != nil && hasCode(e.configErr, CodeStoreConfigInvalid) {
+	// Only the fix of an invalid config is a checkin, which a config checkout here or
+	// a refused write stops.
+	invalid := hasCode(e.configErr, CodeStoreConfigInvalid)
+	if c := e.holder("", docformat.ConfigFile); c != nil && invalid {
 		file := d.checkoutFile(e, c.rec)
 		todo := []string{"correct that copy", command(d.vocab.Checkin, "check it in", arg(file))}
 		if c.rec.Base == "" {
@@ -598,9 +614,7 @@ func (d *doctor) badConfig(e *exam) CheckResult {
 	if e.settings.readOnly() {
 		r.Level = LevelWarning
 	}
-	// The fix of an invalid config is a checkin. A missing one is restored with
-	// git.
-	if hasCode(e.configErr, CodeStoreConfigInvalid) {
+	if invalid {
 		r.Fix = steps(append(d.obstacles(e, ""), r.Fix)...)
 	}
 	return r

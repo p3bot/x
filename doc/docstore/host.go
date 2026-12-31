@@ -26,10 +26,11 @@ func driverFor(backend Backend, named docformat.Driver) docformat.Driver {
 	return named
 }
 
-// namedDriver returns the driver that config.cue names at commit, or "" when it
-// names none, is missing, or does not decode.
-func (s *Stores) namedDriver(ctx context.Context, st Store, commit string) (docformat.Driver, error) {
-	src, err := s.config(ctx, st, commit)
+// namedDriver returns the driver that the store's config.cue names at head, or ""
+// when it names none, does not decode, or is not there. A discard and the release
+// of a lock need the driver of a store that its directory no longer holds.
+func (s *Stores) namedDriver(ctx context.Context, st Store, head string) (docformat.Driver, error) {
+	src, err := s.config(ctx, st, st.at(head))
 	if configUnusable(err) {
 		return "", nil
 	}

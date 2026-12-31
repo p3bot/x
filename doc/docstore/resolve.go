@@ -58,7 +58,7 @@ type Document struct {
 	Name string
 	// Title is empty for a document with none, as every one in a plain store is.
 	Title string
-	// Path is the file, relative to .docstore/.
+	// Path is the file, relative to the store's directory.
 	Path string
 	// Row is the document's metadata as committed, never checked against the
 	// schema. It is nil when there is none or it does not decode.
@@ -89,7 +89,8 @@ type Resolution struct {
 	// alias, but only part of its path, so a caller shows what it matched.
 	ByFragment bool
 	// Notices is a notice for each hosted store that the read served without
-	// bringing it to its host's head, or found renamed or transferred.
+	// bringing it to its host's head, or found renamed or transferred, and for each
+	// store that an answer from the others left out.
 	Notices []Notice
 }
 
@@ -97,6 +98,10 @@ type Resolution struct {
 // AMBIGUOUS with their addresses, whatever the remote, and one that fits none
 // is NOT_FOUND. Either carries the Resolution's notices with fault.WithResult,
 // as does any other failure of a read that has some.
+//
+// A store that cannot be read does not keep the others from being searched. Its
+// error is the answer only when none of them has the document, and a fragment
+// that one of them matches comes with a notice of it.
 //
 // The tool's own kind comes first: an address, an id, or an alias that names a
 // document of another kind is WRONG_KIND only when it names none of the tool's
@@ -221,10 +226,11 @@ func (s *Stores) withDocumentFiles(ctx context.Context, rd *reading, in Input, a
 		return err
 	}
 	// An id or an alias can name a document of another kind, and is then refused as
-	// that, so the stores of every kind are searched.
-	cover := coverage{pick: s.pick(), rule: kindRead}
+	// that, so the stores of every kind are searched. One with a fault of its own
+	// does not keep the others from being read.
+	cover := coverage{pick: s.pick(), rule: kindRead, apart: true}
 	if q.kind == docaddress.KindAddress {
-		cover.pick = s.pick(q.addr.Store())
+		cover.pick, cover.apart = s.pick(q.addr.Store()), false
 	}
 	return s.withIndex(ctx, rd, cover, func(ses *session) error {
 		var lacked lack
@@ -348,6 +354,12 @@ func (ses *session) resolve(ctx context.Context, q query) (Resolution, error) {
 		}
 		byFragment = true
 	}
+	// The document may be in a store that is set apart, so that nothing has the name
+	// is no answer, and what is only like it is one that a notice goes with.
+	if len(found) == 0 && len(ses.apart) > 0 {
+		return Resolution{}, ses.apartErr()
+	}
+	ses.partial = byFragment
 	switch len(found) {
 	case 0:
 		message := fmt.Sprintf("no document matches %q", q.Text)
@@ -577,7 +589,7 @@ func (s *Stores) ResolveIDPrefix(ctx context.Context, dir, prefix string) (Resol
 	}
 	rd := newReading()
 	var res Resolution
-	err = s.withIndex(ctx, rd, coverage{s.pick(addr.Store()), kindNamed}, func(ses *session) error {
+	err = s.withIndex(ctx, rd, coverage{pick: s.pick(addr.Store()), rule: kindNamed}, func(ses *session) error {
 		found, err := ses.documents(ses.index.ByIDPrefix(ctx, ses.keys(), addr.Path(), prefix))
 		switch {
 		case errors.Is(err, docindex.ErrPrefixTooShort):

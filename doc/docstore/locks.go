@@ -62,7 +62,7 @@ func (s *Stores) ListLocks(ctx context.Context, store string) (LockList, error) 
 		return fail(fmt.Errorf("list the locks of store %s: %w", st.AddressName, hostFailure(st, err)))
 	}
 	var out LockList
-	err = s.withIndex(ctx, rd, coverage{s.pick(store), kindNamed}, func(ses *session) error {
+	err = s.withIndex(ctx, rd, coverage{pick: s.pick(store), rule: kindNamed}, func(ses *session) error {
 		out.Locks = nil
 		for _, info := range held {
 			lock := Lock{Store: st, Info: info}
@@ -180,7 +180,8 @@ func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (out fou
 		}
 		return nil
 	})
-	if hasCode(err, fault.CodeNotFound) && docaddress.IsID(in.Text) {
+	// The lock of a store that is gone from its directory can still be released.
+	if (hasCode(err, fault.CodeNotFound) || notHeld(err)) && docaddress.IsID(in.Text) {
 		return s.lockByID(ctx, rd, in.Text, err)
 	}
 	if err != nil || out.ID == "" {
@@ -212,8 +213,11 @@ func (s *Stores) lockByID(ctx context.Context, rd *reading, id string, missing e
 			unread = join(unread, fmt.Errorf("store %s: %w", st.AddressName, err))
 		} else if out.Lock != nil {
 			kind, err := s.ownStore(ctx, rd, st)
-			if hasCode(err, CodeWrongKind) {
+			switch {
+			case hasCode(err, CodeWrongKind):
 				err = s.errWrongKind(OtherKind{Store: st, Kind: kind.Name, ID: id})
+			case notHeld(err):
+				err = nil
 			}
 			if err != nil {
 				return foundLock{}, err

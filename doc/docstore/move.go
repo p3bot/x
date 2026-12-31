@@ -248,7 +248,9 @@ func (s *Stores) delete(ctx context.Context, rd *reading, tgt target, out *Delet
 		if err != nil {
 			return writePlan{}, err
 		}
-		if !maps.Equal(found, now) {
+		// The document was found where its store then was, which it may since have
+		// been moved from whole.
+		if !maps.EqualFunc(found, now, func(a, b treeFile) bool { return a.same(b) && a.mode == b.mode }) {
 			return writePlan{}, s.errChangedMeanwhile(doc, "another writer changed its content, attachments, or metadata")
 		}
 		p := writePlan{exclusive: policy == docformat.PolicyExclusive, message: "delete " + portable(st, doc.Path)}

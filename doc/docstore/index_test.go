@@ -40,7 +40,7 @@ func TestRecoversACorruptIndex(t *testing.T) {
 				fill()
 				corruptIndex(t, s, offset)
 				outcomes, err := s.Reindex(t.Context())
-				if err != nil || len(outcomes) != 2 || outcomes[0].Err != nil || outcomes[1].Err != nil {
+				if err != nil || len(outcomes) != b.total(2) || outcomes[0].Err != nil || outcomes[1].Err != nil {
 					t.Errorf("Reindex = %+v, %v", outcomes, err)
 				}
 				page, err := s.Search(t.Context(), SearchRequest{Terms: "body"})
@@ -113,7 +113,7 @@ func TestReindexReportsEachStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		outcomes, err := s.Reindex(t.Context())
-		if err != nil || len(outcomes) != 2 {
+		if err != nil || len(outcomes) != b.total(2) {
 			t.Fatalf("Reindex = %+v, %v", outcomes, err)
 		}
 		if outcomes[0].Store.Name != "bad" || outcomes[0].Err == nil || outcomes[1].Store.Name != "good" || outcomes[1].Err != nil {
@@ -214,7 +214,7 @@ func TestGetFollowsAMovedIndex(t *testing.T) {
 				return err
 			}
 			defer func() { _ = lock.Release() }()
-			if res.Document.Name != "renamed" || ses.heads[st.Key] != now || now == was {
+			if res.Document.Name != "renamed" || ses.heads[st.Key].commit != now || now == was.commit {
 				t.Errorf("found %s at %s, want renamed at %s", res.Document.Name, ses.heads[st.Key], now)
 			}
 			return nil

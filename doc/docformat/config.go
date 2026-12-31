@@ -71,13 +71,13 @@ type Config struct {
 type Policies struct {
 	// Default is the store's policy, or empty for exclusive.
 	Default Policy
-	// Paths maps a directory, relative to .docstore/, to the policy of the
+	// Paths maps a directory, relative to the store's, to the policy of the
 	// documents under it.
 	Paths map[string]Policy
 }
 
 // Resolve returns the policy of documents in dir, a slash-separated directory
-// relative to .docstore/ ("" for the top). The longest key of Paths that is
+// relative to the store's ("" for the top). The longest key of Paths that is
 // dir or a whole-segment prefix of it wins; with none, Default; with no
 // Default, exclusive. A dir other than "" that contains an empty segment,
 // ".", or ".." returns an error wrapping ErrInvalidDir and no policy. Any

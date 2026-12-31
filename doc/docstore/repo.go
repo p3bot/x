@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
 	"strconv"
 	"strings"
 
@@ -98,7 +97,7 @@ func (r repo) branch(ctx context.Context) (string, githost.RefValue, error) {
 // the top of the repository, or "" for both when it holds nothing there. It
 // reads trees alone, which a blobless clone has.
 func (r repo) entry(ctx context.Context, commit, p string) (mode, id string, err error) {
-	out, err := r.run(ctx, nil, "ls-tree", commit, "--", p)
+	out, err := r.run(ctx, nil, "ls-tree", "--full-tree", commit, "--", pathspec(p))
 	if err != nil || len(out) == 0 {
 		return "", "", err
 	}
@@ -109,26 +108,25 @@ func (r repo) entry(ctx context.Context, commit, p string) (mode, id string, err
 	return fields[0], fields[2], nil
 }
 
-// file returns the regular file that commit holds at p, relative to .docstore/, or
-// none.
-func (r repo) file(ctx context.Context, commit, p string) ([]treeFile, error) {
-	mode, id, err := r.entry(ctx, commit, path.Join(docformat.StoreDir, p))
+// file returns the store's regular file p at a commit, or none.
+func (r repo) file(ctx context.Context, at point, p string) ([]treeFile, error) {
+	mode, id, err := r.entry(ctx, at.commit, at.path(p))
 	if err != nil {
 		return nil, r.unreadable(err)
 	}
 	if !isRegular(mode) {
 		return nil, nil
 	}
-	return []treeFile{{path: p, mode: mode, blob: id}}, nil
+	return []treeFile{{dir: at.dir, path: p, mode: mode, blob: id}}, nil
 }
 
 // isRegular reports whether a tree entry's mode is a regular file's. As for a
 // document, a symlink is not one.
 func isRegular(mode string) bool { return strings.HasPrefix(mode, "100") }
 
-// blob reads the file at p, relative to .docstore/, at commit.
-func (r repo) blob(ctx context.Context, commit, p string) ([]byte, error) {
-	return r.read(ctx, nil, "cat-file", "blob", commit+":"+path.Join(docformat.StoreDir, p))
+// blob reads the store's file p at a commit.
+func (r repo) blob(ctx context.Context, at point, p string) ([]byte, error) {
+	return r.read(ctx, nil, "cat-file", "blob", at.commit+":"+at.path(p))
 }
 
 // blobSizes returns the byte size of each blob. A missing blob is an error.
@@ -176,54 +174,44 @@ func (r repo) objects(ctx context.Context, names []string) ([]gitcli.Object, err
 	return objects, nil
 }
 
-const configPath = docformat.StoreDir + "/" + docformat.ConfigFile
-
-// config returns config.cue at commit as committed, or STORE_CONFIG_MISSING.
-func (s *Stores) config(ctx context.Context, st Store, commit string) ([]byte, error) {
+// config returns the config.cue of st at a commit as committed. It is
+// STORE_CONFIG_MISSING where the store's directory does not hold the store, so
+// every operation on the content of a head reads it first.
+func (s *Stores) config(ctx context.Context, st Store, at point) ([]byte, error) {
 	r := s.repo(st)
 	// The tree tells a config that is not committed from one whose content is
 	// lost, which a read of the content alone does not.
-	held, err := r.holdsConfig(ctx, commit)
+	held, err := r.holdsConfig(ctx, at)
 	if err != nil {
 		return nil, fmt.Errorf("find config.cue of store %s: %w", st.AddressName, err)
 	}
-	if held {
-		src, err := r.blob(ctx, commit, docformat.ConfigFile)
-		if err != nil {
-			return nil, fmt.Errorf("read config.cue of store %s: %w", st.AddressName, err)
-		}
-		return src, nil
+	if !held {
+		return nil, s.errNotHeld(ctx, st, at, "")
 	}
-	last, err := r.lastConfigCommit(ctx, commit)
+	src, err := r.blob(ctx, at, docformat.ConfigFile)
 	if err != nil {
-		return nil, fmt.Errorf("find the last config.cue of store %s: %w", st.AddressName, err)
+		return nil, fmt.Errorf("read config.cue of store %s: %w", st.AddressName, err)
 	}
-	fix := "ask the user to restore " + configPath + " with git in " + r.dir
-	if st.hosted() {
-		fix = "ask the user to restore " + configPath + " in " + st.Repo.String() + " with git or on the host"
+	if other := declaredOther(src, st.Name); other != "" {
+		return nil, s.errNotHeld(ctx, st, at, other)
 	}
-	if last != "" {
-		fix += ", from commit " + last + ", the last that held it"
-	}
-	if st.hosted() {
-		fix += "; then " + s.settings.Vocabulary.syncFix(st)
-	}
-	return nil, CodeStoreConfigMissing.New(fmt.Sprintf("store %s has no config.cue", st.AddressName), fix)
+	return src, nil
 }
 
-// holdsConfig reports whether commit holds config.cue as a regular file.
-func (r repo) holdsConfig(ctx context.Context, commit string) (bool, error) {
-	mode, _, err := r.entry(ctx, commit, configPath)
+// holdsConfig reports whether the store's directory at a commit has a config.cue
+// that is a regular file.
+func (r repo) holdsConfig(ctx context.Context, at point) (bool, error) {
+	mode, _, err := r.entry(ctx, at.commit, at.path(docformat.ConfigFile))
 	if err != nil {
 		return false, r.unreadable(err)
 	}
 	return isRegular(mode), nil
 }
 
-// lastConfigCommit returns the last commit before head that held config.cue,
-// where head does not, or "" when none did.
-func (r repo) lastConfigCommit(ctx context.Context, head string) (string, error) {
-	out, err := r.read(ctx, nil, "rev-list", "--first-parent", head, "--", configPath)
+// lastConfigCommit returns the last commit before head that held config.cue in its
+// directory, where head does not, or "" when none did.
+func (r repo) lastConfigCommit(ctx context.Context, head point) (string, error) {
+	out, err := r.read(ctx, nil, "rev-list", "--first-parent", head.commit, "--", pathspec(head.path(docformat.ConfigFile)))
 	if err != nil {
 		return "", err
 	}
@@ -231,7 +219,7 @@ func (r repo) lastConfigCommit(ctx context.Context, head string) (string, error)
 	// holds lasts until the parent of the one after it.
 	next := ""
 	for _, commit := range strings.Fields(string(out)) {
-		held, err := r.holdsConfig(ctx, commit)
+		held, err := r.holdsConfig(ctx, point{commit, head.dir})
 		if err != nil {
 			return "", err
 		}
@@ -258,9 +246,9 @@ func (s *Stores) decodeConfig(st Store, src []byte) (docformat.Config, error) {
 // defaultBranch is the content branch of a store created here.
 const defaultBranch = "main"
 
-// create makes the bare repository in its existing empty directory, with one
-// commit that holds config as config.cue.
-func (s *Stores) create(ctx context.Context, r repo, config []byte, author gitcli.Signature, message string) (string, githost.Cost, error) {
+// create makes the bare repository r in its existing empty directory, with one
+// commit that holds config as the config.cue in dir.
+func (s *Stores) create(ctx context.Context, r repo, dir string, config []byte, author gitcli.Signature, message string) (string, githost.Cost, error) {
 	// An empty template keeps the user's git installation out of the store.
 	if _, err := r.run(ctx, nil, "init", "--quiet", "--bare", "--template=", "--initial-branch="+defaultBranch, "."); err != nil {
 		return "", githost.Cost{}, err
@@ -277,7 +265,7 @@ func (s *Stores) create(ctx context.Context, r repo, config []byte, author gitcl
 	if err != nil {
 		return "", githost.Cost{}, err
 	}
-	if tree, err = write(fmt.Appendf(nil, "040000 tree %s\t%s\n", tree, docformat.StoreDir), "mktree"); err != nil {
+	if tree, err = write(fmt.Appendf(nil, "%s tree %s\t%s\x00", treeMode, tree, dir), "mktree", "-z"); err != nil {
 		return "", githost.Cost{}, err
 	}
 

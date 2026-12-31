@@ -12,7 +12,8 @@ import (
 
 // Domain codes raised by docstore.
 var (
-	// CodeNoStore: the repository holds no .docstore/.
+	// CodeNoStore: no directory at the root of the repository holds a store, or may
+	// hold a broken one.
 	CodeNoStore = fault.MustDomain("NO_STORE", fault.ExitNotFound)
 	// CodeCheckedOut: a checkout on this machine is in the way.
 	CodeCheckedOut = fault.MustDomain("CHECKED_OUT", fault.ExitConflict)
@@ -35,8 +36,10 @@ var (
 	// machine, or its content is in neither that nor its host's. No read that
 	// covers the store is served.
 	CodeStoreUnreadable = fault.MustDomain("STORE_UNREADABLE", fault.ExitConfig)
-	// CodeStoreConfigMissing: the store has no config.cue, so its kind is not
-	// known, and no operation on its documents is served.
+	// CodeStoreConfigMissing: the store's directory has no config.cue that is the
+	// store's: it is missing, or is that of a store of another name. No operation on
+	// the store's content is served, so that no other store's files are taken for its
+	// own.
 	CodeStoreConfigMissing = fault.MustDomain("STORE_CONFIG_MISSING", fault.ExitConfig)
 	// CodeStoreConfigInvalid: the store's config.cue does not decode, or is
 	// newer than this module. Reads are served while its kind can be read.

@@ -249,14 +249,16 @@ func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left, 
 				return s.agentErr(co.dir, fmt.Errorf("docstore: rename checked-in document: %w", err))
 			}
 		}
-		row := record{ID: rec.ID, stagedState: stagedState{RowBase: commit}}
+		head := co.st.at(commit)
+		row := record{ID: rec.ID, stagedState: stagedState{RowBase: head.commit, RowBaseDir: head.dir}}
 		if rec.StagedRow != old.StagedRow {
-			if row, conflicts, err = s.stagedSince(ctx, co.st, old, rec, commit); err != nil {
+			if row, conflicts, err = s.stagedSince(ctx, co.st, old, rec, head); err != nil {
 				return err
 			}
 		}
 		err = s.save(co, func(rec *record) {
-			rec.Base, rec.Path, rec.Token, rec.stagedState = commit, target, "", row.stagedState
+			rec.Base, rec.BaseDir = head.commit, head.dir
+			rec.Path, rec.Token, rec.stagedState = target, "", row.stagedState
 			if rec.Kind != kindConfig {
 				rec.Kind = kindDocument
 			}
@@ -271,7 +273,7 @@ func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left, 
 
 // stagedSince returns later with its row moved onto commit, which holds what was
 // staged in committed, and the fields that commit gave another value.
-func (s *Stores) stagedSince(ctx context.Context, st Store, committed, later record, commit string) (record, []FieldConflict, error) {
+func (s *Stores) stagedSince(ctx context.Context, st Store, committed, later record, commit point) (record, []FieldConflict, error) {
 	_, base, err := s.stagedRows(ctx, st, committed)
 	if err != nil {
 		return record{}, nil, err
@@ -314,7 +316,7 @@ func (s *Stores) refreshIndex(ctx context.Context, st Store) error {
 	}
 	rd := newReading()
 	rd.tried[st.repoKey] = true
-	err := s.withIndex(ctx, rd, coverage{cover, kindAny}, func(*session) error { return nil })
+	err := s.withIndex(ctx, rd, coverage{pick: cover, rule: kindAny}, func(*session) error { return nil })
 	if _, failed := errors.AsType[*fetchError](err); failed {
 		return nil
 	}
@@ -439,7 +441,7 @@ func (c *committer) attempt(ctx context.Context) (bool, error) {
 // placed among. config.cue is in the clone already.
 func (c *committer) reads(ctx context.Context, head string) ([]treeFile, error) {
 	rec := c.co.rec
-	t, err := c.stores.repo(c.co.st).tree(ctx, head)
+	t, err := c.stores.repo(c.co.st).tree(ctx, c.co.st.at(head))
 	if err != nil {
 		return nil, err
 	}
@@ -504,7 +506,7 @@ func (c *committer) buildDocument(ctx context.Context, head string) (string, err
 	if cfg.Kind.Extension != rec.ext() {
 		return "", s.errOtherExtension(co, cfg.Kind.Extension)
 	}
-	t, err := s.repo(co.st).tree(ctx, head)
+	t, err := s.repo(co.st).tree(ctx, co.st.at(head))
 	if err != nil {
 		return "", err
 	}
@@ -591,7 +593,7 @@ func (c *committer) mergeStaged(ctx context.Context, head string, t tree) (docfo
 	merged, conflicts := mergeRows(base, now, staged)
 	if len(conflicts) > 0 {
 		moved := co.rec
-		if err := stageRow(&moved, head, now, merged); err != nil {
+		if err := stageRow(&moved, co.st.at(head), now, merged); err != nil {
 			return nil, err
 		}
 		err := s.save(co, func(rec *record) { rec.stagedState = moved.stagedState })
@@ -691,11 +693,11 @@ func describeViolations(violations []docformat.Violation) string {
 // each store in the repository holds, by its own name.
 func (c *committer) buildConfig(ctx context.Context, head string, locks map[string]int) (string, error) {
 	s, co := c.stores, c.co
-	current, err := s.config(ctx, co.st, head)
+	current, err := s.config(ctx, co.st, co.st.at(head))
 	if err != nil {
 		return "", err
 	}
-	t, err := s.repo(co.st).tree(ctx, head)
+	t, err := s.repo(co.st).tree(ctx, co.st.at(head))
 	if err != nil {
 		return "", err
 	}

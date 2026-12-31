@@ -1,5 +1,5 @@
 // Package docindex is the document store's read model: one SQLite FTS5 file,
-// partitioned by store, updated from a stream of changes under .docstore/ and
+// partitioned by store, updated from a stream of changes in each store and
 // never running git. It answers search, directory listings, lookups by id,
 // alias, id prefix, and address, and back-links across stores.
 //

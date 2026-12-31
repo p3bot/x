@@ -114,7 +114,7 @@ func (s *Stores) rebase(ctx context.Context, c *committer, head string, now, bas
 	if err := xdg.Ensure(staged); err != nil {
 		return fmt.Errorf("docstore: %w", err)
 	}
-	p := &pendingRebase{Head: head, Path: now[bodyKey].path, Kind: co.rec.Kind}
+	p := &pendingRebase{Head: head, HeadDir: co.st.Directory, Path: now[bodyKey].path, Kind: co.rec.Kind}
 	if p.Kind != kindConfig && (p.Kind == kindNew || p.Path != co.rec.Path) {
 		p.Kind = kindDocument
 	}
@@ -249,19 +249,20 @@ func (s *Stores) applyRebase(ctx context.Context, co *checkout) (*Rebase, error)
 		s.rebaseStep()
 	}
 	old := co.rec
-	row := record{ID: old.ID, stagedState: stagedState{RowBase: p.Head}}
+	row := record{ID: old.ID, stagedState: stagedState{RowBase: p.Head, RowBaseDir: p.HeadDir}}
 	if old.StagedRow != "" {
 		row = old
 		base, staged, err := s.stagedRows(ctx, co.st, old)
 		if err != nil {
 			return nil, err
 		}
-		if out.RowConflicts, err = s.rebaseRow(ctx, co.st, &row, p.Head, base, staged); err != nil {
+		if out.RowConflicts, err = s.rebaseRow(ctx, co.st, &row, p.head(), base, staged); err != nil {
 			return nil, err
 		}
 	}
 	err := s.save(co, func(rec *record) {
-		rec.Base, rec.Path, rec.Kind, rec.Pending = p.Head, p.Path, p.Kind, nil
+		rec.Base, rec.BaseDir = p.Head, p.HeadDir
+		rec.Path, rec.Kind, rec.Pending = p.Path, p.Kind, nil
 		rec.stagedState = row.stagedState
 	})
 	if !replaced(err) {

@@ -147,9 +147,10 @@ type Vocabulary struct {
 	// StoreInit creates a local store, and takes its name.
 	StoreInit gitlock.Template
 	// StoreInitHosted creates a store in a hosted repository, and takes its name,
-	// then the repository as host/owner/repo.
+	// the repository as host/owner/repo, then the store's directory.
 	StoreInitHosted gitlock.Template
-	// StoreRegister takes a repository as host/owner/repo.
+	// StoreRegister registers every store of a repository, which it takes as
+	// host/owner/repo.
 	StoreRegister gitlock.Template
 	// StoreForget takes a store.
 	StoreForget gitlock.Template
@@ -174,7 +175,8 @@ type Vocabulary struct {
 	// names it, and names the kind alone where there is none here.
 	KindTools map[string]string
 	// AliasFlag is the flag by which StoreInitHosted and StoreRegister take an
-	// alias, such as "--alias".
+	// alias, such as "--alias". It takes the alias alone for StoreInitHosted, which
+	// makes one store, and <store>=<alias> for StoreRegister.
 	AliasFlag string
 	// AttachNameFlag is the flag by which the tool's attach command takes the
 	// attachment's name, such as "--name".
@@ -239,14 +241,28 @@ func (v Vocabulary) checkedOutFix() string {
 		command(v.Checkouts, "list the checkouts") + ")"
 }
 
-// aliasNewFix is the fix of a new hosted store whose name is taken. t is the command
-// that adds the store, and args what it takes.
-func (v Vocabulary) aliasNewFix(t gitlock.Template, args ...gitlock.Arg) string {
+// aliasInitFix is the fix of a store to create in a hosted repository whose name is
+// taken on this machine.
+func (v Vocabulary) aliasInitFix(st Store) string {
 	if v.AliasFlag == "" {
 		return "give the new store an alias for this machine"
 	}
 	return "give the new store an alias for this machine: " +
-		command(t, "repeat the command with "+v.AliasFlag+" <alias>", append(args, arg(v.AliasFlag), choice("<alias>"))...)
+		command(v.StoreInitHosted, "repeat the command with "+v.AliasFlag+" <alias>", append(initArgs(st), arg(v.AliasFlag), choice("<alias>"))...)
+}
+
+func initArgs(st Store) []gitlock.Arg {
+	return []gitlock.Arg{arg(st.Name), arg(st.Repo.String()), arg(st.Directory)}
+}
+
+// aliasRegisterFix registers a repository with an alias for its store called name.
+func (v Vocabulary) aliasRegisterFix(repo Repo, name string) string {
+	if v.AliasFlag == "" {
+		return v.registerFix(repo) + " with an alias for store " + name + " on this machine that no store uses"
+	}
+	alias := gitlock.Pair(arg(name), choice("<alias>"))
+	return "give store " + name + " an alias for this machine that no store uses: " +
+		command(v.StoreRegister, "register "+repo.String()+" with "+v.AliasFlag+" "+name+"=<alias>", arg(repo.String()), arg(v.AliasFlag), alias)
 }
 
 // localNameFix is the fix of a new local store whose name is taken. It offers no
@@ -290,17 +306,20 @@ func (v Vocabulary) clashAfterPushFix(reg registry, st Store) string {
 	if other, ok := reg.aliasOwner(st.Name); ok {
 		return v.aliasOtherFix(other.Alias) + ", then " + v.registerFix(st.Repo)
 	}
-	if v.AliasFlag == "" {
-		return v.registerFix(st.Repo) + " with an alias for this machine that no store uses"
-	}
-	return "give the store an alias for this machine that no store uses: " +
-		command(v.StoreRegister, "register "+st.Repo.String()+" with "+v.AliasFlag+" <alias>", arg(st.Repo.String()), arg(v.AliasFlag), choice("<alias>"))
+	return v.aliasRegisterFix(st.Repo, st.Name)
+}
+
+// addFix adds the stores of a repository that are not registered here, if the user
+// wants them.
+func (v Vocabulary) addFix(repo Repo) string {
+	return "ask the user whether to add the store to this machine, since it may have been left out on purpose; only if they want it, " +
+		v.registerFix(repo) + ", which adds every store of the repository that is not registered here"
 }
 
 func (v Vocabulary) noStoreFix(repo Repo) string {
 	return "ask the user whether to initialise a store there, since that pushes a commit to the default branch, " +
-		"and what to name it, since the name never changes; only then " +
-		command(v.StoreInitHosted, "initialise a store in "+repo.String(), choice("<name>"), arg(repo.String()))
+		"what to name it, since the name never changes, and which new directory at the root of the repository to keep it in; only then " +
+		command(v.StoreInitHosted, "initialise a store in "+repo.String(), choice("<name>"), arg(repo.String()), choice("<directory>"))
 }
 
 func (v Vocabulary) aliasOtherFix(store string) string {

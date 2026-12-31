@@ -152,7 +152,7 @@ func (s *Stores) attachmentCap(ctx context.Context, st Store) (int64, error) {
 		if err != nil {
 			return fmt.Errorf("store %s: %w", st.AddressName, err)
 		}
-		src, err := s.config(ctx, st, head)
+		src, err := s.config(ctx, st, st.at(head))
 		if err == nil {
 			cfg, err = s.decodeConfig(st, src)
 		}
@@ -291,10 +291,11 @@ func (s *Stores) Diff(ctx context.Context, p string) (Diff, error) {
 		}
 		out.Unchanged = e.unchanged()
 		r := s.repo(co.st)
-		return s.withChanges(ctx, co.st, co.rec.Base, e.changes(), func(index string) error {
+		base := co.rec.base()
+		return s.withChanges(ctx, co.st, base, e.changes(), func(index string) error {
 			out.Text, err = r.git.Run(ctx, gitcli.Command{Dir: r.dir, IndexFile: index, Args: []string{
 				"diff-index", "--cached", "--patch", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-color",
-				"--relative=" + docformat.StoreDir + "/", co.rec.Base,
+				"--relative=" + base.path(""), base.commit,
 			}})
 			if err != nil {
 				return fmt.Errorf("compare the checkout with its base: %w", err)

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/git/githost"
 )
 
@@ -131,7 +130,7 @@ func (s *Stores) fetch(ctx context.Context, l lack) error {
 		return nil
 	}
 	// With no lock held, the store can be forgotten under the fetch.
-	if reg, regErr := s.readRegistry(); regErr == nil && !reg.has(st.Key) {
+	if reg, regErr := s.readRegistry(); regErr == nil && !reg.hasRepo(st.repoKey) {
 		return errForgotten(st.Key).WithCause(err)
 	}
 	if missing, ok := errors.AsType[*githost.MissingObjectError](err); ok {
@@ -156,7 +155,7 @@ func (s *Stores) errLostBlob(st Store, files []treeFile, missing *githost.Missin
 	file := "the file"
 	for _, f := range files {
 		if f.blob == missing.ID {
-			file = docformat.StoreDir + "/" + f.path
+			file = shown(f.rooted())
 			break
 		}
 	}

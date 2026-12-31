@@ -52,12 +52,12 @@ func syncedStore(t *testing.T, files map[string]string) (*backend, *Stores, Stor
 	return b, s, st, clock
 }
 
-// hostCommit commits files, by path from .docstore/, on the host alone.
+// hostCommit commits files, by path from the store's directory, on the host alone.
 func hostCommit(t *testing.T, b *backend, st Store, files map[string]string) string {
 	t.Helper()
 	full := map[string]string{}
 	for p, content := range files {
-		full[docformat.StoreDir+"/"+p] = content
+		full[st.at("").path(p)] = content
 	}
 	return commitTo(t, b.host.repo(st.Repo.Owner).Dir(), full)
 }
@@ -153,11 +153,11 @@ func get(t *testing.T, s *Stores, input string) (Content, error) {
 
 func syncAll(t *testing.T, s *Stores, stores ...string) []SyncOutcome {
 	t.Helper()
-	outcomes, err := s.Sync(t.Context(), stores...)
+	synced, err := s.Sync(t.Context(), stores...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return outcomes
+	return synced.Stores
 }
 
 func TestReadSyncsAfterTheTTL(t *testing.T) {
@@ -395,7 +395,7 @@ func TestConfigReadsFallBackWithTheHostDown(t *testing.T) {
 // teamConfigOf returns config.cue as the host holds it at commit.
 func teamConfigOf(t *testing.T, b *backend, st Store, commit string) string {
 	t.Helper()
-	return gittest.Run(t, b.host.repo(st.Repo.Owner).Dir(), "show", commit+":"+configPath) + "\n"
+	return gittest.Run(t, b.host.repo(st.Repo.Owner).Dir(), "show", commit+":"+st.configPath()) + "\n"
 }
 
 func TestSyncToABranchWithNoCommit(t *testing.T) {
@@ -902,7 +902,7 @@ func TestInitHostedCountsAsASync(t *testing.T) {
 	fake, s := hostedStores(t, nil)
 	clock := &testClock{t: syncedAt}
 	s.now = clock.now
-	created, err := s.InitHosted(t.Context(), NewHostedStore{Repo: hostedAddress, Name: "team"})
+	created, err := s.InitHosted(t.Context(), NewHostedStore{Directory: testDir, Repo: hostedAddress, Name: "team"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,7 @@ import (
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/xdg"
-	"github.com/p3bot/x/doc/docformat"
+
 	"github.com/p3bot/x/git/githost"
 )
 
@@ -32,8 +32,10 @@ type ReplacedClone struct {
 // store in the repository from it. It is the repair of a clone that is damaged or
 // gone. The stores stay registered, with their aliases, settings, and checkouts.
 //
-// The new clone first gets what the checkouts were made from. Where the host no
-// longer holds that, the error is CHECKED_OUT, naming the checkout. A local
+// The new clone first gets the config.cue of every store, and what the checkouts
+// were made from. Where the host no longer holds that, the error is CHECKED_OUT,
+// naming the checkout. A store that is gone from its directory does not stop it, and
+// then fails as before. A local
 // store's repository is its only copy, and is refused with INVALID_ARGUMENT.
 //
 // A failure leaves the old clone in place, unless it came after the replacement:
@@ -196,16 +198,16 @@ func (n cloneNeed) ids() []string {
 }
 
 // cloneNeeds returns what the new clone r of the repository of stores must hold
-// and does not: the config.cue at its branch, and the commits, files, and rows
-// that a checkout reads with no step that would fetch them. The blobs are known
+// and does not: the config.cue of each store at its branch, and the commits, files,
+// and rows that a checkout reads with no step that would fetch them. The blobs are known
 // only once no commit is missing. The caller holds the repository's lock, so no
 // checkout changes meanwhile.
 func (s *Stores) cloneNeeds(ctx context.Context, r repo, stores []Store) (cloneNeed, error) {
 	type use struct {
-		co     *checkout
-		commit string
-		// at is the checkout's record as it is, or will be, at commit.
-		at record
+		co *checkout
+		at point
+		// rec is the checkout's record as it is, or will be, at that commit.
+		rec record
 	}
 	var uses []use
 	for _, st := range stores {
@@ -215,19 +217,19 @@ func (s *Stores) cloneNeeds(ctx context.Context, r repo, stores []Store) (cloneN
 		}
 		for _, rec := range recs {
 			co := &checkout{st: st, rec: rec, dir: s.layout.copyDir(st.Key, rec)}
-			uses = append(uses, use{co, rec.Base, rec}, use{co, rec.RowBase, rec})
+			uses = append(uses, use{co, rec.base(), rec}, use{co, rec.rowBase(), rec})
 			if p := rec.Pending; p != nil {
-				uses = append(uses, use{co, p.Head, record{Kind: p.Kind, ID: rec.ID, Path: p.Path}})
+				uses = append(uses, use{co, p.head(), record{Kind: p.Kind, ID: rec.ID, Path: p.Path}})
 			}
 		}
 	}
 	// A checkout that never finished starting has no base.
-	uses = slices.DeleteFunc(uses, func(u use) bool { return u.commit == "" })
+	uses = slices.DeleteFunc(uses, func(u use) bool { return u.at == point{} })
 
 	need := cloneNeed{commits: map[string]*checkout{}, blobs: map[string]*checkout{}}
 	if len(uses) > 0 {
 		for _, u := range uses {
-			need.commits[u.commit] = u.co
+			need.commits[u.at.commit] = u.co
 		}
 		held, err := r.heldCommits(ctx, slices.Sorted(maps.Keys(need.commits))...)
 		if err != nil {
@@ -243,19 +245,19 @@ func (s *Stores) cloneNeeds(ctx context.Context, r repo, stores []Store) (cloneN
 	if err != nil {
 		return cloneNeed{}, err
 	}
-	files, err := r.file(ctx, head, docformat.ConfigFile)
+	files, err := r.lackingConfigs(ctx, stores, head)
 	if err != nil {
 		return cloneNeed{}, err
 	}
 	owners := map[string]*checkout{}
 	for _, u := range uses {
-		t, err := r.tree(ctx, u.commit)
+		t, err := r.tree(ctx, u.at)
 		if err != nil {
 			return cloneNeed{}, err
 		}
-		reads := slices.Collect(maps.Values(t.files(u.at)))
-		if u.at.ID != "" {
-			row, err := t.row(u.at.ID)
+		reads := slices.Collect(maps.Values(t.files(u.rec)))
+		if u.rec.ID != "" {
+			row, err := t.row(u.rec.ID)
 			if err != nil {
 				return cloneNeed{}, err
 			}

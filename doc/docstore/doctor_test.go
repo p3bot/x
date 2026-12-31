@@ -139,7 +139,7 @@ func TestDoctorOfSoundStoresFindsAndChangesNothing(t *testing.T) {
 		h := doctorOf(t, s)
 		wantCodes(t, h)
 		wantHealth(t, h, true)
-		if len(h.Stores) != 2 || h.Stores[0].Store.Name != "empty" || h.Stores[1].Store.Name != "scratch" {
+		if len(h.Stores) != 1+b.total(1) || h.Stores[0].Store.Name != "empty" || h.Stores[1].Store.Name != "scratch" {
 			t.Errorf("stores = %+v", h.Stores)
 		}
 		// A hosted store's clone is given the objects that it is judged by.
@@ -245,7 +245,7 @@ func TestDoctorContent(t *testing.T) {
 			"misplaced attachment": {
 				files: map[string]string{idA + "-att-x.png": "x"},
 				code:  CheckMisplacedAttachment, subject: "scratch:" + idA + "-att-x.png", problem: []string{"scratch:notes/plan"},
-				fix: []string{"to .docstore/notes/" + idA + "-att-x.png", "with git"},
+				fix: []string{"to scratch/notes/" + idA + "-att-x.png", "with git"},
 			},
 			"attachment of no document": {
 				files: map[string]string{"notes/" + idC + "-att-x.png": "x"},
@@ -259,7 +259,7 @@ func TestDoctorContent(t *testing.T) {
 			},
 			"row that does not decode": {
 				files: map[string]string{rowPath(t, idA): "order: string\n"},
-				code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"ask the user to correct .docstore/" + rowPath(t, idA) + " with git"}, absent: []string{"kb "},
+				code:  "SCHEMA_INVALID", subject: "scratch:notes/plan", fix: []string{"ask the user to correct scratch/" + rowPath(t, idA) + " with git"}, absent: []string{"kb "},
 			},
 			"row with a bad order key": {
 				files: map[string]string{rowPath(t, idA): row("!")},
@@ -299,7 +299,7 @@ func TestDoctorContent(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				s, st := b.doctorStore(t, docformat.PolicyExclusive)
 				if name == "path that holds a line break" {
-					commitTo(t, hostDir(t, s, st), map[string]string{`".docstore/notes/a\nb.txt"`: "x"})
+					commitTo(t, hostDir(t, s, st), map[string]string{`"scratch/notes/a\nb.txt"`: "x"})
 				} else {
 					commitDocs(t, s, st, tc.files)
 				}
@@ -324,14 +324,14 @@ func TestDoctorContent(t *testing.T) {
 	})
 }
 
-// commitMode commits an entry of the mode at p, relative to .docstore/. ref is the
+// commitMode commits an entry of the mode at p, relative to scratch/. ref is the
 // target of a symlink, or the commit of a submodule.
 func commitMode(t *testing.T, s *Stores, st Store, mode, p, ref string) {
 	t.Helper()
 	dir := hostDir(t, s, st)
-	change := fmt.Sprintf("M %s %s .docstore/%s\n", mode, ref, p)
+	change := fmt.Sprintf("M %s %s scratch/%s\n", mode, ref, p)
 	if mode == "120000" {
-		change = fmt.Sprintf("M %s inline .docstore/%s\ndata %d\n%s\n", mode, p, len(ref), ref)
+		change = fmt.Sprintf("M %s inline scratch/%s\ndata %d\n%s\n", mode, p, len(ref), ref)
 	}
 	gittest.RunInput(t, dir, "commit refs/heads/main\ncommitter Web Editor <web@example.com> 1800000000 +1000\n"+
 		"data 1\nx\nfrom refs/heads/main^0\n"+change, "fast-import", "--quiet")
@@ -697,7 +697,7 @@ func TestDoctorFindsALostBlob(t *testing.T) {
 	t.Parallel()
 	for _, file := range []string{planFile, rowPath(t, idA)} {
 		s, st := doctorStore(t, docformat.PolicyExclusive)
-		loseObject(t, s.layout.repoDir(st.repoKey), "main:.docstore/"+file)
+		loseObject(t, s.layout.repoDir(st.repoKey), "main:scratch/"+file)
 		h := doctorOf(t, s)
 		wantCodes(t, h, "STORE_UNREADABLE")
 		wantHolds(t, "fix", resultOf(t, h, "STORE_UNREADABLE").Fix, s.layout.repoDir(st.repoKey))
@@ -1274,7 +1274,7 @@ func TestDoctorUnfinishedCheckouts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.save(&checkout{st: st, rec: recs[0], dir: filepath.Dir(co.Path)}, func(r *record) { r.Base = "" }); err != nil {
+		if err := s.save(&checkout{st: st, rec: recs[0], dir: filepath.Dir(co.Path)}, func(r *record) { r.Base, r.BaseDir = "", "" }); err != nil {
 			t.Fatal(err)
 		}
 		later(s)
@@ -1700,7 +1700,7 @@ func unfinish(t *testing.T, s *Stores, st Store, co Checkout) {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(recs, func(r record) bool { return r.Ckid == co.Ckid })
-	if err := s.save(&checkout{st: st, rec: recs[i], dir: filepath.Dir(co.Path)}, func(r *record) { r.Base = "" }); err != nil {
+	if err := s.save(&checkout{st: st, rec: recs[i], dir: filepath.Dir(co.Path)}, func(r *record) { r.Base, r.BaseDir = "", "" }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -2077,7 +2077,7 @@ func TestDoctorAliases(t *testing.T) {
 			t.Errorf("result = %+v", r)
 		}
 		wantHolds(t, "problem", r.Problem, "ambiguous", "scratch:notes/plan", "scratch:notes/other")
-		wantHolds(t, "fix", r.Fix, "ask the user which document keeps it", ".docstore/"+rowPath(t, idA), ".docstore/"+rowPath(t, idB), "with git")
+		wantHolds(t, "fix", r.Fix, "ask the user which document keeps it", "scratch/"+rowPath(t, idA), "scratch/"+rowPath(t, idB), "with git")
 		commitDocs(t, s, st, map[string]string{rowPath(t, idB): row("a1")})
 		if res, err := resolve(t, s, "TKT-1"); err != nil || res.Document.ID != idA {
 			t.Errorf("Resolve = %+v, %v", res, err)
@@ -2111,7 +2111,7 @@ func TestDoctorAliases(t *testing.T) {
 			commitDocs(t, s, st, files)
 			r := resultOf(t, doctorOf(t, s), CheckDuplicateAlias)
 			wantHolds(t, "problem", r.Problem, "is the id of scratch:notes/other")
-			wantHolds(t, "fix", r.Fix, "leaving the document whose id it is", ".docstore/"+rowPath(t, idA))
+			wantHolds(t, "fix", r.Fix, "leaving the document whose id it is", "scratch/"+rowPath(t, idA))
 			if strings.Contains(r.Problem, "ambiguous") || strings.Contains(r.Fix, rowPath(t, idB)) || r.Subject != "scratch:"+idB {
 				t.Errorf("result = %+v", r)
 			}
@@ -2433,7 +2433,7 @@ func TestDoctorKeepsStagedMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.save(&checkout{st: st, rec: recs[0], dir: filepath.Dir(co.Path)}, func(r *record) { r.Base, r.RowBase = "", "" }); err != nil {
+		if err := s.save(&checkout{st: st, rec: recs[0], dir: filepath.Dir(co.Path)}, func(r *record) { r.Base, r.BaseDir, r.RowBase, r.RowBaseDir = "", "", "", "" }); err != nil {
 			t.Fatal(err)
 		}
 		takeClaim(t, s, st, co.ID, checkOut(t, s, "other"))

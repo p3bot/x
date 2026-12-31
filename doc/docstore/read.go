@@ -42,7 +42,7 @@ func (s *Stores) Get(ctx context.Context, in Input) (Content, error) {
 		if err != nil {
 			return fmt.Errorf("read %s from store %s: %w", res.Document.Path, res.Store.AddressName, err)
 		}
-		content = Content{Resolution: res, Body: body, Commit: commit, Live: live}
+		content = Content{Resolution: res, Body: body, Commit: commit.commit, Live: live}
 		return nil
 	})
 	if err != nil {
@@ -119,7 +119,7 @@ func (s *Stores) GetAttachment(ctx context.Context, in Input, name string) (Atta
 		if err := s.writeCopy(dest, data, 0o600); err != nil {
 			return orOtherRoot(err)
 		}
-		out = AttachmentCopy{Resolution: res, Path: dest, Commit: commit, Live: live}
+		out = AttachmentCopy{Resolution: res, Path: dest, Commit: commit.commit, Live: live}
 		return nil
 	})
 	if err != nil {
@@ -196,7 +196,8 @@ type Paging = docindex.Paging
 // ListRequest is a listing of one directory.
 type ListRequest struct {
 	// Dir is an address, store:dir, or store: for the top of the store. Empty
-	// is the top of every registered store of the tool's own kind. A store of
+	// is the top of every registered store of the tool's own kind, where one that
+	// cannot be read is left out with a notice, unless no other is left. A store of
 	// another kind is WRONG_KIND.
 	Dir string
 	// Recursive lists every document below Dir, and no directories.
@@ -221,18 +222,21 @@ type Entry struct {
 // for an empty directory. The top of a store always exists, and an empty one
 // lists nothing.
 func (s *Stores) List(ctx context.Context, req ListRequest) (Page[Entry], error) {
-	cover := coverage{s.pick(), kindOwn}
+	cover := coverage{pick: s.pick(), rule: kindOwn, apart: true}
 	dir := ""
 	if req.Dir != "" {
 		addr, err := s.parseAddress(req.Dir)
 		if err != nil {
 			return Page[Entry]{}, err
 		}
-		cover, dir = coverage{s.pick(addr.Store()), kindNamed}, addr.Path()
+		cover, dir = coverage{pick: s.pick(addr.Store()), rule: kindNamed}, addr.Path()
 	}
 	rd := newReading()
 	var page Page[Entry]
 	err := s.withIndex(ctx, rd, cover, func(ses *session) error {
+		if err := ses.answerPartly(); err != nil {
+			return err
+		}
 		found, err := ses.index.List(ctx, docindex.ListQuery{
 			Stores: ses.keys(), Dir: dir, Recursive: req.Recursive, Paging: req.Paging,
 		})
@@ -282,8 +286,8 @@ type SearchRequest struct {
 	// Terms is plain words, never a query language. A match holds every one.
 	Terms string
 	// Stores limits the search to the stores named, by name or alias. Empty is
-	// every registered store of the tool's own kind. One of another kind is
-	// WRONG_KIND.
+	// every registered store of the tool's own kind, as for ListRequest.Dir. One of
+	// another kind is WRONG_KIND.
 	Stores []string
 	Paging
 }
@@ -292,11 +296,14 @@ type SearchRequest struct {
 func (s *Stores) Search(ctx context.Context, req SearchRequest) (Page[Document], error) {
 	rd := newReading()
 	var page Page[Document]
-	cover := coverage{s.pick(req.Stores...), kindOwn}
+	cover := coverage{pick: s.pick(req.Stores...), rule: kindOwn, apart: true}
 	if len(req.Stores) > 0 {
-		cover.rule = kindNamed
+		cover.rule, cover.apart = kindNamed, false
 	}
 	err := s.withIndex(ctx, rd, cover, func(ses *session) error {
+		if err := ses.answerPartly(); err != nil {
+			return err
+		}
 		found, err := ses.index.Search(ctx, docindex.SearchQuery{
 			Stores: ses.keys(), Input: req.Terms, Paging: req.Paging,
 		})

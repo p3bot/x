@@ -73,3 +73,26 @@ func TestStoreKindCheck(t *testing.T) {
 		t.Errorf("String = %s, want %s", got, want)
 	}
 }
+
+func TestDecodeIdentity(t *testing.T) {
+	for src, want := range map[string]docformat.Identity{
+		declared + "name: \"kb\"\nfields: {}\n":                      {Store: true, Name: "kb"},
+		"format: \"docstore\"\nname: \"kb\"\nlater: {a: int}\n":      {Store: true, Name: "kb"},
+		"format: \"docstore\"\n":                                     {Store: true},
+		"format: \"docstore\"\nname: 3\n":                            {Store: true},
+		"format: \"docstore\"\nname: string\n":                       {Store: true},
+		"format: \"docstore\"\nname: \"No Good\"\n":                  {Store: true},
+		"format: \"docstore\"\nname: \"kb\"\nname: \"other\"\n":      {Store: true},
+		"name: \"kb\"\n":                                             {Name: "kb"},
+		"format: \"other\"\nname: \"kb\"\n":                          {Name: "kb"},
+		"package p\n\nimport \"list\"\n\n#D: format: \"docstore\"\n": {},
+		"": {},
+	} {
+		if got, err := docformat.DecodeIdentity([]byte(src)); err != nil || got != want {
+			t.Errorf("DecodeIdentity(%q) = %+v, %v; want %+v", src, got, err, want)
+		}
+	}
+	if _, err := docformat.DecodeIdentity([]byte("format: \"docstore")); err == nil {
+		t.Error("DecodeIdentity accepted what is not CUE")
+	}
+}

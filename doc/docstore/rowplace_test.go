@@ -36,8 +36,8 @@ func wantMisplaced(t *testing.T, what string, err error) fault.ErrorPayload {
 		t.Fatalf("%s: no error", what)
 	}
 	p := wantCode(t, err, "SCHEMA_INVALID", 5)
-	wantHolds(t, what+" problem", p.Message, ".docstore/"+oldRow)
-	wantInOrder(t, p.Fix, "ask the user to move .docstore/"+oldRow+" to .docstore/"+rowPath(t, idA), "then ")
+	wantHolds(t, what+" problem", p.Message, "scratch/"+oldRow)
+	wantInOrder(t, p.Fix, "ask the user to move scratch/"+oldRow+" to scratch/"+rowPath(t, idA), "then ")
 	return p
 }
 
@@ -149,7 +149,7 @@ func TestDoctorMisplacedRow(t *testing.T) {
 		h := doctorOf(t, s)
 		wantCodes(t, h, CheckMisplacedRow)
 		r := resultOf(t, h, CheckMisplacedRow)
-		want := ".docstore/" + rowPath(t, idA)
+		want := "scratch/" + rowPath(t, idA)
 		if r.Subject != "scratch:"+oldRow || r.Level != LevelWarning {
 			t.Errorf("result = %+v", r)
 		}
@@ -160,7 +160,7 @@ func TestDoctorMisplacedRow(t *testing.T) {
 		commitDocs(t, s, st, map[string]string{rowPath(t, idA): "order: \"a0\"\n"})
 		h = doctorOf(t, s)
 		wantCodes(t, h, CheckMisplacedRow)
-		wantInOrder(t, resultOf(t, h, CheckMisplacedRow).Fix, "add to "+want, "only .docstore/"+oldRow+" has", "remove that file")
+		wantInOrder(t, resultOf(t, h, CheckMisplacedRow).Fix, "add to "+want, "only scratch/"+oldRow+" has", "remove that file")
 		if _, err := s.MetaSet(t.Context(), Input{Text: idA}, "status", "accepted"); err != nil {
 			t.Errorf("a write with a row in place: %v", err)
 		}

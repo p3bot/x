@@ -37,15 +37,18 @@ var kbVocabulary = Vocabulary{
 	AliasFlag: "--alias", AttachNameFlag: "--name",
 }
 
+// registered is the registered stores, without the neighbours of a shared backend.
 func registered(t *testing.T, s *Stores) []Store {
 	t.Helper()
 	all, err := s.ListStores(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := make([]Store, len(all))
-	for i, st := range all {
-		out[i] = st.Store
+	var out []Store
+	for _, st := range all {
+		if st.Kind != neighbourKind {
+			out = append(out, st.Store)
+		}
 	}
 	return out
 }
@@ -85,7 +88,7 @@ func TestInitLocalCommitsTheConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := gittest.Run(t, created.Path, "cat-file", "blob", "main:.docstore/config.cue")
+		src := gittest.Run(t, created.Path, "cat-file", "blob", "main:"+created.Store.Directory+"/config.cue")
 		cfg, err := docformat.DecodeConfig([]byte(src))
 		if err != nil {
 			t.Fatal(err)
@@ -97,7 +100,7 @@ func TestInitLocalCommitsTheConfig(t *testing.T) {
 			created.Commit+"|Ann Author|ann@example.com|Ann Author|2026-12-01T09:00:00+10:00|kb: store init "+name {
 			t.Errorf("commit = %s", got)
 		}
-		if got := gittest.Run(t, created.Path, "ls-tree", "-r", "--name-only", "main"); got != ".docstore/config.cue" {
+		if got := gittest.Run(t, created.Path, "ls-tree", "-r", "--name-only", "main"); got != created.Store.Directory+"/config.cue" {
 			t.Errorf("tree = %s", got)
 		}
 		if created.Cost.HostWrites == 0 || created.Cost.BranchAttempts != 1 {
@@ -331,7 +334,7 @@ func TestInitThatLosesItsNameLeavesNoRepository(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	s.settings.Vocabulary = kbVocabulary
-	winner := Store{Key: "scratch-" + idA, Name: "scratch", Backend: BackendLocal, repoKey: "scratch-" + idB}
+	winner := Store{Key: "scratch-" + idA, Name: "scratch", Directory: "scratch", Backend: BackendLocal, repoKey: "scratch-" + idB}
 	var once sync.Once
 	var hookErr error
 	s = openTraced(t, s.layout, s.settings, func(e githost.Event) {
@@ -764,7 +767,7 @@ func TestForgetStopsAtANewerState(t *testing.T) {
 	}
 	writeNewerState(t, s)
 	lock, err = s.removeStore(t.Context(), ses, st, true, lock)
-	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "2" || detail(p, "supported_version") != "1" {
+	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "3" || detail(p, "supported_version") != "2" {
 		t.Errorf("details = %v", p.Details)
 	}
 	if lock != nil {
@@ -984,7 +987,7 @@ repositories: {
 `
 	writeFile(t, s.layout.registryFile(), valid)
 	want := Store{
-		Key: key, Name: "kb", Alias: "k", Backend: BackendGitHub, AddressName: "kb",
+		Key: key, Name: "kb", Alias: "k", Directory: ".docstore", Backend: BackendGitHub, AddressName: "kb",
 		Repo: Repo{Host: "github.com", Owner: "p3bot", Name: "kb"}, repoKey: "kb-" + idB,
 	}
 	if got := registered(t, s); !slices.Equal(got, []Store{want}) {
@@ -1019,6 +1022,8 @@ repositories: {
 		"one local store":             file(local(idA, "a", "")),
 		"a hosted repository of two":  file(repo(idA, isHosted, store(idA, "a", ""), store(idB, "b", ""))),
 		"a local and a hosted one":    file(local(idA, "a", ""), repo(idB, isHosted, store(idB, "b", ""))),
+		"another directory":           file(repo(idA, isLocal, `"a-`+idA+`": {name: "a", directory: "My Docs"}`)),
+		"two in one directory":        file(repo(idA, isHosted, store(idA, "a", ""), store(idB, "b", ""))),
 		"settings with nothing in it": file(local(idA, "a", ", settings: {author: {}}")),
 	} {
 		writeFile(t, s.layout.registryFile(), src)
@@ -1048,7 +1053,10 @@ repositories: {
 		"repository key without id":  `repositories: {"a-b": {` + isLocal + ", stores: {" + store(idA, "a", "") + "}}}",
 		"repository key of an id":    `repositories: {"` + idA + `": {` + isLocal + ", stores: {" + store(idA, "a", "") + "}}}",
 		"no directory":               file(repo(idA, isLocal, `"a-`+idA+`": {name: "a"}`)),
-		"another directory":          file(repo(idA, isLocal, `"a-`+idA+`": {name: "a", directory: "docs"}`)),
+		"directory below another":    file(repo(idA, isLocal, `"a-`+idA+`": {name: "a", directory: "docs/a"}`)),
+		"directory escapes":          file(repo(idA, isLocal, `"a-`+idA+`": {name: "a", directory: ".."}`)),
+		"directory is the root":      file(repo(idA, isLocal, `"a-`+idA+`": {name: "a", directory: "."}`)),
+		"name twice in a repository": file(repo(idA, isHosted, store(idA, "a", ""), store(idB, "a", `, alias: "x"`))),
 		"name twice":                 file(local(idA, "a", ""), local(idB, "a", "")),
 		"alias twice":                file(local(idA, "a", `, alias: "x"`), local(idB, "b", `, alias: "x"`)),
 		"alias is a name":            file(local(idA, "a", `, alias: "b"`), local(idB, "b", "")),

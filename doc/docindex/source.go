@@ -13,7 +13,7 @@ var ErrNotAncestor = errors.New("built-from commit is not on the head's first-pa
 
 // Source supplies a store's history to the index. store is Store.Key.
 type Source interface {
-	// Changes yields the changes under .docstore/ between since and head,
+	// Changes yields the store's changes between since and head,
 	// oldest first, along head's first-parent chain: each commit after since,
 	// compared with its first parent, merge commits included, and the first
 	// commit with the empty tree. An empty since is the whole chain. A rename
@@ -28,7 +28,7 @@ type Source interface {
 
 // Change is one path written or removed by one commit.
 type Change struct {
-	// Path is slash-separated and relative to .docstore/.
+	// Path is slash-separated and relative to the store's directory.
 	Path    string
 	Removed bool
 	// Blob is the id of the content written; empty for a removal.

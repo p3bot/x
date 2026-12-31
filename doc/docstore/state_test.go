@@ -33,7 +33,7 @@ func writeNewerState(t *testing.T, s *Stores) {
 // raise both numbers here.
 func TestStateVersionCoversTheIndexSchema(t *testing.T) {
 	t.Parallel()
-	const state, schema = 1, 3
+	const state, schema = 2, 4
 	if got := len(stateMigrations()) + 1; got != state || docindex.SchemaVersion != schema {
 		t.Errorf("state version %d with index schema %d, want the pair %d and %d", got, docindex.SchemaVersion, state, schema)
 	}
@@ -73,7 +73,7 @@ func TestNewerStateIsRefusedUntouched(t *testing.T) {
 		"set":                func() error { _, err := s.ChangeSettings(ctx, "scratch", func(*StoreSettings) {}); return err },
 	} {
 		p := wantCode(t, op(), "UPGRADE_REQUIRED", 78)
-		if detail(p, "state_version") != "2" || detail(p, "supported_version") != "1" {
+		if detail(p, "state_version") != "3" || detail(p, "supported_version") != "2" {
 			t.Errorf("%s: details = %v", name, p.Details)
 		}
 		wantHolds(t, "message", p.Message, "this tool or of another one")

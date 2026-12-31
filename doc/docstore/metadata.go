@@ -128,7 +128,8 @@ func (s *Stores) metaGet(ctx context.Context, rd *reading, in Input) (Metadata, 
 	}
 	err := s.withDocumentFiles(ctx, rd, in, AcceptFind, needs, func(ses *session, res Resolution) (err error) {
 		st, doc := res.Store, *res.Document
-		out = Metadata{Resolution: res, Commit: ses.heads[st.Key]}
+		head := ses.heads[st.Key]
+		out = Metadata{Resolution: res, Commit: head.commit}
 		clear(staged)
 		if rec, err = s.claimant(st.Key, claimOf(doc)); err != nil {
 			return err
@@ -142,7 +143,7 @@ func (s *Stores) metaGet(ctx context.Context, rd *reading, in Input) (Metadata, 
 				staged[name] = row[name]
 			}
 		}
-		schema, err := s.schemaAt(ctx, st, out.Commit)
+		schema, err := s.schemaAt(ctx, st, head)
 		if configUnusable(err) {
 			out.ConfigErr = err
 		} else if err != nil {
@@ -152,7 +153,7 @@ func (s *Stores) metaGet(ctx context.Context, rd *reading, in Input) (Metadata, 
 			out.Fields = metaFields(schema, nil)
 			return nil
 		}
-		return s.committedMetadata(ctx, doc, schema, ses.rd.spared[st.Key], &out)
+		return s.committedMetadata(ctx, doc, head, schema, ses.rd.spared[st.Key], &out)
 	})
 	if err != nil {
 		return Metadata{}, err
@@ -281,9 +282,9 @@ func metaFields(schema docformat.Schema, stored []docformat.Field) []MetaField {
 	return out
 }
 
-// schemaAt returns the store's schema at commit, never nil without an error.
-func (s *Stores) schemaAt(ctx context.Context, st Store, commit string) (docformat.Schema, error) {
-	src, err := s.config(ctx, st, commit)
+// schemaAt returns the store's schema at a commit, never nil without an error.
+func (s *Stores) schemaAt(ctx context.Context, st Store, at point) (docformat.Schema, error) {
+	src, err := s.config(ctx, st, at)
 	if err != nil {
 		return nil, err
 	}
@@ -297,13 +298,13 @@ func (s *Stores) schemaAt(ctx context.Context, st Store, commit string) (docform
 	return cfg.Schema, nil
 }
 
-// committedMetadata reads into out what the document's own store holds of it,
-// but for the sizes of the attachments whose blobs the read spared.
-func (s *Stores) committedMetadata(ctx context.Context, doc Document, schema docformat.Schema, spared map[string]bool, out *Metadata) error {
+// committedMetadata reads into out what the document's own store holds of it at
+// head, but for the sizes of the attachments whose blobs the read spared.
+func (s *Stores) committedMetadata(ctx context.Context, doc Document, head point, schema docformat.Schema, spared map[string]bool, out *Metadata) error {
 	r := s.repo(doc.Store)
 	var stored []docformat.Field
 	if doc.ID != "" {
-		t, err := r.tree(ctx, out.Commit)
+		t, err := r.tree(ctx, head)
 		if err != nil {
 			return err
 		}
@@ -417,7 +418,7 @@ func (ses *session) links(ctx context.Context, id string, targets []string) (lin
 			link.DocumentRef = docs[0].ref()
 		} else {
 			for _, f := range failed {
-				holds, err := ses.mayHold(ctx, f.st, target)
+				holds, err := ses.mayHold(ctx, f, target)
 				if err != nil {
 					return linked{}, unread, err
 				}
@@ -476,23 +477,26 @@ type unreadStore struct {
 }
 
 // mayHold reports whether a store that cannot be read may hold document id. The
-// names in its tree tell, whatever its kind is, and without a tree what its index
-// last held. With neither, it may.
-func (ses *session) mayHold(ctx context.Context, st Store, id string) (bool, error) {
-	var t tree
-	r := ses.stores.repo(st)
-	err := ses.stores.withStore(ctx, st, func() error {
-		head, err := r.head(ctx)
+// names in its tree tell, whatever its kind is, and without a tree, or where its
+// directory is not its own, what its index last held. With neither, it may.
+func (ses *session) mayHold(ctx context.Context, f unreadStore, id string) (bool, error) {
+	st := f.st
+	if !notHeld(f.err) {
+		var t tree
+		r := ses.stores.repo(st)
+		err := ses.stores.withStore(ctx, st, func() error {
+			head, err := r.head(ctx)
+			if err == nil {
+				t, err = r.tree(ctx, st.at(head))
+			}
+			return err
+		})
 		if err == nil {
-			t, err = r.tree(ctx, head)
+			return t.namesDocument(id), nil
 		}
-		return err
-	})
-	if err == nil {
-		return t.namesDocument(id), nil
-	}
-	if ctx.Err() != nil {
-		return false, err
+		if ctx.Err() != nil {
+			return false, err
+		}
 	}
 	built, err := ses.index.Built(ctx, st.Key)
 	if err != nil || built.Commit == "" {
@@ -943,7 +947,7 @@ func (s *Stores) stageWrite(ctx context.Context, rd *reading, tgt target, w rowW
 					return err
 				}
 				l, err = s.lacking(ctx, st, func() ([]treeFile, error) {
-					files, err := s.rowAt(ctx, st, rec.RowBase, rec.ID)
+					files, err := s.rowAt(ctx, st, rec.rowBase(), rec.ID)
 					if err != nil || more == nil {
 						return files, err
 					}
@@ -992,7 +996,7 @@ func (s *Stores) stageWrite(ctx context.Context, rd *reading, tgt target, w rowW
 			return nil
 		}
 		staged := *rec
-		if err := stageRow(&staged, rec.RowBase, base, next); err != nil {
+		if err := stageRow(&staged, rec.rowBase(), base, next); err != nil {
 			return err
 		}
 		if err := s.save(s.checkout(tgt.reg, st, *rec), func(r *record) {
@@ -1143,7 +1147,7 @@ func (s *Stores) initialRow(ctx context.Context, st Store, head string, fields [
 		}
 	}
 	var rec record
-	if err := stageRow(&rec, "", docformat.Row{}, row); err != nil {
+	if err := stageRow(&rec, point{}, docformat.Row{}, row); err != nil {
 		return stagedState{}, err
 	}
 	return rec.stagedState, nil

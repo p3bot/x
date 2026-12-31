@@ -52,7 +52,7 @@ type target struct {
 	// isNew is Resolution.New.
 	isNew bool
 	// head is the commit the document was found at.
-	head string
+	head point
 	// live is the document's live checkout, or nil.
 	live *record
 }
@@ -197,7 +197,7 @@ func (s *Stores) siteAt(ctx context.Context, st Store, head string) (site, error
 	if err != nil {
 		return site{}, err
 	}
-	t, err := s.repo(st).tree(ctx, head)
+	t, err := s.repo(st).tree(ctx, st.at(head))
 	return site{st: st, head: head, tree: t, cfg: cfg}, err
 }
 

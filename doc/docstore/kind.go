@@ -101,7 +101,7 @@ func (s *Stores) errKindMismatch(st Store, kind docformat.StoreKind) error {
 // told here, and the wrong choice leaves every document unrecognised.
 func (s *Stores) mismatchFix(st Store) string {
 	fix := "ask the user which definition is right: if this tool's is out of date, upgrade this tool; if the store's is wrong, correct the kind in " +
-		configPath + " " + s.byGit(st)
+		shown(st.configPath()) + " " + s.byGit(st)
 	if st.hosted() {
 		fix += ", and then " + s.settings.Vocabulary.syncFix(st)
 	}
@@ -141,10 +141,10 @@ func (s *Stores) decodeKind(st Store, src []byte) (docformat.StoreKind, error) {
 	return docformat.StoreKind{}, err
 }
 
-// kindAt returns the kind of st at commit, whose config.cue the clone holds. The
+// kindAt returns the kind of st at a commit, whose config.cue the clone holds. The
 // caller holds the repository's lock.
-func (s *Stores) kindAt(ctx context.Context, st Store, commit string) (docformat.StoreKind, error) {
-	src, err := s.config(ctx, st, commit)
+func (s *Stores) kindAt(ctx context.Context, st Store, at point) (docformat.StoreKind, error) {
+	src, err := s.config(ctx, st, at)
 	if err != nil {
 		return docformat.StoreKind{}, err
 	}
@@ -157,7 +157,7 @@ func (s *Stores) kindHeld(ctx context.Context, st Store) (docformat.StoreKind, e
 	if err != nil {
 		return docformat.StoreKind{}, fmt.Errorf("store %s: %w", st.AddressName, err)
 	}
-	return s.kindAt(ctx, st, head)
+	return s.kindAt(ctx, st, st.at(head))
 }
 
 // kindNow returns the kind of st at its clone's head, and asks no host.
@@ -169,11 +169,11 @@ func (s *Stores) kindNow(ctx context.Context, st Store) (kind docformat.StoreKin
 	return kind, err
 }
 
-// documentConfig returns the config.cue of st at commit for an operation on its
+// documentConfig returns the config.cue of st at head for an operation on its
 // documents, which a store of another kind refuses. The caller holds the repository's
 // lock.
-func (s *Stores) documentConfig(ctx context.Context, st Store, commit string) (docformat.Config, error) {
-	src, err := s.config(ctx, st, commit)
+func (s *Stores) documentConfig(ctx context.Context, st Store, head string) (docformat.Config, error) {
+	src, err := s.config(ctx, st, st.at(head))
 	if err != nil {
 		return docformat.Config{}, err
 	}

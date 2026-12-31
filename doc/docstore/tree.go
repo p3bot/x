@@ -18,18 +18,21 @@ import (
 )
 
 // treeFile is a file of a commit, regular unless it comes from entries. Its path
-// is relative to .docstore/.
-type treeFile struct{ path, mode, blob string }
+// is relative to dir, the store's directory in that commit.
+type treeFile struct{ dir, path, mode, blob string }
 
-// same reports whether two commits hold the same file. The zero treeFile is no
-// file.
+// same reports whether two commits hold the same file of a store, which the move of
+// its directory does not change. The zero treeFile is no file.
 func (f treeFile) same(o treeFile) bool { return f.path == o.path && f.blob == o.blob }
 
-// tree is the regular files under .docstore/ at one commit, by path.
+// rooted is the file's path from the top of the repository.
+func (f treeFile) rooted() string { return point{dir: f.dir}.path(f.path) }
+
+// tree is the regular files of a store at one commit, by path.
 type tree map[string]treeFile
 
-func (r repo) tree(ctx context.Context, commit string) (tree, error) {
-	entries, err := r.entries(ctx, commit)
+func (r repo) tree(ctx context.Context, at point) (tree, error) {
+	entries, err := r.entries(ctx, at)
 	if err != nil {
 		return nil, err
 	}
@@ -51,14 +54,23 @@ func splitRegular(entries []treeFile) (t tree, irregular []treeFile) {
 	return t, irregular
 }
 
-// entries returns everything under .docstore/ at commit but directories, in
-// git's order.
-func (r repo) entries(ctx context.Context, commit string) ([]treeFile, error) {
-	out, err := r.read(ctx, nil, "ls-tree", "-r", "-z", "--full-tree", commit, "--", docformat.StoreDir+"/")
+// entries returns everything in the store's directory at a commit but directories,
+// in git's order.
+func (r repo) entries(ctx context.Context, at point) ([]treeFile, error) {
+	out, err := r.read(ctx, nil, "ls-tree", "-r", "-z", "--full-tree", at.commit, "--", pathspec(at.path("")))
 	if err != nil {
 		return nil, err
 	}
+	return r.parseTree(out, at.dir)
+}
+
+// parseTree reads what ls-tree -z printed of dir, or of the root for "".
+func (r repo) parseTree(out []byte, dir string) ([]treeFile, error) {
 	var entries []treeFile
+	top := ""
+	if dir != "" {
+		top = point{dir: dir}.path("")
+	}
 	for entry := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
 		if entry == "" {
 			continue
@@ -68,7 +80,7 @@ func (r repo) entries(ctx context.Context, commit string) ([]treeFile, error) {
 		if len(f) != 3 {
 			return nil, r.unreadable(fmt.Errorf("ls-tree printed %q", entry))
 		}
-		entries = append(entries, treeFile{path: strings.TrimPrefix(p, docformat.StoreDir+"/"), mode: f[0], blob: f[2]})
+		entries = append(entries, treeFile{dir: dir, path: strings.TrimPrefix(p, top), mode: f[0], blob: f[2]})
 	}
 	return entries, nil
 }
@@ -76,7 +88,7 @@ func (r repo) entries(ctx context.Context, commit string) ([]treeFile, error) {
 // indexedFiles returns the files that an index build reads at head, the documents,
 // which have the extension ext, and the rows, and config.cue. The index does not read that, but a reader of the
 // commit the index was built at does, and then finds it in the clone.
-func indexedFiles(ctx context.Context, r repo, ext docformat.Extension, head string) ([]treeFile, error) {
+func indexedFiles(ctx context.Context, r repo, ext docformat.Extension, head point) ([]treeFile, error) {
 	t, err := r.tree(ctx, head)
 	if err != nil {
 		return nil, err
@@ -145,7 +157,8 @@ func (s *Stores) rowInPlace(st Store, t tree, id, label, again string) error {
 	if err != nil {
 		return fmt.Errorf("docstore: %w", err)
 	}
-	at, want := shown(docformat.StoreDir+"/"+m.paths[0]), docformat.StoreDir+"/"+row
+	file := t[m.paths[0]]
+	at, want := shown(file.rooted()), shown(point{dir: file.dir}.path(row))
 	return CodeSchemaInvalid.New(fmt.Sprintf("the metadata of %s is at %s, where it is not read, and not at %s", label, at, want),
 		"ask the user to move "+at+" to "+want+" "+s.byGit(st)+", then "+again)
 }
@@ -289,7 +302,7 @@ func (r repo) contents(ctx context.Context, set fileSet) (map[string][]byte, err
 	for key, f := range set {
 		keys, ids = append(keys, key), append(ids, f.blob)
 	}
-	blobs, err := source{r}.Blobs(ctx, "", ids)
+	blobs, err := source{repo: r}.Blobs(ctx, "", ids)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +313,7 @@ func (r repo) contents(ctx context.Context, set fileSet) (map[string][]byte, err
 	return out, nil
 }
 
-// change is one file to write, or to remove, relative to .docstore/.
+// change is one file to write, or to remove, in the store's directory.
 type change struct {
 	path, mode string
 	data       []byte
@@ -330,14 +343,14 @@ func (s *Stores) withScratch(key string, f func(dir string) error) (err error) {
 	return f(dir)
 }
 
-// withChanges runs f with the path of a temporary index that holds commit's
-// tree with the changes made to it. An empty commit is the empty tree. The
-// caller may use withScratch.
-func (s *Stores) withChanges(ctx context.Context, st Store, commit string, changes []change, f func(index string) error) error {
+// withChanges runs f with the path of a temporary index that holds the whole tree
+// of a commit, with the changes made to the store there. An empty commit is the
+// empty tree. The caller may use withScratch.
+func (s *Stores) withChanges(ctx context.Context, st Store, at point, changes []change, f func(index string) error) error {
 	r := s.repo(st)
 	var entries bytes.Buffer
 	for _, c := range changes {
-		mode, blob := "0", strings.Repeat("0", len(commit))
+		mode, blob := "0", strings.Repeat("0", len(at.commit))
 		switch {
 		case c.remove:
 		case c.blob != "":
@@ -349,9 +362,9 @@ func (s *Stores) withChanges(ctx context.Context, st Store, commit string, chang
 			}
 			mode, blob = c.mode, strings.TrimSpace(string(out))
 		}
-		fmt.Fprintf(&entries, "%s %s\t%s/%s\x00", mode, blob, docformat.StoreDir, c.path)
+		fmt.Fprintf(&entries, "%s %s\t%s\x00", mode, blob, at.path(c.path))
 	}
-	start := commit
+	start := at.commit
 	if start == "" {
 		start = "--empty"
 	}
@@ -370,13 +383,13 @@ func (s *Stores) withChanges(ctx context.Context, st Store, commit string, chang
 	})
 }
 
-// commit writes a commit that makes the changes on top of parent, or the first
-// commit of a history when parent is empty, and returns its id. No ref names it
-// yet. The caller may use withScratch.
+// commit writes a commit that makes the changes to the store on top of parent, a
+// head, or the first commit of a history when parent is empty, and returns its id.
+// No ref names it yet. The caller may use withScratch.
 func (s *Stores) commit(ctx context.Context, st Store, parent string, changes []change, message string, author gitcli.Signature) (string, error) {
 	r := s.repo(st)
 	var id string
-	err := s.withChanges(ctx, st, parent, changes, func(index string) error {
+	err := s.withChanges(ctx, st, st.at(parent), changes, func(index string) error {
 		tree, err := r.git.Run(ctx, gitcli.Command{Dir: r.dir, IndexFile: index, Args: []string{"write-tree", "--missing-ok"}})
 		if err != nil {
 			return fmt.Errorf("write the tree of store %s: %w", st.AddressName, err)
@@ -412,7 +425,7 @@ func (s *Stores) firstRow(ctx context.Context, st Store, rec record, head string
 	r := s.repo(st)
 	created := s.now()
 	if rec.Kind == kindUnregistered {
-		added, err := r.addedAt(ctx, head, rec.Path)
+		added, err := r.addedAt(ctx, st.at(head), rec.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -436,11 +449,11 @@ func (s *Stores) firstRow(ctx context.Context, st Store, rec record, head string
 	return row, nil
 }
 
-// addedAt returns when the last commit to add the file at p was committed, or
+// addedAt returns when the last commit to add the store's file p was committed, or
 // the zero time when that is no date a row can hold.
-func (r repo) addedAt(ctx context.Context, head, p string) (time.Time, error) {
-	out, err := r.read(ctx, nil, "log", "-1", "--no-renames", "--diff-filter=A", "--format=%ct%x00%cI", head,
-		"--", ":(top,literal)"+docformat.StoreDir+"/"+p)
+func (r repo) addedAt(ctx context.Context, head point, p string) (time.Time, error) {
+	out, err := r.read(ctx, nil, "log", "-1", "--no-renames", "--diff-filter=A", "--format=%ct%x00%cI", head.commit,
+		"--", pathspec(head.path(p)))
 	if err != nil {
 		return time.Time{}, err
 	}

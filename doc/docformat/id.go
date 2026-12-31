@@ -1,8 +1,12 @@
-// Package docformat is the .docstore/ format with no I/O: id and ckid
+// Package docformat is the format of a store with no I/O: id and ckid
 // minting, document and attachment filenames and the classification of any
-// path under .docstore/, the path of a row file, rows as CUE data with their
+// path in a store, the path of a row file, rows as CUE data with their
 // validation against a schema, and decoding of config.cue with the store's
 // kind and policy resolution.
+//
+// A store is a directory at the root of a repository, of any name. Every path
+// this package builds or classifies is relative to that directory, and its
+// config.cue is what tells a store from any other directory.
 //
 // A store holds text documents of one kind, which its config.cue declares: a
 // name, the extension of every document's file, and the syntax of the text. The
@@ -23,9 +27,6 @@ import (
 )
 
 const (
-	// StoreDir is the store's directory at the root of its repo. Every path
-	// this package builds or classifies is relative to it.
-	StoreDir = ".docstore"
 	// ConfigFile is the store config's path.
 	ConfigFile = "config.cue"
 	// MetaDir is the directory holding the row files.

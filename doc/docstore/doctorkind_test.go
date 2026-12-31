@@ -205,7 +205,7 @@ func TestDoctorResultOfSeveralKinds(t *testing.T) {
 		h := doctorOf(t, tool)
 		wantCodes(t, h, CheckDuplicateAlias, CheckInterruptedMove)
 		alias := resultOf(t, h, CheckDuplicateAlias).Fix
-		wantHolds(t, "fix", alias, "docs:notes/plan in .docstore/"+rowPath(t, idA), "tools:bin/sync in .docstore/"+rowPath(t, idC))
+		wantHolds(t, "fix", alias, "docs:notes/plan in docs/"+rowPath(t, idA), "tools:bin/sync in tools/"+rowPath(t, idC))
 		for _, kind := range []string{"document", "script"} {
 			if strings.Contains(alias, "a document of kind "+kind) != (kind != own) {
 				t.Errorf("fix for the tool of %s = %q", own, alias)

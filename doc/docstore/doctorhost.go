@@ -40,18 +40,20 @@ func (d *doctor) hostedHead(ctx context.Context, e *exam) (string, error) {
 	if head, err = r.head(ctx); err != nil {
 		return "", fmt.Errorf("store %s: %w", st.AddressName, err)
 	}
-	files, err := judgedFiles(ctx, r, head)
-	if err != nil {
-		return "", fmt.Errorf("store %s: %w", st.AddressName, err)
+	for _, peer := range e.exams {
+		files, err := judgedFiles(ctx, r, peer.st.at(head))
+		if err != nil {
+			return "", fmt.Errorf("store %s: %w", peer.st.AddressName, err)
+		}
+		lacked, err := r.lacking(ctx, files)
+		if err != nil {
+			return "", fmt.Errorf("store %s: %w", peer.st.AddressName, err)
+		}
+		if slices.ContainsFunc(lacked, func(f treeFile) bool { return f.path == docformat.ConfigFile }) {
+			peer.lostConfig = fmt.Errorf("store %s: its clone lacks config.cue at its head %s", peer.st.AddressName, head)
+		}
+		peer.partial = len(lacked) > 0
 	}
-	lacked, err := r.lacking(ctx, files)
-	if err != nil {
-		return "", fmt.Errorf("store %s: %w", st.AddressName, err)
-	}
-	if slices.ContainsFunc(lacked, func(f treeFile) bool { return f.path == docformat.ConfigFile }) {
-		return "", fmt.Errorf("store %s: its clone lacks config.cue at its head %s", st.AddressName, head)
-	}
-	e.partial = len(lacked) > 0
 	return head, nil
 }
 
@@ -69,7 +71,8 @@ const (
 )
 
 // reachHead reads the head of a hosted store's default branch from its host, and
-// gives the clone the commit, its config.cue, and its rows, in one fetch each.
+// gives the clone the commit, and the config.cue and rows of every registered store
+// there, in one fetch each.
 // missed reports that it did not, and records why: e.hostErr when the host
 // could not give the head or its content, or e.cloneErr when the clone could not
 // take that content. err is a failure to read the clone.
@@ -119,11 +122,16 @@ func (d *doctor) reachHead(ctx context.Context, e *exam) (head string, missed bo
 		}
 	}
 	err = s.fetching(ctx, nil, func() (lack, error) {
-		files, err := judgedFiles(ctx, r, at.head)
-		if err == nil {
-			files, err = r.lacking(ctx, files)
+		var files []treeFile
+		for _, peer := range e.exams {
+			judged, err := judgedFiles(ctx, r, peer.st.at(at.head))
+			if err != nil {
+				return lack{}, err
+			}
+			files = append(files, judged...)
 		}
-		return lack{st: st, files: files}, err
+		lacked, err := r.lacking(ctx, files)
+		return lack{st: st, files: lacked}, err
 	})
 	if failed, ok := errors.AsType[*fetchError](err); ok {
 		fetchFailed(failed.err)
@@ -136,9 +144,9 @@ func (d *doctor) reachHead(ctx context.Context, e *exam) (head string, missed bo
 	return at.head, false, nil
 }
 
-// judgedFiles returns the files at head whose content Doctor reads: config.cue,
-// and the row of each document.
-func judgedFiles(ctx context.Context, r repo, head string) ([]treeFile, error) {
+// judgedFiles returns the files of a store at head whose content Doctor reads:
+// config.cue, and the row of each document.
+func judgedFiles(ctx context.Context, r repo, head point) ([]treeFile, error) {
 	t, err := r.tree(ctx, head)
 	if err != nil {
 		return nil, err
@@ -608,11 +616,20 @@ func (d *doctor) checkCloneFetch(e *exam) []CheckResult {
 	return []CheckResult{r}
 }
 
-// judgedAtClone says what was judged of a hosted store whose clone was not
-// brought to its host's head.
+// judgedAtClone says what was judged of the stores of a hosted repository whose
+// clone was not brought to its host's head. It is said once, with the first.
 func (e *exam) judgedAtClone() string {
-	if e.partial {
+	var partial []string
+	for _, peer := range e.exams {
+		if peer.partial {
+			partial = append(partial, peer.st.AddressName)
+		}
+	}
+	switch {
+	case len(partial) == 0:
+		return "so the store was judged at its clone's head"
+	case len(e.exams) == 1:
 		return "and the store's documents were not judged, as its clone lacks some of their content"
 	}
-	return "so the store was judged at its clone's head"
+	return "and the documents of store " + strings.Join(partial, " and of store ") + " were not judged, as the clone lacks some of their content"
 }

@@ -131,7 +131,7 @@ func TestReplaceCloneHoldsACheckoutMadeMeanwhile(t *testing.T) {
 		if fetches++; fetches == 1 {
 			clock.add(time.Minute)
 			co = checkOut(t, other, "plan")
-			if out, err := other.Sync(t.Context()); err != nil || out[0].Err != nil {
+			if out, err := other.Sync(t.Context()); err != nil || out.Stores[0].Err != nil {
 				t.Errorf("Sync = %+v, %v", out, err)
 			}
 		}
@@ -158,7 +158,7 @@ func TestReplaceCloneHoldsACheckoutMadeMeanwhile(t *testing.T) {
 func rewriteHost(t *testing.T, b *backend, st Store) {
 	t.Helper()
 	dir := b.host.repo(st.Repo.Owner).Dir()
-	commitTo(t, dir, map[string]string{docformat.StoreDir + "/" + planFile: "rewritten\n"})
+	commitTo(t, dir, map[string]string{st.at("").path(planFile): "rewritten\n"})
 	root := gittest.RunInput(t, dir, "", "commit-tree", "HEAD^{tree}", "-m", "rewritten")
 	gittest.Run(t, dir, "update-ref", "HEAD", root)
 	gittest.Run(t, dir, "-c", "gc.reflogExpire=now", "gc", "--quiet", "--prune=now")

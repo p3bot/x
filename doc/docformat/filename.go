@@ -54,10 +54,10 @@ func AttachmentFilename(id, attachment string) (string, error) {
 	return id + "-" + attachmentMarker + attachment, nil
 }
 
-// Class is what a path under .docstore/ is.
+// Class is what a path in a store is.
 type Class int
 
-// The classes of a path under .docstore/.
+// The classes of a path in a store.
 const (
 	// ClassNotContent is the store's own entries: config.cue and anything
 	// under a named dot-directory, such as .meta. The segments "." and ".."
@@ -112,7 +112,7 @@ type Classification struct {
 }
 
 // Classify reports what the file at p, a slash-separated path relative to
-// .docstore/, is in a store whose documents have the extension. Only the base
+// the store's directory, is in a store whose documents have the extension. Only the base
 // name decides a content file's class.
 func (x Extension) Classify(p string) Classification {
 	if p == ConfigFile {

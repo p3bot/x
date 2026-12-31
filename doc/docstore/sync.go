@@ -108,30 +108,59 @@ type SyncOutcome struct {
 	LastSync time.Time
 	// Err is nil when the store's clone is at its host's head, or was moved past
 	// it meanwhile, and holds every document, row, and config.cue there. A store
-	// whose kind cannot be read there is synced, and Err says why its documents are
-	// not served. A local store has nothing to sync, and never fails.
+	// whose kind cannot be read there, or that its directory no longer holds, is
+	// synced, and Err says why its documents are not served. A local store has
+	// nothing to sync, and never fails.
 	Err error
+}
+
+// Synced is the result of Sync.
+type Synced struct {
+	// Stores is how the sync of each store ended.
+	Stores []SyncOutcome
+	// Unregistered is the stores in the repositories synced that are not registered
+	// on this machine, copies of registered ones included, by repository and
+	// directory. Sync adds none.
+	Unregistered []UnregisteredStore
+	// UnregisteredErr is why Unregistered may lack the stores of some repositories,
+	// which it names, or nil.
+	UnregisteredErr error
+}
+
+// UnregisteredStore is a store that a repository holds and this machine does not
+// have registered, as where another machine created it, it was forgotten here, or
+// its directory was copied.
+type UnregisteredStore struct {
+	Repo      Repo
+	Name      string
+	Directory string
+	Kind      docformat.StoreKind
+	// Fix says that adding the store is for the user to decide, as it may have been
+	// left out on purpose, and how to add it. For one that a registration would
+	// refuse for what the repository holds, it is the fix of that refusal.
+	Fix string
 }
 
 // Sync brings the clone of each hosted store named, by name or alias, or of
 // every registered store when none is, to the head of its host's default branch,
 // whatever its sync TTL, and the store's index to the clone's head. A store
 // whose outcome has no error can then be read with its host down. Stores of one
-// repository share its clone, which is synced once for them all.
+// repository share its clone, which is synced once for them all. The result also
+// names each other store that the repositories hold, a broken one excepted.
 //
 // Every store is tried, and each one's failure is in its outcome: the error is
 // only for what stopped them all, such as the end of ctx. It then carries the
-// outcomes of the stores already tried, if any, with fault.WithResult. A failure
+// Synced of the stores already tried, if any, with fault.WithResult. A failure
 // after the clone's branch moved leaves it moved, and the sync time renewed.
-func (s *Stores) Sync(ctx context.Context, stores ...string) (outcomes []SyncOutcome, err error) {
+func (s *Stores) Sync(ctx context.Context, stores ...string) (all Synced, err error) {
 	ses, err := s.openSession(ctx, nil, s.pick(stores...))
 	if err != nil {
-		return nil, err
+		return Synced{}, err
 	}
 	defer func() {
 		err = join(err, ses.close())
-		if err != nil && len(outcomes) > 0 {
-			err = fault.WithResult(err, outcomes)
+		if err != nil && len(all.Stores) > 0 {
+			err = fault.WithResult(err, all)
 		}
 	}()
 	type repoSync struct {
@@ -146,6 +175,14 @@ func (s *Stores) Sync(ctx context.Context, stores ...string) (outcomes []SyncOut
 			if !done {
 				repo.syncedHead, repo.err = s.syncClone(ctx, nil, st, 0)
 				synced[st.repoKey] = repo
+				if repo.err == nil {
+					left, err := s.unregistered(ctx, repo.Store, repo.Head)
+					if err != nil && ctx.Err() != nil {
+						return all, err
+					}
+					all.Unregistered = append(all.Unregistered, left...)
+					all.UnregisteredErr = join(all.UnregisteredErr, err)
+				}
 			}
 			if out.Err = repo.err; repo.Store.Key != "" {
 				out.Store.Repo, out.MovedFrom = repo.Store.Repo, repo.MovedFrom
@@ -154,18 +191,53 @@ func (s *Stores) Sync(ctx context.Context, stores ...string) (outcomes []SyncOut
 				out.Err = ses.recovering(ctx, func() error { return ses.update(ctx, st) })
 			}
 			if ctx.Err() != nil && errors.Is(out.Err, ctx.Err()) {
-				return outcomes, out.Err
+				return all, out.Err
 			}
 			rec, err := s.readSync(st.repoKey)
 			out.LastSync, out.Err = rec.Synced, join(out.Err, err)
 		}
-		outcomes = append(outcomes, out)
+		all.Stores = append(all.Stores, out)
 	}
-	return outcomes, nil
+	return all, nil
+}
+
+// unregistered returns the stores that the repository of st holds at head, and that
+// are not registered here. A registered one that was moved is not among them, while
+// no other directory has its name, as a registration then follows it.
+func (s *Stores) unregistered(ctx context.Context, st Store, head string) ([]UnregisteredStore, error) {
+	configs, err := s.findIn(ctx, st, head)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := s.readRegistry()
+	if err != nil {
+		return nil, err
+	}
+	var out []UnregisteredStore
+	for _, c := range configs {
+		if !c.Store || c.err != nil {
+			continue
+		}
+		if held, ok := reg.inRepoNamed(st.repoKey, c.Name); ok {
+			if configs.hold(held) {
+				if held.Directory == c.dir {
+					continue
+				}
+			} else if len(configs.named(c.Name)) == 1 {
+				continue
+			}
+		}
+		fix := s.settings.Vocabulary.addFix(st.Repo)
+		if refused, ok := errors.AsType[*fault.Error](s.refuseHeld(reg, st.repoKey, st.Repo, c, configs)); ok {
+			fix = refused.Fix()
+		}
+		out = append(out, UnregisteredStore{Repo: st.Repo, Name: c.Name, Directory: c.dir, Kind: c.cfg.Kind, Fix: fix})
+	}
+	return out, nil
 }
 
 // syncedHead is where a sync found a hosted store's branch on its host. Its
-// commit is in the clone, with the blob of config.cue there.
+// commit is in the clone, with the config.cue of each store registered there.
 type syncedHead struct {
 	// Branch is the host's default branch, as refs/heads/<name>.
 	Branch string
@@ -183,10 +255,11 @@ type syncedHead struct {
 
 // syncClone brings the clone of a hosted store's repository to the head of its
 // host's default branch, for every store in it and without their indexes. It
-// fetches the head's commit and its config.cue, but no other blob, and moves
-// the clone's branch there from where it was before the first request to the
-// host, renaming it when the host's default branch was renamed. A head whose
-// config.cue is missing or invalid is synced like any other.
+// fetches the head's commit and the config.cue there of each registered store, but
+// no other blob, and moves the clone's branch there from where it was before the
+// first request to the host, renaming it when the host's default branch was
+// renamed. A head where one of these is missing or invalid is synced like any
+// other.
 //
 // A repository that the host has under another address, with the id the
 // repository's entry records, moves the entry and the clone's origin there before
@@ -243,52 +316,50 @@ func (s *Stores) syncClone(ctx context.Context, rd *reading, st Store, headWait 
 			return out, fmt.Errorf("sync %s: %w", st.Repo, s.hostError(st, err))
 		}
 	}
-	// What moves the branch fetches its config.cue first, as a clone always holds it.
 	err = s.fetching(ctx, nil, func() (lacked lack, err error) {
-		err = s.withRepo(ctx, st, func() (err error) {
-			lacked, err = s.lacking(ctx, st, func() ([]treeFile, error) { return r.file(ctx, head, docformat.ConfigFile) })
-			return err
-		})
-		return lacked, err
-	})
-	if err != nil {
-		return out, err
-	}
-
-	err = s.withRepo(ctx, st, func() error {
-		ref, at, err := r.branch(ctx)
-		if err != nil {
-			return r.unreadable(err)
-		}
-		if ref != fromRef || at != from {
-			return nil
-		}
-		if err := r.moveBranch(ctx, ref, from, branch, head); err != nil {
-			return err
-		}
-		out.Moved = true
-		rec, err := s.readSync(st.repoKey)
-		if err != nil {
-			return err
-		}
-		rec.Synced = started
-		// Only a sync that read the host after the write can tell whether the host
-		// holds it.
-		if own.same(rec.Own) {
-			contains, err := r.contains(ctx, head, own.Commit)
+		err = s.withRepo(ctx, st, func() error {
+			// Asked in the same hold of the lock as the move, since a store can be
+			// registered while the host is asked for the others' configs.
+			reg, err := s.readRegistry()
 			if err != nil {
 				return err
 			}
-			if !contains {
-				rec.Own = nil
+			files, err := r.lackingConfigs(ctx, reg.inRepo(st.repoKey), head)
+			if lacked = (lack{st: st, files: files}); err != nil || !lacked.none() {
+				return err
 			}
-		}
-		return s.writeSync(st.repoKey, rec)
+			ref, at, err := r.branch(ctx)
+			if err != nil {
+				return r.unreadable(err)
+			}
+			if ref != fromRef || at != from {
+				return nil
+			}
+			if err := r.moveBranch(ctx, ref, from, branch, head); err != nil {
+				return err
+			}
+			out.Moved = true
+			rec, err := s.readSync(st.repoKey)
+			if err != nil {
+				return err
+			}
+			rec.Synced = started
+			// Only a sync that read the host after the write can tell whether the host
+			// holds it.
+			if own.same(rec.Own) {
+				contains, err := r.contains(ctx, head, own.Commit)
+				if err != nil {
+					return err
+				}
+				if !contains {
+					rec.Own = nil
+				}
+			}
+			return s.writeSync(st.repoKey, rec)
+		})
+		return lacked, err
 	})
-	if err != nil {
-		return out, err
-	}
-	return out, nil
+	return out, err
 }
 
 // reachRepo reads the head of a hosted store's branch on its host, as hostHead
@@ -514,8 +585,10 @@ type hostedWrite struct {
 
 // settleWrite moves the clone's branch after a write to the host, and records the
 // write as this machine's own, so that no read hides it. The branch moves only
-// to a commit the clone holds, from where the write found it, or from an
-// ancestor of the written commit that another process moved it to meanwhile.
+// to a commit the clone holds, with the config.cue there of each registered store,
+// from where the write found it, or from an ancestor of the written commit that
+// another process moved it to meanwhile. Otherwise the next read syncs, as the
+// branch lacks the write.
 func (s *Stores) settleWrite(ctx context.Context, st Store, w hostedWrite) error {
 	r := s.repo(st)
 	return s.withRepo(ctx, st, func() error {
@@ -526,7 +599,11 @@ func (s *Stores) settleWrite(ctx context.Context, st Store, w hostedWrite) error
 		case w.stored != "" && w.stored != w.commit:
 			own.Commit = w.stored
 		default:
-			if err := r.follow(ctx, w.from, w.commit); err != nil {
+			reg, err := s.readRegistry()
+			if err != nil {
+				return err
+			}
+			if err := r.follow(ctx, reg.inRepo(st.repoKey), w.from, w.commit); err != nil {
 				return err
 			}
 		}
@@ -540,8 +617,9 @@ func (s *Stores) settleWrite(ctx context.Context, st Store, w hostedWrite) error
 }
 
 // follow moves the clone's branch to commit, which landed on the host on top of
-// from, unless the branch already contains it or holds what the clone lacks.
-func (r repo) follow(ctx context.Context, from, commit string) error {
+// from, unless the branch already contains it or the clone lacks it, or the
+// config.cue of one of stores there, all those registered in the repository.
+func (r repo) follow(ctx context.Context, stores []Store, from, commit string) error {
 	ref, at, err := r.branch(ctx)
 	if err != nil {
 		return r.unreadable(err)
@@ -557,6 +635,9 @@ func (r repo) follow(ctx context.Context, from, commit string) error {
 		if behind, err := r.contains(ctx, commit, at.ID()); err != nil || !behind {
 			return err
 		}
+	}
+	if lacked, err := r.lackingConfigs(ctx, stores, commit); err != nil || len(lacked) > 0 {
+		return err
 	}
 	return r.updateRef(ctx, ref, at, commit)
 }
@@ -627,10 +708,10 @@ func (s *Stores) syncDue(ctx context.Context, st Store, ttl time.Duration) (last
 	return last, due, err
 }
 
-// Notice says what an operation found of a hosted store that its caller is to
-// tell the user: that it served the store's clone without bringing it to its
-// host's head, and why, or that the store's repository was renamed or
-// transferred, or both.
+// Notice says what an operation found of a store that its caller is to tell the
+// user: that it served a hosted store's clone without bringing it to its host's
+// head, and why, that it left a store of any backend out, and why, or that a
+// hosted store's repository was renamed or transferred, which can come with either.
 type Notice struct {
 	// Store is the store, with its new address when its repository moved.
 	Store Store
@@ -642,9 +723,13 @@ type Notice struct {
 	MovedFrom Repo
 	// LastSync is when the clone last synced, or zero for never.
 	LastSync time.Time
-	// Cause is why the sync, or the fetch of the head's content, failed, or nil
-	// when the operation was not served stale.
+	// Cause is why the sync, or the fetch of the head's content, failed, or why the
+	// store was left out, or nil when it was neither served stale nor left out.
 	Cause error
+	// LeftOut reports that the operation answered without the store, so its
+	// documents may be missing from the answer. LastSync, Commit, and Lacks are then
+	// not set.
+	LeftOut bool
 	// Commit is what the store was read at, or "" when the read could not reach
 	// one.
 	Commit string
@@ -887,6 +972,23 @@ func (rd *reading) notice(ctx context.Context, s *Stores, st Store, commit strin
 	}
 	rd.notices = append(rd.notices, n)
 	return nil
+}
+
+// leftOut adds the notice of a store that the read answered without. A notice of
+// the store's move takes it.
+func (rd *reading) leftOut(st Store, cause error) {
+	n := Notice{Store: st, Cause: cause, LeftOut: true}
+	for i, was := range rd.notices {
+		if was.Store.Key == st.Key {
+			n.Store, n.MovedFrom = was.Store, was.MovedFrom
+			rd.notices[i] = n
+			return
+		}
+	}
+	if repo, moved := rd.relocated[st.repoKey]; moved {
+		n.Store.Repo = repo
+	}
+	rd.notices = append(rd.notices, n)
 }
 
 // carry is a read's error with its result, which holds its notices, when it has

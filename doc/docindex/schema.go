@@ -11,7 +11,7 @@ import (
 // the schema or to what is derived from a document or a row: an older index is
 // recreated, never migrated. A bump also adds a step to docstore's
 // stateMigrations, so that an older binary stops before it opens a newer index.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // documents.doc is the rowid of the document's fts entry, which holds the only
 // copy of its body. fts stores its content: a contentless table cannot subtract
@@ -22,6 +22,7 @@ const schemaSQL = `
 CREATE TABLE stores (
     key       TEXT PRIMARY KEY,
     name      TEXT NOT NULL,
+    directory TEXT NOT NULL,
     kind      TEXT NOT NULL,
     extension TEXT NOT NULL,
     syntax    TEXT NOT NULL,

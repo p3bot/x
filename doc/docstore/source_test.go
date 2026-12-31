@@ -15,7 +15,7 @@ import (
 func changesOf(t *testing.T, s *Stores, st Store, since, head string) (string, error) {
 	t.Helper()
 	var out []string
-	for c, err := range (source{s.repo(st)}).Changes(t.Context(), st.Key, since, head) {
+	for c, err := range (source{repo: s.repo(st), dir: st.Directory}).Changes(t.Context(), st.Key, since, head) {
 		if err != nil {
 			return "", err
 		}
@@ -40,7 +40,7 @@ func TestChanges(t *testing.T) {
 	first := run("rev-parse", "main")
 
 	second := commitDocs(t, s, st, map[string]string{"a.md": "a", "tab\tand \"quote\".md": "b"})
-	outside := commitTo(t, dir, map[string]string{"main.go": "package main", ".docstore-not/x.md": "x"})
+	outside := commitTo(t, dir, map[string]string{"main.go": "package main", "scratch-not/x.md": "x"})
 	// A merge counts as one commit, compared with its first parent.
 	run("branch", "side", second)
 	side := gittest.RunInput(t, dir, "", "commit-tree", run("rev-parse", "side^{tree}"), "-p", second, "-m", "side")
@@ -80,7 +80,7 @@ func TestChangeAuthorAndTime(t *testing.T) {
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
 	head := commitDocs(t, s, st, map[string]string{"a.md": "a"})
-	changes, err := s.repo(st).changes(t.Context(), "", head)
+	changes, err := s.repo(st).changes(t.Context(), st.Directory, "", head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +104,10 @@ func TestOnlyRegularFilesAreContent(t *testing.T) {
 committer Web Editor <web@example.com> 1800000000 +1000
 data 0
 from refs/heads/main^0
-M 120000 inline .docstore/a.md
+M 120000 inline scratch/a.md
 data 4
 b.md
-M 160000 %s .docstore/sub.md
+M 160000 %s scratch/sub.md
 `, head), "fast-import", "--quiet")
 	page, err := s.List(t.Context(), ListRequest{Dir: "scratch:"})
 	if err != nil || page.Total != 1 || page.Items[0].Address.String() != "scratch:b" {
@@ -119,7 +119,7 @@ func TestBlobsReportsAMissingBlob(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
-	if _, err := (source{s.repo(st)}).Blobs(t.Context(), st.Key, []string{strings.Repeat("1", 40)}); err == nil {
+	if _, err := (source{repo: s.repo(st), dir: st.Directory}).Blobs(t.Context(), st.Key, []string{strings.Repeat("1", 40)}); err == nil {
 		t.Error("a missing blob was not reported")
 	}
 }

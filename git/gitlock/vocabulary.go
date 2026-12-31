@@ -30,6 +30,9 @@ func Literal(text string) Arg {
 // It is written as it is, so it never holds text from outside the program.
 func Placeholder(text string) Arg { return Arg{text} }
 
+// Pair is the one argument name=value.
+func Pair(name, value Arg) Arg { return Arg{name.text + "=" + value.text} }
+
 func special(r rune) bool {
 	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./:@,+", r)
 }

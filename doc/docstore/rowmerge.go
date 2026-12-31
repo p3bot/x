@@ -127,7 +127,7 @@ func (s *Stores) readRow(ctx context.Context, st Store, t tree, id string) (docf
 	row, err := docformat.DecodeRow(contents[bodyKey])
 	if err != nil {
 		return nil, CodeSchemaInvalid.New(fmt.Sprintf("the committed metadata of %s in store %s cannot be read: %v", id, st.AddressName, err),
-			"ask the user to correct "+docformat.StoreDir+"/"+file+" in the store's repository with git").WithCause(err)
+			"ask the user to correct "+shown(f.rooted())+" in the store's repository with git").WithCause(err)
 	}
 	return row, nil
 }
@@ -135,7 +135,7 @@ func (s *Stores) readRow(ctx context.Context, st Store, t tree, id string) (docf
 // stagedRows returns the row that a checkout's staged row was made from, and the
 // row as it is staged. With nothing staged the two are equal.
 func (s *Stores) stagedRows(ctx context.Context, st Store, rec record) (base, staged docformat.Row, err error) {
-	t, err := s.repo(st).tree(ctx, rec.RowBase)
+	t, err := s.repo(st).tree(ctx, rec.rowBase())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -148,10 +148,10 @@ func (s *Stores) stagedRows(ctx context.Context, st Store, rec record) (base, st
 	return base, staged, nil
 }
 
-// stageRow makes row the staged row of rec, on the row base at commit. A row
+// stageRow makes row the staged row of rec, on the row base at a commit. A row
 // that changes no field of base leaves nothing staged.
-func stageRow(rec *record, commit string, base, row docformat.Row) error {
-	rec.stagedState = stagedState{RowBase: commit}
+func stageRow(rec *record, at point, base, row docformat.Row) error {
+	rec.stagedState = stagedState{RowBase: at.commit, RowBaseDir: at.dir}
 	changed := changedFields(base, row)
 	if len(changed) == 0 {
 		return nil
@@ -170,12 +170,12 @@ func stageRow(rec *record, commit string, base, row docformat.Row) error {
 	return nil
 }
 
-// rebaseRow moves rec's row base to commit, and its staged row, which changed
+// rebaseRow moves rec's row base to a commit, and its staged row, which changed
 // base into row, onto the row there. A field that also changed there keeps the
 // staged value and is returned. While the row there cannot be read, the staged
 // row stays on its old base, so that no change is lost or goes unseen.
-func (s *Stores) rebaseRow(ctx context.Context, st Store, rec *record, commit string, base, row docformat.Row) ([]FieldConflict, error) {
-	t, err := s.repo(st).tree(ctx, commit)
+func (s *Stores) rebaseRow(ctx context.Context, st Store, rec *record, at point, base, row docformat.Row) ([]FieldConflict, error) {
+	t, err := s.repo(st).tree(ctx, at)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +187,7 @@ func (s *Stores) rebaseRow(ctx context.Context, st Store, rec *record, commit st
 		return nil, err
 	}
 	merged, conflicts := mergeRows(base, head, row)
-	return conflicts, stageRow(rec, commit, head, merged)
+	return conflicts, stageRow(rec, at, head, merged)
 }
 
 // conflictDetails lists row conflicts as an error's details: every field, then
@@ -228,13 +228,13 @@ func touch(row docformat.Row, now time.Time) {
 	row[docformat.FieldChanged] = docformat.StringValue(now.Format(time.RFC3339))
 }
 
-// rowAt returns the row of the document with id at commit, or none when it has
+// rowAt returns the row of the document with id at a commit, or none when it has
 // no id or no row there.
-func (s *Stores) rowAt(ctx context.Context, st Store, commit, id string) ([]treeFile, error) {
-	if id == "" || commit == "" {
+func (s *Stores) rowAt(ctx context.Context, st Store, at point, id string) ([]treeFile, error) {
+	if id == "" || at == (point{}) {
 		return nil, nil
 	}
-	t, err := s.repo(st).tree(ctx, commit)
+	t, err := s.repo(st).tree(ctx, at)
 	if err != nil {
 		return nil, err
 	}

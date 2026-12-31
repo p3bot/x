@@ -27,6 +27,12 @@ const (
 	idC = "ccccccccc2"
 )
 
+// testDir is the store's directory in a repository whose files a test gives. A
+// store that a test creates by its name alone has a directory of that name.
+const testDir = ".docstore"
+
+const configPath = testDir + "/" + docformat.ConfigFile
+
 var testIdentity = gitcli.Identity{Name: "Ann Author", Email: "ann@example.com"}
 
 // testKind is the kind of the tool that a test runs as.
@@ -105,14 +111,14 @@ func commitTo(t *testing.T, dir string, files map[string]string) string {
 	return gittest.Run(t, dir, "rev-parse", "main")
 }
 
-// commitDocs is commitTo with paths relative to .docstore/, on the host of the
-// store. A hosted store's clone then has the commit as its head, and none of its
+// commitDocs is commitTo with paths relative to the store's directory, on the host
+// of the store. A hosted store's clone then has the commit as its head, and none of its
 // new blobs.
 func commitDocs(t *testing.T, s *Stores, st Store, files map[string]string) string {
 	t.Helper()
 	full := map[string]string{}
 	for p, content := range files {
-		full[docformat.StoreDir+"/"+p] = content
+		full[st.at("").path(p)] = content
 	}
 	head := commitTo(t, hostDir(t, s, st), full)
 	followAsSync(t, s, st, head)

@@ -241,7 +241,7 @@ func TestUnfinishedCheckoutIsNotMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.save(&checkout{st: st, rec: recs[0], dir: dir}, func(r *record) { r.Base = "" }); err != nil {
+	if err := s.save(&checkout{st: st, rec: recs[0], dir: dir}, func(r *record) { r.Base, r.BaseDir = "", "" }); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(dir); err != nil {

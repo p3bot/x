@@ -9,19 +9,22 @@ import (
 	"strings"
 	"time"
 
-	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/doc/docindex"
 	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/git/githost"
 )
 
-// source reads one store's history from its repository, for docindex.
-type source struct{ repo repo }
+// source reads the history of a store in one directory of its repository, for
+// docindex.
+type source struct {
+	repo repo
+	dir  string
+}
 
 // Changes implements docindex.Source.
 func (src source) Changes(ctx context.Context, _, since, head string) iter.Seq2[docindex.Change, error] {
 	return func(yield func(docindex.Change, error) bool) {
-		changes, err := src.repo.changes(ctx, since, head)
+		changes, err := src.repo.changes(ctx, src.dir, since, head)
 		if err != nil {
 			yield(docindex.Change{}, err)
 			return
@@ -50,7 +53,7 @@ func (src source) Blobs(ctx context.Context, _ string, ids []string) (map[string
 	return blobs, nil
 }
 
-func (r repo) changes(ctx context.Context, since, head string) ([]docindex.Change, error) {
+func (r repo) changes(ctx context.Context, dir, since, head string) ([]docindex.Change, error) {
 	if since == head {
 		return nil, nil
 	}
@@ -60,12 +63,13 @@ func (r repo) changes(ctx context.Context, since, head string) ([]docindex.Chang
 	}
 	// A line of a commit and a parent has diff-tree compare just those two, so
 	// a merge is compared with its first parent only.
+	top := point{dir: dir}.path("")
 	out, err := r.read(ctx, strings.NewReader(pairs), "diff-tree", "--stdin", "--root", "-r", "-z", "--raw",
-		"--no-renames", "--no-abbrev", "--format=%H%x00%ct%x00%cI%x00%an", "--", docformat.StoreDir+"/")
+		"--no-renames", "--no-abbrev", "--format=%H%x00%ct%x00%cI%x00%an", "--", pathspec(top))
 	if err != nil {
 		return nil, err
 	}
-	return parseChanges(string(out))
+	return parseChanges(string(out), top)
 }
 
 // firstParents lists head's first-parent chain after since, oldest first, one
@@ -110,8 +114,8 @@ func (r repo) firstParents(ctx context.Context, since, head string) (string, err
 
 // parseChanges reads diff-tree's output: for each commit with changes, the
 // four fields of its format, then for each change ":<mode> <mode> <id> <id>
-// <status>" and its path, every one ended by a NUL.
-func parseChanges(out string) ([]docindex.Change, error) {
+// <status>" and its path, every one ended by a NUL. Each path starts with top.
+func parseChanges(out, top string) ([]docindex.Change, error) {
 	var changes []docindex.Change
 	var author string
 	var when time.Time
@@ -133,7 +137,7 @@ func parseChanges(out string) ([]docindex.Change, error) {
 			return nil, fmt.Errorf("diff-tree printed a malformed change: %q", tokens[0])
 		}
 		c := docindex.Change{
-			Path:   strings.TrimPrefix(tokens[1], docformat.StoreDir+"/"),
+			Path:   strings.TrimPrefix(tokens[1], top),
 			Author: author,
 			Time:   when,
 		}

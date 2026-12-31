@@ -1197,7 +1197,7 @@ func TestUnregisteredDocument(t *testing.T) {
 		if committed(t, s, st, "notes/todo.md") != gone || committed(t, s, st, "notes/"+co.ID+"-todo.md") != "todo, later" {
 			t.Error("the file was not renamed as it was")
 		}
-		added := gittest.Run(t, dir, "log", "--diff-filter=A", "--format=%cI", "main", "--", ".docstore/notes/todo.md")
+		added := gittest.Run(t, dir, "log", "--diff-filter=A", "--format=%cI", "main", "--", "scratch/notes/todo.md")
 		if row := rowOf(t, s, st, co.ID); row["created"] != added || row["order"] != "a0" || row["changed"] == added {
 			t.Errorf("row = %v, want it created at %s", row, added)
 		}

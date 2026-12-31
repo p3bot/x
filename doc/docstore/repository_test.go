@@ -17,20 +17,27 @@ import (
 	"github.com/p3bot/x/internal/gittest"
 )
 
-// addTwin registers another store in the repository of st by hand, as no command
-// can yet. It reads the same directory, so it holds the same documents.
+// addTwin commits another store beside st in its hosted repository, with a copy of
+// all that st holds, and registers it.
 func addTwin(t *testing.T, s *Stores, st Store, name string) Store {
 	t.Helper()
-	twin := st
-	twin.Key, twin.Name, twin.AddressName, twin.Alias = name+"-"+idB, name, name, ""
-	if _, err := s.updateRegistry(t.Context(), func(reg registry) (registry, error) { return reg.with(twin), nil }); err != nil {
-		t.Fatal(err)
+	files := map[string]string{}
+	dir := hostDir(t, s, st)
+	for _, p := range strings.Fields(gittest.Run(t, dir, "ls-tree", "-r", "--name-only", "HEAD:"+st.Directory)) {
+		files[name+"/"+p] = gittest.Run(t, dir, "cat-file", "blob", "HEAD:"+st.at("").path(p)) + "\n"
 	}
-	return twin
+	config := name + "/config.cue"
+	files[config] = strings.Replace(files[config], `name: "`+st.Name+`"`, `name: "`+name+`"`, 1)
+	commitTo(t, dir, files)
+	out := register(t, s, st.Repo.String())
+	if out.Existing || out.Store.Name != name || out.Store.repoKey != st.repoKey {
+		t.Fatalf("registered %+v, want %s beside %s", out, name, st.Name)
+	}
+	return out.Store
 }
 
-// twins is the hosted stores team and crew of one repository, synced and indexed
-// at its head.
+// twins is the hosted stores team and crew of one repository, which hold the same
+// documents in directories of their own, synced and indexed at its head.
 func twins(t *testing.T) (*backend, *Stores, Store, Store, *testClock) {
 	t.Helper()
 	b, s, team, clock := hostedTeam(t, docformat.PolicyExclusive, nil)
@@ -252,7 +259,9 @@ func TestOneSyncServesTheStoresOfARepository(t *testing.T) {
 	t.Parallel()
 	b, s, team, crew, clock := twins(t)
 	asked := headReads(s)
-	hostCommit(t, b, team, map[string]string{planFile: "theirs\n"})
+	for _, st := range []Store{team, crew} {
+		hostCommit(t, b, st, map[string]string{planFile: "theirs\n"})
+	}
 	clock.add(DefaultSyncTTL)
 	if page := listAll(t, s); page.Total != 4 || *asked != 1 {
 		t.Errorf("a read of both stores: %d entries after %d requests, want 4 after 1", page.Total, *asked)
@@ -285,10 +294,11 @@ func TestOneSyncServesTheStoresOfARepository(t *testing.T) {
 func TestAReadSyncsForTheLeastAgeItCovers(t *testing.T) {
 	t.Parallel()
 	for _, eager := range []string{"team", "crew"} {
-		b, s, team, _, _ := twins(t)
+		b, s, team, crew, _ := twins(t)
 		asked := headReads(s)
 		saveSettings(t, s, eager, func(set *StoreSettings) { set.SyncTTL = new(time.Duration(0)) })
 		hostCommit(t, b, team, map[string]string{"notes/" + idC + "-late.md": "findme\n"})
+		hostCommit(t, b, crew, map[string]string{"notes/" + idC + "-late.md": "findme\n"})
 		page, err := s.Search(t.Context(), SearchRequest{Terms: "findme"})
 		if err != nil || page.Total != 2 || *asked != 1 {
 			t.Errorf("%s has age zero: search = %+v, %v, after %d requests", eager, page, err, *asked)
@@ -322,7 +332,7 @@ func TestAFailedSyncIsTheNoticeOfEachStoreOfTheRepository(t *testing.T) {
 func TestOwnWriteIsKeptUntilEveryIndexHoldsIt(t *testing.T) {
 	t.Parallel()
 	b, s, team, crew, _ := twins(t)
-	hostCommit(t, b, team, map[string]string{"notes/" + idC + "-late.md": "late\n"})
+	hostCommit(t, b, crew, map[string]string{"notes/" + idC + "-late.md": "late\n"})
 	out, err := s.MetaSet(t.Context(), Input{Text: "team:notes/plan"}, "status", "accepted")
 	if err != nil {
 		t.Fatal(err)
@@ -331,7 +341,7 @@ func TestOwnWriteIsKeptUntilEveryIndexHoldsIt(t *testing.T) {
 		t.Fatalf("own write = %+v after the index of team alone holds it, want %s", own, out.Commit)
 	}
 
-	loseObject(t, s.layout.repoDir(team.repoKey), "HEAD:.docstore/notes/"+idC+"-late.md")
+	// The clone has the new document of crew at its head, and not its content.
 	s.hook(hooks{fetch: func([]string, func() error) error { return errors.New("unreachable") }})
 	got, err := get(t, s, "crew:notes/plan")
 	if err != nil {

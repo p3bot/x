@@ -23,6 +23,10 @@ type Store struct {
 	// Name is the store's canonical name. It is searchable and orders stores,
 	// and a change of it rebuilds the partition.
 	Name string
+	// Directory is where the store is in its repository at the commit the partition
+	// is built at. The source reads changes in one directory, so a change of it
+	// rebuilds the partition.
+	Directory string
 	// Kind is the kind that the store's config.cue declares at the commit the
 	// partition is built at. It decides which files are documents and what their
 	// titles are, so a change of it rebuilds the partition.
@@ -45,8 +49,8 @@ func (x *Index) Built(ctx context.Context, key string) (_ Build, err error) {
 
 // Update brings the store's partition to head, reading only what changed since
 // its built-from commit. It builds in full when there is no such commit, the
-// store's name or kind differs from the one recorded, or the source reports
-// ErrNotAncestor. Every source read finishes before the write lock is taken,
+// store's name, directory, or kind differs from the one recorded, or the source
+// reports ErrNotAncestor. Every source read finishes before the write lock is taken,
 // and the partition changes in one transaction, so a failure keeps the previous
 // build. When updates of one store race, the index ends at the head of the one
 // that commits last.
@@ -135,10 +139,10 @@ func readBuild(ctx context.Context, q queryer, key string) (Build, error) {
 }
 
 // storeColumns selects a Store from the stores table s, for columns to scan.
-const storeColumns = `s.key, s.name, s.kind, s.extension, s.syntax`
+const storeColumns = `s.key, s.name, s.directory, s.kind, s.extension, s.syntax`
 
 func (s *Store) columns() []any {
-	return []any{&s.Key, &s.Name, &s.Kind.Name, &s.Kind.Extension, &s.Kind.Syntax}
+	return []any{&s.Key, &s.Name, &s.Directory, &s.Kind.Name, &s.Kind.Extension, &s.Kind.Syntax}
 }
 
 // stamp is the commit behind a change, and the change's place in the stream,
@@ -281,9 +285,9 @@ func (x *Index) apply(ctx context.Context, store Store, head string, b batch, wa
 			}
 		}
 		_, err := tx.ExecContext(ctx, `
-INSERT INTO stores (key, name, kind, extension, syntax, built) VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO stores (key, name, directory, kind, extension, syntax, built) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (key) DO UPDATE SET built = excluded.built`,
-			store.Key, store.Name, store.Kind.Name, store.Kind.Extension, store.Kind.Syntax, head)
+			store.Key, store.Name, store.Directory, store.Kind.Name, store.Kind.Extension, store.Kind.Syntax, head)
 		return err
 	})
 }

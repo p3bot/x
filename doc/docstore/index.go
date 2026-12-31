@@ -23,9 +23,15 @@ type session struct {
 	// covered is the stores the operation reads, and nothing else is updated.
 	covered []Store
 	index   *docindex.Index
+	// apart is the stores that the operation can do without, and why each was left
+	// out.
+	apart []unreadStore
+	// partial is set when the answer may lack documents of the stores set apart, so
+	// that each has a notice.
+	partial bool
 	// heads is the commit each covered store is read at, by key, and kinds its kind
 	// there.
-	heads map[string]string
+	heads map[string]point
 	kinds map[string]docformat.StoreKind
 	// recovered is set once the index was reset, which an operation does once.
 	recovered bool
@@ -35,10 +41,13 @@ type session struct {
 type coverage struct {
 	pick func(registry) ([]Store, error)
 	rule kindRule
+	// apart sets a store that has a fault of its own apart in the session, and goes
+	// on without it. The operation then answers for that store.
+	apart bool
 }
 
 // kindRule is what an operation makes of the kinds of the stores it covers. A
-// store whose kind cannot be read fails under every rule, since its files cannot
+// store whose kind cannot be read is served under no rule, since its files cannot
 // be told apart.
 type kindRule int
 
@@ -69,10 +78,14 @@ func (s *Stores) withIndex(ctx context.Context, rd *reading, cover coverage, rea
 	defer func() { err = join(err, ses.close()) }()
 	picked := ses.covered
 	err = ses.recovering(ctx, func() error {
-		ses.covered = picked
+		ses.covered, ses.apart, ses.partial = picked, nil, false
 		var covered []Store
 		for _, st := range picked {
 			in, err := ses.admit(ctx, st, cover.rule)
+			if cover.apart && ctx.Err() == nil && ownFault(err) {
+				ses.apart = append(ses.apart, unreadStore{st, err})
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -94,7 +107,7 @@ func (s *Stores) openSession(ctx context.Context, rd *reading, cover func(regist
 	if rd == nil {
 		rd = newReading()
 	}
-	ses := &session{stores: s, rd: rd, heads: map[string]string{}, kinds: map[string]docformat.StoreKind{}}
+	ses := &session{stores: s, rd: rd, heads: map[string]point{}, kinds: map[string]docformat.StoreKind{}}
 	defer func() {
 		if err = join(err, lock.Release()); err != nil {
 			err = join(err, ses.close())
@@ -109,6 +122,31 @@ func (s *Stores) openSession(ctx context.Context, rd *reading, cover func(regist
 	return ses, ses.open(ctx)
 }
 
+// ownFault reports whether err is a fault of one store, which says nothing of the
+// others.
+func ownFault(err error) bool {
+	return notHeld(err) || hasCode(err, CodeStoreConfigInvalid) || hasCode(err, CodeKindMismatch) || hasCode(err, CodeStoreUnreadable)
+}
+
+// apartErr is why the stores set apart were left out, or nil when none was.
+func (ses *session) apartErr() error {
+	var err error
+	for _, a := range ses.apart {
+		err = join(err, a.err)
+	}
+	return err
+}
+
+// answerPartly lets the covered stores answer for all, or is apartErr when there
+// are none.
+func (ses *session) answerPartly() error {
+	if len(ses.covered) == 0 {
+		return ses.apartErr()
+	}
+	ses.partial = true
+	return nil
+}
+
 // admit serves a store, and reports whether the operation covers it under rule.
 func (ses *session) admit(ctx context.Context, st Store, rule kindRule) (bool, error) {
 	s := ses.stores
@@ -120,6 +158,9 @@ func (ses *session) admit(ctx context.Context, st Store, rule kindRule) (bool, e
 		}
 	}
 	if err := ses.serve(ctx, st, rule); err != nil {
+		if rule == kindOwn && ses.goneForeign(ctx, st, err) {
+			return false, nil
+		}
 		return false, err
 	}
 	kind := ses.kinds[st.Key]
@@ -132,6 +173,17 @@ func (ses *session) admit(ctx context.Context, st Store, rule kindRule) (bool, e
 		return false, nil
 	}
 	return true, s.refuseMismatch(st, kind)
+}
+
+// goneForeign reports whether err is that of a store that its directory does not
+// hold, and that was of another kind than the tool's own when it was last indexed,
+// which is all that is known of its kind.
+func (ses *session) goneForeign(ctx context.Context, st Store, err error) bool {
+	if !notHeld(err) {
+		return false
+	}
+	built, builtErr := ses.index.Built(ctx, st.Key)
+	return builtErr == nil && built.Commit != "" && ses.stores.foreign(built.Store.Kind)
 }
 
 // leftOut reports whether kindOwn leaves out a store, as its clone declares its
@@ -166,11 +218,11 @@ func (ses *session) clonedKind(ctx context.Context, st Store) (kind docformat.St
 			return err
 		}
 		built, err := ses.index.Built(ctx, st.Key)
-		if err == nil && built.Commit == head {
+		if err == nil && builtAt(built) == st.at(head) {
 			kind = built.Store.Kind
 			return nil
 		}
-		kind, err = s.kindAt(ctx, st, head)
+		kind, err = s.kindAt(ctx, st, st.at(head))
 		return err
 	})
 	return kind, err
@@ -197,18 +249,26 @@ func (ses *session) refresh(ctx context.Context, st Store) error {
 	if builtErr != nil || built.Commit == "" {
 		return join(err, builtErr)
 	}
-	ses.heads[st.Key], ses.kinds[st.Key] = built.Commit, built.Store.Kind
+	ses.heads[st.Key], ses.kinds[st.Key] = builtAt(built), built.Store.Kind
 	ses.rd.fail(st.Key, err)
 	ses.rd.mark(st, err)
 	return nil
 }
 
 // notices adds to the read's notices those of the covered stores, at the commit
-// each was read at.
+// each was read at, and those of the stores that a partial answer left out, which
+// holds documents of the tool's own kind alone.
 func (ses *session) notices(ctx context.Context) error {
 	var err error
 	for _, st := range ses.covered {
-		err = join(err, ses.rd.notice(ctx, ses.stores, st, ses.heads[st.Key]))
+		err = join(err, ses.rd.notice(ctx, ses.stores, st, ses.heads[st.Key].commit))
+	}
+	if ses.partial {
+		for _, a := range ses.apart {
+			if !ses.goneForeign(ctx, a.st, a.err) {
+				ses.rd.leftOut(a.st, a.err)
+			}
+		}
 	}
 	return err
 }
@@ -352,16 +412,17 @@ func (ses *session) build(ctx context.Context, st Store, build indexBuild) error
 // returns what it lacks. The caller holds the lock of the store's repository.
 func (ses *session) buildHeld(ctx context.Context, st Store, build indexBuild) (lack, error) {
 	r := ses.stores.repo(st)
-	head, err := r.head(ctx)
+	commit, err := r.head(ctx)
 	if err != nil {
 		return lack{}, err
 	}
+	head := st.at(commit)
 	from, err := build.from(ctx)
 	if err != nil {
 		return lack{}, err
 	}
 	kind := from.Store.Kind
-	if from.Commit != head {
+	if builtAt(from) != head {
 		// A clone that lost its config.cue fetches it with the files of the kind it
 		// most likely declares, in one batch.
 		lacked, err := ses.stores.lacking(ctx, st, func() ([]treeFile, error) { return r.file(ctx, head, docformat.ConfigFile) })
@@ -380,7 +441,8 @@ func (ses *session) buildHeld(ctx context.Context, st Store, build indexBuild) (
 			return lacked, err
 		}
 	}
-	if err := build.run(ctx, docindex.Store{Key: st.Key, Name: st.Name, Kind: kind}, head, source{r}); err != nil {
+	partition := docindex.Store{Key: st.Key, Name: st.Name, Directory: head.dir, Kind: kind}
+	if err := build.run(ctx, partition, commit, source{repo: r, dir: head.dir}); err != nil {
 		return lack{}, ses.stores.indexErr(ctx, err)
 	}
 	ses.heads[st.Key], ses.kinds[st.Key] = head, kind
@@ -397,10 +459,10 @@ func (ses *session) moved(ctx context.Context, key string) (bool, error) {
 		return false, err
 	case built.Commit == "":
 		return false, errForgotten(key)
-	case built.Commit == ses.heads[key]:
+	case builtAt(built) == ses.heads[key]:
 		return false, nil
 	}
-	ses.heads[key], ses.kinds[key] = built.Commit, built.Store.Kind
+	ses.heads[key], ses.kinds[key] = builtAt(built), built.Store.Kind
 	return true, ses.stores.refuseMismatch(ses.reg.byKey(key), built.Store.Kind)
 }
 

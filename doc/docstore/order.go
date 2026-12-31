@@ -283,7 +283,7 @@ func (s *Stores) checkAliasesFree(ctx context.Context, rd *reading, doc Document
 	}
 	var stores []Store
 	kinds := map[string]docformat.StoreKind{}
-	err := s.withIndex(ctx, rd, coverage{s.pick(), kindRead}, func(ses *session) error {
+	err := s.withIndex(ctx, rd, coverage{pick: s.pick(), rule: kindRead}, func(ses *session) error {
 		stores = ses.covered
 		maps.Copy(kinds, ses.kinds)
 		for _, alias := range aliases {

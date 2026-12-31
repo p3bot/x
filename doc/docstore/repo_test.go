@@ -82,7 +82,7 @@ func TestUnreadableRepository(t *testing.T) {
 		"no commit": {damage: func(t *testing.T, dir string) { gittest.Run(t, dir, "update-ref", "-d", "refs/heads/main") }},
 		"lost tree": {damage: func(t *testing.T, dir string) { loseObject(t, dir, "main^{tree}") }},
 		"lost document": {
-			damage:      func(t *testing.T, dir string) { loseObject(t, dir, "main:.docstore/"+idA+"-plan.md") },
+			damage:      func(t *testing.T, dir string) { loseObject(t, dir, "main:bad/"+idA+"-plan.md") },
 			configReads: true,
 		},
 	} {
@@ -97,10 +97,18 @@ func TestUnreadableRepository(t *testing.T) {
 			ctx := t.Context()
 			_, err := s.Get(ctx, Input{Text: "bad:plan"})
 			wantUnreadable(t, "get from the store", err, dir)
-			_, err = s.Get(ctx, Input{Text: idB})
-			wantUnreadable(t, "get across stores", err, dir)
-			_, err = s.Search(ctx, SearchRequest{Terms: "note"})
-			wantUnreadable(t, "search across stores", err, dir)
+			_, err = s.Get(ctx, Input{Text: idC})
+			wantUnreadable(t, "get of what no other store has", err, dir)
+			_, err = s.Search(ctx, SearchRequest{Terms: "note", Stores: []string{"good", "bad"}})
+			wantUnreadable(t, "search of the stores named", err, dir)
+			if got := body(t, s, idB); got != "good note" {
+				t.Errorf("get across stores = %q", got)
+			}
+			found, err := s.Search(ctx, SearchRequest{Terms: "note"})
+			if err != nil || found.Total != 1 {
+				t.Errorf("search across stores = %+v, %v", found, err)
+			}
+			wantUnreadable(t, "search across stores", wantLeftOut(t, "search across stores", found.Notices, bad), dir)
 			outcomes, err := s.Reindex(ctx)
 			if err != nil || len(outcomes) != 2 || outcomes[1].Err != nil {
 				t.Fatalf("Reindex = %+v, %v; want only bad to fail", outcomes, err)
@@ -126,10 +134,10 @@ func TestContentLostAfterIndexing(t *testing.T) {
 	commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan", idA + "-att-x.png": "x"})
 	body(t, s, "bad:plan")
 	dir := s.layout.repoDir(st.repoKey)
-	loseObject(t, dir, "main:.docstore/"+idA+"-att-x.png")
+	loseObject(t, dir, "main:bad/"+idA+"-att-x.png")
 	_, err := s.GetAttachment(t.Context(), Input{Text: "bad:plan"}, "x.png")
 	wantUnreadable(t, "attachment", err, dir)
-	loseObject(t, dir, "main:.docstore/"+idA+"-plan.md")
+	loseObject(t, dir, "main:bad/"+idA+"-plan.md")
 	_, err = s.Get(t.Context(), Input{Text: "bad:plan"})
 	wantUnreadable(t, "get", err, dir)
 }
@@ -142,7 +150,7 @@ func TestLostConfigIsNotAMissingOne(t *testing.T) {
 	st := initStore(t, s, "bad", "")
 	commitDocs(t, s, st, map[string]string{"config.cue": declared + "name: \"bad\"\nfields: {}\n// edited\n"})
 	dir := s.layout.repoDir(st.repoKey)
-	loseObject(t, dir, "main:.docstore/config.cue")
+	loseObject(t, dir, "main:bad/config.cue")
 	_, err := s.ReadConfig(t.Context(), "bad")
 	wantUnreadable(t, "config", err, dir)
 	_, err = s.Details(t.Context(), "bad")
@@ -150,7 +158,7 @@ func TestLostConfigIsNotAMissingOne(t *testing.T) {
 
 	// A submodule at the path is no config, and its commit is never here.
 	gittest.RunInput(t, dir, "commit refs/heads/main\ncommitter W <w@example.com> 1800000000 +0000\ndata 0\n"+
-		"from refs/heads/main^0\nM 160000 "+strings.Repeat("1", 40)+" .docstore/config.cue\n", "fast-import", "--quiet")
+		"from refs/heads/main^0\nM 160000 "+strings.Repeat("1", 40)+" bad/config.cue\n", "fast-import", "--quiet")
 	_, err = s.ReadConfig(t.Context(), "bad")
 	wantCode(t, err, "STORE_CONFIG_MISSING", 78)
 }
@@ -165,7 +173,7 @@ func TestASymlinkIsNotAConfig(t *testing.T) {
 	link := func(target, from string) {
 		t.Helper()
 		gittest.RunInput(t, dir, fmt.Sprintf("commit refs/heads/main\ncommitter A <a@example.com> 1800000000 +0000\ndata 1\nx\n"+
-			"%sM 120000 inline .docstore/config.cue\ndata %d\n%s\n", from, len(target), target), "fast-import", "--quiet", "--force")
+			"%sM 120000 inline scratch/config.cue\ndata %d\n%s\n", from, len(target), target), "fast-import", "--quiet", "--force")
 	}
 	check := func(last string) {
 		t.Helper()

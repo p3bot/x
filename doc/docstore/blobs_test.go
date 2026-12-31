@@ -78,7 +78,7 @@ func TestLacking(t *testing.T) {
 	git := &gitRuns{}
 	s = b.open(t, s.layout, s.settings, git.trace)
 	r := s.repo(st)
-	tr, err := r.tree(t.Context(), headOf(t, s, st))
+	tr, err := r.tree(t.Context(), st.at(headOf(t, s, st)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +292,12 @@ func TestHeadWithoutAStore(t *testing.T) {
 		s := b.stores(t)
 		st := b.init(t, s, "team", "")
 		b.commit(t, s, st, map[string]string{planFile: "plan\n"})
+		if b.shared {
+			// A read by id covers the neighbour, whose content is not what is judged.
+			if _, err := s.Reindex(t.Context(), neighbour("team")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		indexFirst := func(t *testing.T, first bool) {
 			if first {
 				listAll(t, s)
@@ -347,9 +353,9 @@ func TestBlobThatTheHostDoesNotHold(t *testing.T) {
 			id := b.blobs(t, s, st, op.file)[0]
 			loseObject(t, b.repoDir(s, st), id)
 			p := wantCode(t, op.read(), "STORE_UNREADABLE", 78)
-			wantHolds(t, "message", p.Message, "store team", id, ".docstore/"+op.file)
+			wantHolds(t, "message", p.Message, "store team", id, "team/"+op.file)
 			wantHolds(t, "fix", p.Fix, "rewritten", "run kb sync team", "run kb store reclone team",
-				"ask the user to restore .docstore/"+op.file, "then run the command again", "what they restore differs")
+				"ask the user to restore team/"+op.file, "then run the command again", "what they restore differs")
 			if strings.Index(p.Fix, "kb sync") > strings.Index(p.Fix, "kb store reclone") {
 				t.Errorf("fix = %q, want the sync before a new clone", p.Fix)
 			}

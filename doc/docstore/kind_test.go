@@ -32,7 +32,8 @@ func as(s *Stores, kind Kind) *Stores {
 const syncFile = "bin/" + idC + "-sync"
 
 // twoKinds is a store of documents named docs, as metaStore is, and a store of
-// scripts named tools, whose one script has the alias s-1, with the tool for each.
+// scripts named tools, whose one script has the alias s-1, with the tool for each. On
+// a shared backend one repository holds both.
 func (b *backend) twoKinds(t *testing.T) (kb, oi *Stores, docs, tools Store) {
 	t.Helper()
 	kb = b.stores(t)
@@ -40,7 +41,17 @@ func (b *backend) twoKinds(t *testing.T) (kb, oi *Stores, docs, tools Store) {
 	kb.settings.Vocabulary.KindTools = map[string]string{"script": "oi"}
 	oi = as(kb, scriptKind)
 	oi.settings.Vocabulary = Vocabulary{}
-	docs, tools = b.init(t, kb, "docs", ""), b.init(t, oi, "tools", "")
+	if b.shared {
+		// The two are then each other's neighbour.
+		b.host.add(t, "docs", "repo", map[string]string{
+			"docs/config.cue":  declare(testKind.StoreKind) + "name: \"docs\"\nfields: {}\n",
+			"tools/config.cue": declare(scriptKind.StoreKind) + "name: \"tools\"\nfields: {}\n",
+		})
+		both := registerAll(t, kb, gitHubHost+"/docs/repo")
+		docs, tools = both["docs"], both["tools"]
+	} else {
+		docs, tools = b.init(t, kb, "docs", ""), b.init(t, oi, "tools", "")
+	}
 	commitDocs(t, kb, docs, map[string]string{
 		"config.cue": configWith("docs", docformat.PolicyExclusive, testFields), planFile: "# The plan\n", rowPath(t, idA): planRow,
 		"notes/" + idB + "-other.md": "other\n", rowPath(t, idB): "order: \"a1\"\n",
@@ -467,12 +478,12 @@ func TestStoreManagementCoversEveryKind(t *testing.T) {
 			t.Fatal(err)
 		}
 		if b.host != nil {
-			out, err := kb.Register(ctx, tools.Repo.String(), "")
-			if err != nil || out.Kind != scriptKind.StoreKind || out.Existing {
-				t.Errorf("Register = %+v, %v", out, err)
-			}
-			if out, err = kb.Register(ctx, tools.Repo.String(), ""); err != nil || out.Kind != scriptKind.StoreKind || !out.Existing {
-				t.Errorf("Register again = %+v, %v", out, err)
+			for _, existing := range []bool{false, true} {
+				got, err := kb.Register(ctx, tools.Repo.String(), nil)
+				i := slices.IndexFunc(got.Stores, func(out RegisterOutcome) bool { return out.Name == "tools" })
+				if err != nil || i < 0 || got.Stores[i].Kind != scriptKind.StoreKind || got.Stores[i].Existing != existing {
+					t.Errorf("Register = %+v, %v; want tools with existing %v", got, err, existing)
+				}
 			}
 		}
 	})
@@ -585,6 +596,10 @@ func TestLinksToAStoreThatCannotBeRead(t *testing.T) {
 				hide(t, s, st)
 			},
 		} {
+			if b.shared && name == "no repository" {
+				// The two have one clone, so neither can be read without it.
+				continue
+			}
 			kb, _, docs, tools := b.twoKinds(t)
 			setRow(t, kb, docs, "related: [\"dddddddddd\", \""+idC+"\"]\n")
 			breakIt(t, kb, tools)
@@ -701,9 +716,9 @@ func TestStoreWithNoReadableKind(t *testing.T) {
 			op := func(_ any, err error) error { return err }
 			for what, err := range map[string]error{
 				"read":           op(kb.Get(ctx, Input{Text: "tools:bin/sync"})),
-				"read by id":     op(kb.Get(ctx, Input{Text: idA})),
-				"list of all":    op(kb.List(ctx, ListRequest{})),
-				"search":         op(kb.Search(ctx, SearchRequest{Terms: "plan"})),
+				"read by id":     op(kb.Get(ctx, Input{Text: idC})),
+				"list":           op(kb.List(ctx, ListRequest{Dir: "tools:"})),
+				"search":         op(kb.Search(ctx, SearchRequest{Terms: "plan", Stores: []string{"tools"}})),
 				"create":         op(kb.Create(ctx, "tools:x")),
 				"locks":          op(kb.ListLocks(ctx, "tools")),
 				"diff":           op(kb.Diff(ctx, script.Path)),
@@ -759,10 +774,10 @@ func TestStoreWithNoConfig(t *testing.T) {
 		_, err := kb.Get(t.Context(), Input{Text: "docs:notes/plan"})
 		p := wantCode(t, err, "STORE_CONFIG_MISSING", 78)
 		if b.host == nil {
-			wantHolds(t, "fix", p.Fix, "restore", "with git in")
+			wantHolds(t, "fix", p.Fix, "restore the store at docs/config.cue with git in", ", the last that held it")
 			return
 		}
-		wantInOrder(t, p.Fix, "restore", "with git or on the host", "run kb sync docs")
+		wantHolds(t, "fix", p.Fix, "run kb store register github.com/docs/repo again")
 	})
 }
 
@@ -780,7 +795,7 @@ func TestStoreWithAnotherDefinitionOfTheKind(t *testing.T) {
 			t.Helper()
 			p := wantCode(t, err, "KIND_MISMATCH", 78)
 			wantHolds(t, what+" message", p.Message, scriptKind.String(), shellKind.String())
-			wantHolds(t, what+" fix", p.Fix, "ask the user which definition is right", "upgrade this tool", "correct the kind in .docstore/config.cue")
+			wantHolds(t, what+" fix", p.Fix, "ask the user which definition is right", "upgrade this tool", "correct the kind in tools/config.cue")
 			if strings.Contains(p.Fix, "config checkout") || strings.Contains(p.Fix, "kb sync tools") != (b.host != nil) {
 				t.Errorf("%s: fix = %q", what, p.Fix)
 			}
@@ -923,7 +938,7 @@ func TestExecutableCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkIn(t, oi, co.Path)
-		if got := gittest.Run(t, hostDir(t, oi, tools), "ls-tree", "HEAD", ".docstore/"+syncFile); !strings.HasPrefix(got, "100644 ") {
+		if got := gittest.Run(t, hostDir(t, oi, tools), "ls-tree", "HEAD", "tools/"+syncFile); !strings.HasPrefix(got, "100644 ") {
 			t.Errorf("committed as %s", got)
 		}
 	})

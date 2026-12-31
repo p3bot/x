@@ -440,6 +440,25 @@ func TestKindDecidesDocumentsAndTitles(t *testing.T) {
 	}
 }
 
+// The source reads one directory, so changes since a build of another one say
+// nothing of what that build held.
+func TestChangedDirectoryRebuildsWhole(t *testing.T) {
+	t.Parallel()
+	r := newRepo()
+	head := r.commit("", edit{idA + "-a.md": "# A"})
+	x := built(t, alpha, head, r)
+	st := alpha
+	st.Directory = "elsewhere"
+	update(t, x, st, head, r)
+	if lastSince(r) != "" {
+		t.Errorf("since = %q, want a full build at the same head", lastSince(r))
+	}
+	if b, err := x.Built(t.Context(), st.Key); err != nil || b.Store != st || b.Commit != head {
+		t.Errorf("Built = %+v, %v; want %+v at %s", b, err, st, head)
+	}
+	assertFresh(t, x, st, head, r)
+}
+
 func TestChangedKindRebuildsWhole(t *testing.T) {
 	t.Parallel()
 	r := newRepo()

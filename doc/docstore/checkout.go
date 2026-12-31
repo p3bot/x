@@ -276,14 +276,14 @@ func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
 	}
 	plan.head = at.head
 	err = s.withStore(ctx, b.st, func() error {
-		r := s.repo(b.st)
-		t, err := r.tree(ctx, plan.head)
+		head := b.st.at(plan.head)
+		t, err := s.repo(b.st).tree(ctx, head)
 		if err != nil {
 			return err
 		}
 		if b.rec.Kind == kindConfig {
 			plan.files = t.files(b.rec)
-			_, err := s.config(ctx, b.st, plan.head)
+			_, err := s.config(ctx, b.st, head)
 			return err
 		}
 		cfg, err := s.documentConfig(ctx, b.st, plan.head)
@@ -488,7 +488,11 @@ func (b *starter) copy(ctx context.Context, plan startPlan, body []byte) error {
 				}
 			}
 			file := b.rec.Path
-			return s.save(b.checkout, func(rec *record) { rec.Path, rec.Base, rec.RowBase = file, plan.head, plan.head })
+			return s.save(b.checkout, func(rec *record) {
+				rec.Path = file
+				rec.Base, rec.BaseDir = plan.head, b.st.Directory
+				rec.RowBase, rec.RowBaseDir = rec.Base, rec.BaseDir
+			})
 		})
 		return l, err
 	})

@@ -1485,7 +1485,7 @@ func TestWritesBesideAnUnfinishedCheckout(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := s.save(opened, func(r *record) { r.Base, r.RowBase = "", "" }); err != nil {
+				if err := s.save(opened, func(r *record) { r.Base, r.BaseDir, r.RowBase, r.RowBaseDir = "", "", "", "" }); err != nil {
 					t.Fatal(err)
 				}
 				noTransactions(t, s)

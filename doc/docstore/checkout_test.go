@@ -55,11 +55,11 @@ func tipOf(t *testing.T, s *Stores, st Store) string {
 	return gittest.Run(t, hostDir(t, s, st), "rev-parse", "HEAD")
 }
 
-// committed is the file at path, relative to .docstore/, at the head of the
+// committed is the file at path, relative to the store's directory, at the head of the
 // store's host.
 func committed(t *testing.T, s *Stores, st Store, path string) string {
 	t.Helper()
-	out, err := gittest.RunErr(t, hostDir(t, s, st), "cat-file", "blob", "HEAD:.docstore/"+path)
+	out, err := gittest.RunErr(t, hostDir(t, s, st), "cat-file", "blob", "HEAD:"+st.at("").path(path))
 	if err != nil {
 		return gone
 	}
@@ -69,19 +69,23 @@ func committed(t *testing.T, s *Stores, st Store, path string) string {
 // lockRef is the ref of a store's lock.
 func lockRef(st Store, id string) string { return "refs/locks/" + st.Name + "/" + id }
 
-// locksOf lists the ids of a store's locks, and fails for a lock of any other
-// form, which no command would see.
+// locksOf lists the ids of a store's locks, and fails for a lock of no store of its
+// repository, which no command would see.
 func locksOf(t *testing.T, s *Stores, st Store) []string {
 	t.Helper()
-	refs := strings.Fields(gittest.Run(t, hostDir(t, s, st), "for-each-ref", "--format=%(refname)", "refs/locks"))
-	for i, ref := range refs {
-		id, ok := strings.CutPrefix(ref, lockRef(st, ""))
-		if !ok {
-			t.Errorf("%s is no lock of store %s", ref, st.Name)
-		}
-		refs[i] = id
+	reg, err := s.readRegistry()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return refs
+	var ids []string
+	for _, ref := range strings.Fields(gittest.Run(t, hostDir(t, s, st), "for-each-ref", "--format=%(refname)", "refs/locks")) {
+		if id, ok := strings.CutPrefix(ref, lockRef(st, "")); ok {
+			ids = append(ids, id)
+		} else if !slices.ContainsFunc(reg.inRepo(st.repoKey), func(o Store) bool { return strings.HasPrefix(ref, lockRef(o, "")) }) {
+			t.Errorf("%s is no lock of store %s, nor of another of its repository", ref, st.Name)
+		}
+	}
+	return ids
 }
 
 func forceRelease(t *testing.T, s *Stores, st Store, id string) {
@@ -294,7 +298,7 @@ func TestCheckoutAndCheckin(t *testing.T) {
 				}
 				dir := hostDir(t, s, st)
 				if got := gittest.Run(t, dir, "diff-tree", "-r", "--no-commit-id", "--name-status", "--no-renames", "main"); got !=
-					"D\t.docstore/notes/"+idA+"-att-old.txt\nM\t.docstore/notes/"+idA+"-att-x.png\nA\t.docstore/notes/"+idA+"-att-y.png\nM\t.docstore/notes/"+idA+"-plan.md" {
+					"D\tscratch/notes/"+idA+"-att-old.txt\nM\tscratch/notes/"+idA+"-att-x.png\nA\tscratch/notes/"+idA+"-att-y.png\nM\tscratch/notes/"+idA+"-plan.md" {
 					t.Errorf("commit changed:\n%s", got)
 				}
 				if got := gittest.Run(t, dir, "log", "-1", "--format=%P|%an|%ae|%cn|%s", "main"); got != base+"|Ann Author|ann@example.com|Ann Author|kb: checkin scratch:notes/plan" {
@@ -492,7 +496,7 @@ func TestHalfCopiedCheckoutCommitsNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.save(opened, func(r *record) { r.Base = "" }); err != nil {
+		if err := s.save(opened, func(r *record) { r.Base, r.BaseDir = "", "" }); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Remove(filepath.Join(filepath.Dir(co.Path), idA+"-att-x.png")); err != nil {
@@ -614,7 +618,7 @@ func TestRefusedCheckoutsLeaveNothing(t *testing.T) {
 		}{
 			"readonly policy":  {configWith("scratch", docformat.PolicyReadonly, ""), nil, false, "READONLY", 4, "ask the user to change the policy"},
 			"readonly machine": {valid, func(t *testing.T, s *Stores) { readOnlyHere(t, s) }, false, "READONLY", 4, "kb config set stores.scratch.readonly false"},
-			"missing config":   {gone, nil, false, "STORE_CONFIG_MISSING", 78, "restore"},
+			"missing config":   {gone, nil, false, "STORE_CONFIG_MISSING", 78, map[bool]string{true: "ask the user to restore", false: "kb store register github.com/scratch/repo"}[b.host == nil]},
 			"newer config":     {valid + "later: true\n", nil, false, "STORE_CONFIG_INVALID", 78, "kb store config checkout scratch"},
 			"no identity":      {valid, func(_ *testing.T, s *Stores) { s.settings.Identity = gitcli.Identity{} }, false, "CONFIG_INVALID", 78, "author.name"},
 			"locked elsewhere": {valid, nil, true, "LOCKED", 5, "kb lock release scratch:plan --force"},

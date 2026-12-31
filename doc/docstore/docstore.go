@@ -1,8 +1,17 @@
 // Package docstore keeps document stores on one machine: the registry of
 // repositories and the stores in each, their clones, the search index over the
 // stores, every read of a document, and the checkouts by which documents are
-// edited. A store is the .docstore/ directory of a bare repository, and every
-// read comes from git objects at a recorded commit, never from a working tree.
+// edited. Every read comes from git objects at a recorded commit, never from a
+// working tree.
+//
+// A store is a repository and a directory at its root, which has any name that its
+// creator chose. It is found by content: a directory at the root that holds a
+// config.cue with the format docstore. Deeper directories are not searched. One
+// hosted repository can hold several stores, of any kinds, and Register adds them
+// all. A local store has a repository of its own, and a directory with its name. A
+// store can be moved to another directory with git, so all that remembers a commit
+// remembers the store's directory there, and a store that its recorded directory no
+// longer holds is served to nobody until Register finds it again.
 //
 // What is kept on a machine belongs to a repository or to a store. A repository
 // has one clone, one lock file, which guards the clone and the state of every
@@ -10,8 +19,8 @@
 // write to it. A store has its name, alias, and settings, its checkouts, and its
 // part of the index. Forgetting a store removes what is its own, and the
 // repository too once no other store of it is registered. A lock on the host
-// names its store, so a store sees only its own. A repository now holds one
-// store.
+// names its store by the store's own name, so a store sees only its own, and no two
+// stores of one repository can have one name.
 //
 // A store holds text documents of one kind, which its config.cue declares: a
 // name, the extension of their files, and the syntax of their text. Every rule
@@ -123,6 +132,10 @@ type Stores struct {
 	opened func()
 	// checkIndex is replaced only by tests, to change what the index's check finds.
 	checkIndex func(ctx context.Context, path string) error
+	// formerDirs is the directory of each store, by key, for checkout records from
+	// before they held one. Only Doctor sets it, as it reads state that it does not
+	// migrate.
+	formerDirs map[string]string
 }
 
 // New returns the Stores of opts. It reads and creates nothing.

@@ -134,3 +134,41 @@ func decodeStoreKind(ps *problems, v Value) StoreKind {
 	}
 	return k
 }
+
+// Identity is what a config.cue says of whose it is.
+type Identity struct {
+	// Store reports that its format is ConfigFormat. Without that it is another
+	// program's file.
+	Store bool
+	// Name is the store name that it declares, or "" when it declares none that a
+	// store can have, or declares it twice.
+	Name string
+}
+
+// DecodeIdentity decodes the identity of a config.cue, also of one that
+// DecodeConfig refuses. It fails, with a *DecodeError, only when src is not CUE.
+func DecodeIdentity(src []byte) (Identity, error) {
+	fields, others, err := parseFields(ConfigFile, src)
+	if err != nil {
+		return Identity{}, err
+	}
+	var id Identity
+	for _, f := range fields {
+		text, ok := f.Value.Text()
+		if !ok {
+			continue
+		}
+		switch f.Name {
+		case "format":
+			id.Store = text == ConfigFormat
+		case "name":
+			if docaddress.CheckStoreName(text) == nil {
+				id.Name = text
+			}
+		}
+	}
+	if slices.ContainsFunc(others, func(p Problem) bool { return p.Path == "name" }) {
+		id.Name = ""
+	}
+	return id, nil
+}

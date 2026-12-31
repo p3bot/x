@@ -55,12 +55,14 @@ type record struct {
 	ID      string    `json:"id,omitempty"`
 	Ckid    string    `json:"ckid"`
 	Started time.Time `json:"started"`
-	// Path is the file being edited, relative to .docstore/, as Base holds it,
-	// or as a new document was first named.
+	// Path is the file being edited, relative to the store's directory, as Base holds
+	// it, or as a new document was first named.
 	Path string `json:"path"`
 	// Base is the commit the copy was made from. It is recorded once the copy is
 	// whole, so a checkout with none never finished starting.
 	Base string `json:"base,omitempty"`
+	// BaseDir is the store's directory in Base, which is empty with it.
+	BaseDir string `json:"base_dir,omitempty"`
 	// Token is the fencing token of the checkout's lock, or empty with no lock.
 	Token string `json:"token,omitempty"`
 	stagedState
@@ -74,6 +76,8 @@ type stagedState struct {
 	// RowBase is the commit whose row StagedRow was made from, or, with nothing
 	// staged, the next change is made from. It never moves back.
 	RowBase string `json:"row_base,omitempty"`
+	// RowBaseDir is the store's directory in RowBase, which is empty with it.
+	RowBaseDir string `json:"row_base_dir,omitempty"`
 	// StagedRow is the whole row file to write at checkin, or empty.
 	StagedRow string `json:"staged_row,omitempty"`
 	// StagedFields is the fields that StagedRow changed from the row it was made
@@ -84,10 +88,12 @@ type stagedState struct {
 // pendingRebase is what a rebase has still to do. The new contents of its files
 // are staged under the store's records.
 type pendingRebase struct {
-	// Head, Path, and Kind are the record's once it is done.
-	Head string       `json:"head"`
-	Path string       `json:"path"`
-	Kind checkoutKind `json:"kind"`
+	// Head, HeadDir, Path, and Kind are the record's once it is done, the first two
+	// as its Base and BaseDir.
+	Head    string       `json:"head"`
+	HeadDir string       `json:"head_dir"`
+	Path    string       `json:"path"`
+	Kind    checkoutKind `json:"kind"`
 	// From and To are the body's filenames when the head renamed it.
 	From  string       `json:"from,omitempty"`
 	To    string       `json:"to,omitempty"`
@@ -106,8 +112,33 @@ type rebaseFile struct {
 	After  string `json:"after,omitempty"`
 }
 
+// base, rowBase, and head are the commits that a checkout remembers, each with the
+// store's directory there. One that is not recorded is the zero point.
+func (r record) base() point { return point{r.Base, r.BaseDir} }
+
+func (s stagedState) rowBase() point { return point{s.RowBase, s.RowBaseDir} }
+
+func (p *pendingRebase) head() point { return point{p.Head, p.HeadDir} }
+
+// checkPoint refuses a commit with no directory, or a directory with no commit.
+func checkPoint(at point) error {
+	if at == (point{}) {
+		return nil
+	}
+	if err := githost.ValidateObjectID(at.commit); err != nil {
+		return err
+	}
+	if err := checkDirectory(at.dir); err != nil {
+		return fmt.Errorf("the store's directory in commit %s: %w", at.commit, err)
+	}
+	return nil
+}
+
 func (p *pendingRebase) validate() error {
-	if err := githost.ValidateObjectID(p.Head); err != nil {
+	if p.head() == (point{}) {
+		return errors.New("a rebase has no commit")
+	}
+	if err := checkPoint(p.head()); err != nil {
 		return err
 	}
 	if !filepath.IsLocal(filepath.FromSlash(p.Path)) {
@@ -191,11 +222,14 @@ func (r record) validate() error {
 	if !utf8.ValidString(r.Path) || !filepath.IsLocal(filepath.FromSlash(r.Path)) {
 		return fmt.Errorf("%q is not a path in the store", r.Path)
 	}
-	for _, id := range []string{r.Base, r.Token, r.RowBase} {
-		if id != "" {
-			if err := githost.ValidateObjectID(id); err != nil {
-				return err
-			}
+	for _, at := range []point{r.base(), r.rowBase()} {
+		if err := checkPoint(at); err != nil {
+			return err
+		}
+	}
+	if r.Token != "" {
+		if err := githost.ValidateObjectID(r.Token); err != nil {
+			return err
 		}
 	}
 	if r.Pending != nil {
@@ -215,6 +249,21 @@ func encodeRecord(r record) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
+// fillDirectories gives each commit that r remembers without a directory the
+// directory dir, as the state format step does for a record from before it.
+func (r *record) fillDirectories(dir string) {
+	fill := func(commit string, to *string) {
+		if commit != "" && *to == "" {
+			*to = dir
+		}
+	}
+	fill(r.Base, &r.BaseDir)
+	fill(r.RowBase, &r.RowBaseDir)
+	if r.Pending != nil {
+		fill(r.Pending.Head, &r.Pending.HeadDir)
+	}
+}
+
 // readRecord returns an error matching fs.ErrNotExist for a checkout that has
 // ended.
 func (s *Stores) readRecord(key, name string) (record, error) {
@@ -225,6 +274,7 @@ func (s *Stores) readRecord(key, name string) (record, error) {
 	}
 	var r record
 	if err = json.Unmarshal(b, &r); err == nil {
+		r.fillDirectories(s.formerDirs[key])
 		err = r.validate()
 	}
 	if err == nil && r.name() != name {

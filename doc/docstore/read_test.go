@@ -149,7 +149,7 @@ func hosted(t *testing.T, s *Stores, name, owner string, files map[string]string
 	t.Helper()
 	dir, _ := gittest.BareWithTree(t, files)
 	st := Store{
-		Key: name + "-" + idC, Name: name, Backend: BackendGitHub,
+		Key: name + "-" + idC, Name: name, Directory: testDir, Backend: BackendGitHub,
 		Repo:    Repo{Host: "github.com", Owner: owner, Name: "kb"},
 		repoKey: repoKey(name + "-" + idB),
 	}

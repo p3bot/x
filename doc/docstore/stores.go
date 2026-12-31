@@ -13,6 +13,7 @@ import (
 	"github.com/p3bot/x/clikit/filelock"
 	"github.com/p3bot/x/clikit/xdg"
 	"github.com/p3bot/x/doc/docformat"
+	"github.com/p3bot/x/doc/docindex"
 	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/git/githost"
 )
@@ -43,8 +44,8 @@ type CreatedStore struct {
 	Visibility githost.Visibility
 }
 
-// InitLocal creates a store in a new repository on this machine and registers
-// it. A failure leaves neither, unless it came after the store was registered,
+// InitLocal creates a store in a new repository on this machine, in a directory
+// that has the store's name, and registers it. A failure leaves neither, unless it came after the store was registered,
 // which leaves both and carries the CreatedStore with fault.WithResult.
 func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore, err error) {
 	config, err := s.newConfig(n.Name, n.Alias, n.Schema)
@@ -60,7 +61,7 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 	if err := s.checkNew(reg, n.Name, n.Alias, nameFix); err != nil {
 		return CreatedStore{}, err
 	}
-	st, author, err := s.prepareNew(ctx, reg, Store{Name: n.Name, Alias: n.Alias, Backend: BackendLocal})
+	st, author, err := s.prepareNew(ctx, reg, Store{Name: n.Name, Alias: n.Alias, Directory: n.Name, Backend: BackendLocal})
 	if err != nil {
 		return CreatedStore{}, err
 	}
@@ -74,7 +75,7 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 			err = join(err, s.discardRepo(st.repoKey))
 		}
 	}()
-	commit, cost, err := s.create(ctx, r, config, author, s.settings.CommitPrefix+"store init "+n.Name)
+	commit, cost, err := s.create(ctx, r, st.Directory, config, author, s.settings.CommitPrefix+"store init "+n.Name)
 	if err != nil {
 		return CreatedStore{}, fmt.Errorf("create store %s: %w", n.Name, err)
 	}
@@ -154,27 +155,27 @@ func (s *Stores) makeRepoDir(reg registry, st Store) (Store, error) {
 // is one. A key that is taken is an error, not a retry: random ids are too many
 // for chance to repeat one.
 func (s *Stores) reserveKeys(reg registry, st Store, reserve func(dir string) error) (Store, error) {
-	mint := func(what string, taken func(key string) (bool, error)) (string, error) {
-		id, err := docformat.MintID(s.rand)
-		if err != nil {
-			return "", fmt.Errorf("docstore: %w", err)
-		}
-		key := st.Name + "-" + id
-		held, err := taken(key)
-		if err != nil {
-			return "", fmt.Errorf("docstore: %w", err)
-		}
-		if held {
-			return "", fmt.Errorf("docstore: the new %s key %s is already taken, so the random source may be repeating itself", what, key)
-		}
-		return key, nil
-	}
 	var err error
-	if st.Key, err = mint("store", func(key string) (bool, error) { return reg.has(key), nil }); err != nil {
+	if st.Key, err = s.storeKey(reg, st.Name); err != nil {
 		return Store{}, err
 	}
 	// The directory comes last, so that no failure leaves one.
-	key, err := mint("repository", func(key string) (bool, error) {
+	st.repoKey, err = s.repositoryKey(reg, st.Name, reserve)
+	if err != nil {
+		return Store{}, err
+	}
+	return st, nil
+}
+
+// storeKey mints the key of a new store.
+func (s *Stores) storeKey(reg registry, name string) (string, error) {
+	return s.mintKey("store", name, func(key string) (bool, error) { return reg.has(key), nil })
+}
+
+// repositoryKey mints the key of a new repository, named for a store in it, as
+// reserveKeys says.
+func (s *Stores) repositoryKey(reg registry, name string, reserve func(dir string) error) (repoKey, error) {
+	key, err := s.mintKey("repository", name, func(key string) (bool, error) {
 		if reg.hasRepo(repoKey(key)) {
 			return true, nil
 		}
@@ -184,11 +185,23 @@ func (s *Stores) reserveKeys(reg registry, st Store, reserve func(dir string) er
 		}
 		return false, err
 	})
+	return repoKey(key), err
+}
+
+func (s *Stores) mintKey(what, name string, taken func(key string) (bool, error)) (string, error) {
+	id, err := docformat.MintID(s.rand)
 	if err != nil {
-		return Store{}, err
+		return "", fmt.Errorf("docstore: %w", err)
 	}
-	st.repoKey = repoKey(key)
-	return st, nil
+	key := name + "-" + id
+	held, err := taken(key)
+	if err != nil {
+		return "", fmt.Errorf("docstore: %w", err)
+	}
+	if held {
+		return "", fmt.Errorf("docstore: the new %s key %s is already taken, so the random source may be repeating itself", what, key)
+	}
+	return key, nil
 }
 
 // ForgottenStore is a store that Forget removed from this machine.
@@ -353,8 +366,8 @@ type StoreDetails struct {
 	StoreStatus
 	// Config is nil when config.cue is missing or does not decode.
 	Config *StoreConfig
-	// ConfigErr says why Config is nil: STORE_CONFIG_MISSING or
-	// STORE_CONFIG_INVALID.
+	// ConfigErr says why Config is nil: STORE_CONFIG_MISSING, for a store that its
+	// directory does not hold, or STORE_CONFIG_INVALID.
 	ConfigErr error
 	// Commit is the commit config.cue was read at.
 	Commit string
@@ -457,10 +470,10 @@ func (s *Stores) headConfig(ctx context.Context, store string) (registry, Config
 	if err := rd.syncFirst(ctx, s, st, s.syncTTL(reg, st)); err != nil {
 		return reg, file, err
 	}
-	file.Source, file.Commit, err = s.configAt(ctx, rd, st, "")
+	file.Source, file.Commit, err = s.configAt(ctx, rd, st, point{})
 	if _, failed := errors.AsType[*fetchError](err); failed && ctx.Err() == nil {
 		built, builtErr := s.built(ctx, st)
-		if builtErr != nil || built == "" {
+		if builtErr != nil || built == (point{}) {
 			return reg, file, join(err, builtErr)
 		}
 		rd.fail(st.Key, err)
@@ -471,9 +484,9 @@ func (s *Stores) headConfig(ctx context.Context, store string) (registry, Config
 	return reg, file, err
 }
 
-// configAt reads a store's config.cue at commit, or at the head for "", and
-// returns it with the commit.
-func (s *Stores) configAt(ctx context.Context, rd *reading, st Store, commit string) ([]byte, string, error) {
+// configAt reads a store's config.cue at a commit, or at the head for the zero
+// point, and returns it with the commit.
+func (s *Stores) configAt(ctx context.Context, rd *reading, st Store, commit point) ([]byte, string, error) {
 	var src []byte
 	var read string
 	err := s.fetching(ctx, rd, func() (lacked lack, err error) {
@@ -484,33 +497,38 @@ func (s *Stores) configAt(ctx context.Context, rd *reading, st Store, commit str
 		defer func() { err = join(err, s.release(lock)) }()
 		r := s.repo(st)
 		at := commit
-		if at == "" {
-			if at, err = r.head(ctx); err != nil {
+		if at == (point{}) {
+			head, err := r.head(ctx)
+			if err != nil {
 				return lack{}, fmt.Errorf("store %s: %w", st.AddressName, err)
 			}
+			at = st.at(head)
 		}
 		lacked, err = s.lacking(ctx, st, func() ([]treeFile, error) { return r.file(ctx, at, docformat.ConfigFile) })
 		if err != nil || !lacked.none() {
 			return lacked, err
 		}
-		read = at
+		read = at.commit
 		src, err = s.config(ctx, st, at)
 		return lack{}, err
 	})
 	return src, read, err
 }
 
-// built returns the commit the store's index was built at, or "" for a store
-// never indexed.
-func (s *Stores) built(ctx context.Context, st Store) (_ string, err error) {
+// built returns the commit the store's index was built at, or the zero point for a
+// store never indexed.
+func (s *Stores) built(ctx context.Context, st Store) (_ point, err error) {
 	ses, err := s.openSession(ctx, nil, func(registry) ([]Store, error) { return nil, nil })
 	if err != nil {
-		return "", err
+		return point{}, err
 	}
 	defer func() { err = join(err, ses.close()) }()
 	build, err := ses.index.Built(ctx, st.Key)
-	return build.Commit, err
+	return builtAt(build), err
 }
+
+// builtAt is the commit that a partition of the index was built at.
+func builtAt(b docindex.Build) point { return point{commit: b.Commit, dir: b.Store.Directory} }
 
 // SetAlias sets or replaces a store's alias on this machine and returns the
 // store as it is now addressed. Its current alias is accepted again. An error

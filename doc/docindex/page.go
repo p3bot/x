@@ -135,7 +135,7 @@ CREATE VIRTUAL TABLE temp.input_words USING fts5vocab('temp', 'input', 'instance
 // ListQuery is a listing of one directory in each covered store.
 type ListQuery struct {
 	Stores []string
-	// Dir is relative to .docstore/ with no trailing slash, and "" for the top.
+	// Dir is relative to the store's directory with no trailing slash, and "" for the top.
 	Dir string
 	// Recursive lists every document under Dir, with no subdirectory entries.
 	Recursive bool

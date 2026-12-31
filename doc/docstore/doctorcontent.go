@@ -63,8 +63,9 @@ type located struct {
 
 // readView reads the content of e's store at head into e: its kind, its view, and
 // configErr, which says why the view's cfg is nil. A store whose kind cannot be
-// read has no view, and the zero kind.
-func (d *doctor) readView(ctx context.Context, e *exam, head string) error {
+// read has no view, and the zero kind. Nor has one that its directory does not hold,
+// as what is there is not its own.
+func (d *doctor) readView(ctx context.Context, e *exam, head point) error {
 	s, st := d.stores, e.st
 	r := s.repo(st)
 	v := &view{addresses: map[string]int{}, rows: map[string]viewRow{}}
@@ -82,6 +83,17 @@ func (d *doctor) readView(ctx context.Context, e *exam, head string) error {
 		e.configErr = err
 	} else if err != nil {
 		return err
+	}
+	if notHeld(e.configErr) {
+		// Its config.cue can be there, as a symlink.
+		mode, _, err := r.entry(ctx, head.commit, head.path(docformat.ConfigFile))
+		if err != nil {
+			return fmt.Errorf("store %s: %w", st.AddressName, r.unreadable(err))
+		}
+		if mode != "" && mode != treeMode && !isRegular(mode) {
+			e.irregular = []treeFile{{dir: head.dir, path: docformat.ConfigFile, mode: mode}}
+		}
+		return nil
 	}
 	v.ext = e.kind.Extension
 	entries, err := r.entries(ctx, head)
@@ -151,7 +163,7 @@ func (d *doctor) readView(ctx context.Context, e *exam, head string) error {
 		schema = v.cfg.Schema
 	}
 	for id, src := range contents {
-		row := viewRow{path: docformat.StoreDir + "/" + rows[id].path}
+		row := viewRow{path: shown(rows[id].rooted())}
 		if row.row, row.err = docformat.DecodeRow(src); row.err == nil {
 			row.violations = docformat.ValidateRow(row.row, schema)
 		}
@@ -318,7 +330,7 @@ func (d *doctor) checkFiles(e *exam) []CheckResult {
 				out = append(out, warning(CheckMisplacedAttachment, e.subject(f.path),
 					"the attachment is not in the directory of its document "+e.label(owners[0]),
 					"ask the user to move it beside its document, to "+
-						shown(path.Join(docformat.StoreDir, path.Dir(owners[0].path), base))+", "+git))
+						shown(path.Join(e.st.Directory, path.Dir(owners[0].path), base))+", "+git))
 			}
 		case docformat.ClassDocument, docformat.ClassNotContent:
 		}
@@ -374,12 +386,12 @@ func (d *doctor) checkMisplacedRows(e *exam) []CheckResult {
 		if err != nil {
 			continue
 		}
-		m, want := e.view.misplacedRows[id], docformat.StoreDir+"/"+row
+		m, want := e.view.misplacedRows[id], shown(e.st.at("").path(row))
 		for i, p := range m.paths {
 			fix := "ask the user to move it to " + want + " " + d.byGit(e)
 			// Of several with no row in place, the first is the one to move.
 			if m.held || i > 0 {
-				fix = "ask the user to add to " + want + " each field that only " + shown(docformat.StoreDir+"/"+p) +
+				fix = "ask the user to add to " + want + " each field that only " + shown(e.st.at("").path(p)) +
 					" has, and then to remove that file, " + d.byGit(e)
 			}
 			out = append(out, warning(CheckMisplacedRow, e.subject(p),
@@ -747,7 +759,7 @@ func (d *doctor) holdsRow(ctx context.Context, st Store, rec record) error {
 	if err != nil {
 		return fmt.Errorf("docstore: %w", err)
 	}
-	files, err := r.file(ctx, rec.RowBase, file)
+	files, err := r.file(ctx, rec.rowBase(), file)
 	if err == nil {
 		files, err = r.lacking(ctx, files)
 	}

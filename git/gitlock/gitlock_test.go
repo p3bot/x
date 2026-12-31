@@ -858,6 +858,7 @@ func TestTemplateExpand(t *testing.T) {
 		"kb order s:d/e <position>":          {gitlock.Literal("s:d/e")},
 		"kb order <a> '<a>' <position>":      {gitlock.Placeholder("<a>"), gitlock.Literal("<a>")},
 		"kb order s:café/e@v1 '' <position>": {gitlock.Literal("s:café/e@v1"), gitlock.Literal("")},
+		"kb order 'a b'=<alias> <position>":  {gitlock.Pair(gitlock.Literal("a b"), gitlock.Placeholder("<alias>"))},
 	} {
 		if got := order.Expand(args...); got != want {
 			t.Errorf("Expand = %q, want %q", got, want)

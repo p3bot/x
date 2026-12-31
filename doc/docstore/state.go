@@ -2,10 +2,12 @@ package docstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,7 +29,93 @@ type migration func(ctx context.Context, l Layout) error
 // number. It covers the registry, every record under State, and the index
 // schema: a change to any of them adds a step, which for the index does
 // nothing, since docindex recreates an older schema itself.
-func stateMigrations() []migration { return nil }
+func stateMigrations() []migration { return []migration{addRecordDirectories} }
+
+// addRecordDirectories gives each commit that a checkout record remembers the
+// directory that the store had there. Before this version no store could move, so
+// that is the one in its registry entry. A record that cannot be read is left for
+// its own error.
+func addRecordDirectories(ctx context.Context, l Layout) error {
+	reg, err := l.readRegistry()
+	if err != nil {
+		return err
+	}
+	for _, r := range reg.repos {
+		lock, err := filelock.Acquire(ctx, l.repoLock(r.key))
+		if err != nil {
+			return err
+		}
+		err = holding(lock, func() error {
+			for _, st := range r.stores {
+				if err := addDirectories(l.checkoutsDir(st.key), st.directory); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func addDirectories(records, dir string) error {
+	files, err := os.ReadDir(records)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The fields are named here and not taken from the record type, which a later
+	// version changes.
+	type fields = map[string]json.RawMessage
+	quoted, err := json.Marshal(dir)
+	if err != nil {
+		return err
+	}
+	add := func(rec fields, commit, to string) (changed bool) {
+		if rec[commit] == nil || rec[to] != nil {
+			return false
+		}
+		rec[to] = quoted
+		return true
+	}
+	for _, entry := range files {
+		if filepath.Ext(entry.Name()) != recordExt {
+			continue
+		}
+		file := filepath.Join(records, entry.Name())
+		src, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		var rec, pending fields
+		if json.Unmarshal(src, &rec) != nil {
+			continue
+		}
+		base, row := add(rec, "base", "base_dir"), add(rec, "row_base", "row_base_dir")
+		changed := base || row
+		if rec["pending"] != nil && json.Unmarshal(rec["pending"], &pending) == nil && add(pending, "head", "head_dir") {
+			if rec["pending"], err = json.Marshal(pending); err != nil {
+				return err
+			}
+			changed = true
+		}
+		if !changed {
+			continue
+		}
+		out, err := json.MarshalIndent(rec, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := atomicfile.Write(file, append(out, '\n'), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (s *Stores) supportedVersion() int { return len(s.migrations) + 1 }
 
@@ -81,7 +169,7 @@ func (s *Stores) migrate(ctx context.Context) error {
 	}
 	for ; v < s.supportedVersion(); v++ {
 		if err := s.migrations[v-1](ctx, s.layout); err != nil {
-			return fmt.Errorf("docstore: migrate state from version %d: %w", v, err)
+			return s.stateErr(ctx, s.layout.versionFile(), fmt.Errorf("docstore: migrate state from version %d: %w", v, err))
 		}
 		if err := atomicfile.Write(s.layout.versionFile(), []byte(strconv.Itoa(v+1)+"\n"), 0o600); err != nil {
 			return s.stateErr(ctx, s.layout.versionFile(), fmt.Errorf("docstore: record state version: %w", err))

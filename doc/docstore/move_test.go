@@ -173,7 +173,7 @@ func TestEqualInsertsFromTwoClones(t *testing.T) {
 func changedIn(t *testing.T, s *Stores, st Store, commit string) []string {
 	t.Helper()
 	out := gittest.Run(t, s.layout.repoDir(st.repoKey), "diff-tree", "-r", "--no-commit-id", "--name-status", "--no-renames", commit)
-	return strings.Split(strings.ReplaceAll(strings.ReplaceAll(out, "\t", " "), ".docstore/", ""), "\n")
+	return strings.Split(strings.ReplaceAll(strings.ReplaceAll(out, "\t", " "), "scratch/", ""), "\n")
 }
 
 func (b *backend) movable(t *testing.T) (*Stores, Store) {

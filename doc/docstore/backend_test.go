@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -23,10 +25,16 @@ import (
 )
 
 // backend makes the stores of a test: local ones, or with a host, ones on it.
-type backend struct{ host *fakeHost }
+type backend struct {
+	host *fakeHost
+	// shared has each repository on the host hold a neighbour too, a registered store
+	// of another kind, which must be as it was when the test ends.
+	shared bool
+}
 
-// onEachBackend runs test over local stores, and over blobless clones of hosted
-// ones, in parallel, and returns before either has run.
+// onEachBackend runs test over local stores, over blobless clones of hosted ones,
+// and over ones that share their repository with a store of another kind, in
+// parallel, and returns before any has run.
 func onEachBackend(t *testing.T, test func(t *testing.T, b *backend)) {
 	t.Helper()
 	t.Run("local", func(t *testing.T) {
@@ -36,6 +44,67 @@ func onEachBackend(t *testing.T, test func(t *testing.T, b *backend)) {
 	t.Run("github", func(t *testing.T) {
 		t.Parallel()
 		test(t, newHostedBackend(t))
+	})
+	t.Run("shared", func(t *testing.T) {
+		t.Parallel()
+		b := newHostedBackend(t)
+		b.shared = true
+		test(t, b)
+	})
+}
+
+// neighbourKind is the kind of a neighbour, which no test's tool has.
+var neighbourKind = docformat.StoreKind{Name: "neighbour", Extension: ".md", Syntax: docformat.SyntaxPlain}
+
+// neighbour is the name of the store that shares the repository of the store name.
+// It is sorted after every other.
+func neighbour(name string) string { return "zz-" + name }
+
+// neighbourFiles is the files of a neighbour, whose directory is not its name. Its
+// document has the path and the name that a test gives its own.
+func neighbourFiles(t *testing.T, name, id string) map[string]string {
+	t.Helper()
+	const dir = ".beside/"
+	return map[string]string{
+		dir + "config.cue":                 declare(neighbourKind) + "name: \"" + neighbour(name) + "\"\nfields: {}\n",
+		dir + "notes/" + id + "-plan.md":   "# Not yours\n",
+		dir + rowPath(t, id):               "order: \"a0\"\n",
+		dir + "notes/" + id + "-att-x.png": "x",
+	}
+}
+
+// total is how many stores a machine has with n that a test made.
+func (b *backend) total(n int) int {
+	if b.shared {
+		return 2 * n
+	}
+	return n
+}
+
+// guardNeighbour fails the test if, when it ends, the neighbour of st is not as it
+// is now: its files on the host, its registry entry, and its having no lock.
+func (b *backend) guardNeighbour(t *testing.T, s *Stores, st Store) {
+	t.Helper()
+	name := neighbour(st.Name)
+	fake := b.host.repo(st.Repo.Owner)
+	state := func() string {
+		out := gittest.Run(t, fake.Dir(), "rev-parse", "HEAD:.beside") + "\n" + gittest.Run(t, fake.Dir(), "for-each-ref", lockRef(Store{Name: name}, ""))
+		reg, err := s.readRegistry()
+		if err != nil {
+			return out
+		}
+		for _, e := range reg.stores {
+			if e.Name == name {
+				out += "\n" + e.Key + " " + e.Alias + " " + e.Directory
+			}
+		}
+		return out
+	}
+	before := state()
+	t.Cleanup(func() {
+		if after := state(); after != before {
+			t.Errorf("the other store of the repository changed from\n%s\nto\n%s", before, after)
+		}
 	})
 }
 
@@ -208,13 +277,23 @@ func (b *backend) init(t *testing.T, s *Stores, name, alias string) Store {
 	if b.host == nil {
 		return initStore(t, s, name, alias)
 	}
-	fake := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{
-		Owner: name, Files: map[string]string{configPath: declare(s.kind.StoreKind) + "name: \"" + name + "\"\nfields: {}\n"},
-	})
-	b.host.mu.Lock()
-	b.host.repos[name] = fake
-	b.host.mu.Unlock()
-	return register(t, s, gitHubHost+"/"+name+"/repo", alias).Store
+	files := map[string]string{name + "/config.cue": declare(s.kind.StoreKind) + "name: \"" + name + "\"\nfields: {}\n"}
+	if b.shared {
+		b.host.mu.Lock()
+		id := fmt.Sprintf("nnnnnnnnn%d", len(b.host.repos)+2)
+		b.host.mu.Unlock()
+		maps.Copy(files, neighbourFiles(t, name, id))
+	}
+	b.host.add(t, name, "repo", files)
+	var aliases []string
+	if alias != "" {
+		aliases = []string{name + "=" + alias}
+	}
+	st := registerAll(t, s, gitHubHost+"/"+name+"/repo", aliases...)[name]
+	if b.shared {
+		b.guardNeighbour(t, s, st)
+	}
+	return st
 }
 
 // repoDir is the repository that other writers of the store push to.
@@ -231,7 +310,7 @@ func (b *backend) commit(t *testing.T, s *Stores, st Store, files map[string]str
 	t.Helper()
 	full := map[string]string{}
 	for p, content := range files {
-		full[docformat.StoreDir+"/"+p] = content
+		full[st.at("").path(p)] = content
 	}
 	head := commitTo(t, b.repoDir(s, st), full)
 	b.follow(t, s, st, head)
@@ -272,7 +351,7 @@ func followAsSync(t *testing.T, s *Stores, st Store, head string) {
 	if err := host.FetchCommits(t.Context(), dir, []string{head}); err != nil {
 		t.Fatal(err)
 	}
-	if config, err := gittest.RunErr(t, hostDir(t, s, st), "rev-parse", "--verify", "--quiet", head+":"+configPath); err == nil {
+	if config, err := gittest.RunErr(t, hostDir(t, s, st), "rev-parse", "--verify", "--quiet", head+":"+st.configPath()); err == nil {
 		if err := host.FetchObjects(t.Context(), dir, []string{config}); err != nil {
 			t.Fatal(err)
 		}
@@ -294,7 +373,7 @@ func (b *backend) blobs(t *testing.T, s *Stores, st Store, files ...string) []st
 	t.Helper()
 	ids := make([]string, len(files))
 	for i, p := range files {
-		ids[i] = gittest.Run(t, b.repoDir(s, st), "rev-parse", "main:"+docformat.StoreDir+"/"+p)
+		ids[i] = gittest.Run(t, b.repoDir(s, st), "rev-parse", "main:"+st.at("").path(p))
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids)
