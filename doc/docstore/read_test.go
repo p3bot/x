@@ -194,7 +194,7 @@ func TestAmbiguousOrderPutsTheRemotesOwnerFirst(t *testing.T) {
 	for _, name := range []string{"beta", "alpha"} {
 		commitDocs(t, s, initStore(t, s, name, ""), files)
 	}
-	hosted(t, s, "zeta", "P3bot", map[string]string{configPath: "name: \"zeta\"\nfields: {}\n", ".docstore/notes/" + idA + "-plan.md": "plan"})
+	hosted(t, s, "zeta", "P3bot", map[string]string{configPath: declared + "name: \"zeta\"\nfields: {}\n", ".docstore/notes/" + idA + "-plan.md": "plan"})
 	first := []string{"zeta:notes/plan", "alpha:notes/plan", "beta:notes/plan"}
 	last := []string{"alpha:notes/plan", "beta:notes/plan", "zeta:notes/plan"}
 	for remote, want := range map[string][]string{

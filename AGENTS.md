@@ -14,7 +14,7 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | `git/gitlock` | The lock record protocol: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED` |
 | `doc/orderkey` | Fractional order keys lifted from tk |
 | `doc/docaddress` | Name, id, and address grammars |
-| `doc/docformat` | Ids, filenames, rows, and `config.cue`, in CUE |
+| `doc/docformat` | Ids, filenames, rows, and `config.cue` with the store's kind, in CUE |
 | `doc/docindex` | The SQLite FTS5 read model |
 | `doc/docstore` | The stores on one machine: `Layout` and state version, registry, local and GitHub stores, sync, index upkeep, resolution, reads, checkouts, one-shot writes, locks, and `Doctor`, the health checks |
 | `doc/internal/access` | Whether this user can write a path, asked without writing |
@@ -129,6 +129,19 @@ Any other directory, including every other `internal/` directory, is held to the
 
 These rules are for `doc/docstore` unless they name another package. A hosted store is one in a GitHub repository, held here as a blobless clone; a local store's repository is its own host.
 
+### Kinds
+
+- A store holds text documents of one kind: a name, a filename extension or none, and a syntax, `markdown` or `plain`. Its `config.cue` declares it with `format: "docstore"`, and neither has a default
+- Every rule about a document's file, title, or index follows from the store's own kind, never from the running tool's. `docformat.Extension` has the filename rules as methods, so that none is asked without an extension. Take it from the config at the commit read, or with `extOf` from a path already known to be a document, such as a checkout record's. An attachment and an id are told without it: `isAttachment`, `idOf`
+- `Options.Kind` is the tool's own kind. Its scaffold and its executable copies are never saved in a store. x has no table of kinds and names no other tool: `Vocabulary.KindTools`, from the caller, does
+- An operation on documents covers stores of the tool's kind. Links, `Doctor`, and the management of stores and their `config.cue` cover every kind. The `kindRule` of a `coverage` says which for a read, `documentConfig` holds a write to it at the host's head, and `openFor` holds a checkout to it
+- A named document or store of another kind is `WRONG_KIND`, never `NOT_FOUND`, with a `*WrongKindError` as its cause. An exact match of the tool's own kind comes first, then an exact match of another kind, and only then a fragment
+- A kind with the tool's name and another definition is `KIND_MISMATCH`. Only the user can say which is wrong, so its fix never names a config checkout
+- A store whose kind cannot be read serves no document, and its error is that of its config. A config that is invalid elsewhere still has its kind: read it with `decodeKind`, not `decodeConfig`. A discard works in either case, so that no edit or lock is stranded
+- A config checkin never changes a kind that can be read
+- A fix that `Doctor` words with a command on a document goes through `onDocuments`, which sends it to the tool for another kind, or first has a mismatch settled. A lock or a checkout of another kind is ended in its own tool
+- `Doctor` has no view of a store whose kind cannot be read, so its documents are unknown, never absent
+
 ### State and locks
 
 - State has one format version, the number of steps in `stateMigrations` plus one. A change to the registry, a state record, or docindex's `SchemaVersion` adds a step in the same release; a test pins the state and schema versions together
@@ -167,7 +180,7 @@ These rules are for `doc/docstore` unless they name another package. A hosted st
 ### Blobs a clone lacks
 
 - WARNING: give no git command an object that a hosted clone may lack, not even to ask whether it is there: git then fetches it, with no credential, and the tests do not show that. Ask with `lacking` or `heldCommits`, and build a commit with `write-tree --missing-ok`, so that a move or a delete fetches none of the files it moves or removes
-- A hosted clone always holds the blob of `config.cue` at its branch, so whatever moves the branch fetches that blob first. A create with metadata reads it without asking `lacking`, so it depends on this
+- A hosted clone always holds the blob of `config.cue` at its branch, so whatever moves the branch fetches that blob first. A create with metadata, and `kindNow`, read it without asking `lacking`, so they depend on this
 - Any other read of content first gives `lacking` the files it will read, under the store's lock: an index build all that it indexes, and each read after it its own, since a clone can lose what the index was built from
 - When a hosted store's clone lacks some, the read returns them to `fetching`, which fetches them in one batch with no lock held and runs the read again. That starts from the head, which can have moved, but for the schema of a back-link, which is read at the commit of the link
 - `Doctor` instead asks `repo.lacking` with no lock, `config.cue` at the host's head included, because it reads one fixed commit and only adds objects
@@ -193,7 +206,7 @@ These rules are for `doc/docstore` unless they name another package. A hosted st
 - A failure to write under the agent root goes through `agentErr`, which makes it `AGENT_ROOT_UNWRITABLE` as `stateErr` does for the state directory, with the fix that `Doctor` gives. `orOtherRoot` adds setting another agent root to that fix, only where no checkout exists yet, since another root would not hold it
 - An error after a write that is saved goes through `landed`, which gives a failure with no code a fix that never says to repeat the write. A coded one keeps its own fix, so a coded error that can follow a saved write needs a fix that is right there too
 - A checkin that could not end its checkout ends its fix with a discard only when the checkout was found to match the commit. Otherwise it may hold a later change, so the fix is another checkin, or, where the commit ended its lock, to copy the change out before the discard and apply it to a new checkout
-- The advice for a misnamed file in a checkout never gives it the name of a document that is still there, since the rename would overwrite it. With no document file there, the only markdown file not named as an attachment is taken as the document under another name. With several, the advice lists them and leaves the choice to the holder, since a guess would commit another file as the document
+- The advice for a misnamed file in a checkout never gives it the name of a document that is still there, since the rename would overwrite it. With no document file there, the only file with the store's extension that is not named as an attachment is taken as the document under another name. With several, the advice lists them and leaves the choice to the holder, since a guess would commit another file as the document
 
 ### Doctor
 

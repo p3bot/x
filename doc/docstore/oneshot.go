@@ -88,11 +88,12 @@ func (s *Stores) target(ctx context.Context, rd *reading, in Input) (target, err
 	return t, err
 }
 
-// reference finds a document that another document's metadata is to name.
-func (s *Stores) reference(ctx context.Context, rd *reading, in Input) (Document, error) {
+// reference finds a document that another document's metadata is to name, or
+// that it is to be ordered beside, as accept says.
+func (s *Stores) reference(ctx context.Context, rd *reading, in Input, accept Accept) (Document, error) {
 	var doc Document
 	var isNew bool
-	err := s.withDocument(ctx, rd, in, AcceptExact, func(_ *session, res Resolution) error {
+	err := s.withDocument(ctx, rd, in, accept, func(_ *session, res Resolution) error {
 		doc, isNew = *res.Document, res.New
 		return nil
 	})
@@ -105,6 +106,15 @@ func (s *Stores) reference(ctx context.Context, rd *reading, in Input) (Document
 // errUnregistered refuses a write that needs a committed row or id.
 func (s *Stores) errUnregistered(ctx context.Context, doc Document, isNew bool) error {
 	v, label := s.settings.Vocabulary, documentLabel(doc)
+	if s.foreign(doc.Kind) {
+		tool := v.toolFor(doc.Kind.Name)
+		if isNew {
+			return CodeUnregistered.New(fmt.Sprintf("document %s of kind %s was never checked in", label, doc.Kind.Name),
+				"have its checkout checked in with "+tool+", then run the command again")
+		}
+		return CodeUnregistered.New(fmt.Sprintf("%s, of kind %s, was added outside the store's tools and has no id yet", label, doc.Kind.Name),
+			"check it out and check it in with "+tool+", which gives it an id, then run the command again")
+	}
 	if isNew {
 		live, err := s.liveCheckout(doc)
 		if err != nil {
@@ -180,12 +190,10 @@ func (s *Stores) readSite(ctx context.Context, st Store, head string, reads func
 	})
 }
 
+// siteAt reads a store of the tool's own kind at head. The caller holds the
+// store's lock.
 func (s *Stores) siteAt(ctx context.Context, st Store, head string) (site, error) {
-	src, err := s.config(ctx, st, head)
-	if err != nil {
-		return site{}, err
-	}
-	cfg, err := s.decodeConfig(st, src)
+	cfg, err := s.documentConfig(ctx, st, head)
 	if err != nil {
 		return site{}, err
 	}

@@ -27,15 +27,15 @@ type Moved struct {
 // one of them moved it the error is CONFLICT. A document with a live checkout on
 // this machine is CHECKED_OUT.
 func (s *Stores) Move(ctx context.Context, in Input, to string, place *Place) (Moved, error) {
-	dest, err := s.resolveNew(ctx, to)
-	if err != nil {
-		return Moved{}, err
-	}
 	rd := newReading()
+	dest, err := s.resolveNew(ctx, rd, to)
+	if err != nil {
+		return wrote(Moved{Written: Written{Notices: rd.notices}}, err)
+	}
 	tgt, err := s.target(ctx, rd, in)
 	var out Moved
 	if tgt.found() {
-		out = Moved{Written: tgt.written(), From: DocumentRef{Address: tgt.doc.Address, ID: tgt.doc.ID}}
+		out = Moved{Written: tgt.written(), From: tgt.doc.ref()}
 		if err == nil {
 			err = s.move(ctx, rd, tgt, dest, place, &out)
 		}
@@ -61,7 +61,7 @@ func (s *Stores) move(ctx context.Context, rd *reading, tgt target, dest Resolut
 			return err
 		}
 	}
-	name, err := docformat.DocumentFilename(doc.ID, path.Base(dest.Address.Path()))
+	name, err := dest.Kind.Extension.DocumentFilename(doc.ID, path.Base(dest.Address.Path()))
 	if err != nil {
 		return fmt.Errorf("docstore: %w", err)
 	}
@@ -78,7 +78,7 @@ func (s *Stores) move(ctx context.Context, rd *reading, tgt target, dest Resolut
 		if err != nil {
 			return nil, err
 		}
-		rows, err := at.tree.rowsIn(dir, doc.ID)
+		rows, err := at.tree.rowsIn(at.cfg.Kind.Extension, dir, doc.ID)
 		return slices.AppendSeq(files, maps.Values(rows)), err
 	}
 
@@ -266,10 +266,10 @@ func (s *Stores) delete(ctx context.Context, rd *reading, tgt target, out *Delet
 	// clone or index could not follow the delete.
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	links, err := s.backLinks(ctx, rd, doc.ID)
+	links, err := s.links(ctx, rd, doc.ID, nil)
 	out.BackLinksErr = err
 	seen := map[DocumentRef]bool{}
-	for _, l := range links {
+	for _, l := range links.back {
 		for _, ref := range l.Documents {
 			if !seen[ref] {
 				seen[ref] = true
@@ -290,7 +290,7 @@ func (t tree) owned(doc Document) (tree, error) {
 	}
 	out := tree{}
 	for p, f := range t {
-		c := docformat.Classify(p)
+		c := extOf(doc.Path).Classify(p)
 		switch {
 		case p == doc.Path:
 			out[p] = f

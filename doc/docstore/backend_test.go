@@ -188,7 +188,7 @@ func (b *backend) stores(t *testing.T) *Stores {
 // open opens a Layout as another process does.
 func (b *backend) open(t *testing.T, l Layout, set Settings, trace githost.Trace) *Stores {
 	t.Helper()
-	opts := Options{Layout: l, Settings: set, Git: gitcli.ProcessEnv(), Trace: trace, Host: "laptop", PID: 42}
+	opts := Options{Kind: testKind, Layout: l, Settings: set, Git: gitcli.ProcessEnv(), Trace: trace, Host: "laptop", PID: 42}
 	if b.host != nil {
 		opts.GitHost = gittest.FakeGitHubEnv("fake-token")
 	}
@@ -210,7 +210,7 @@ func (b *backend) init(t *testing.T, s *Stores, name, alias string) Store {
 		return initStore(t, s, name, alias)
 	}
 	fake := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{
-		Owner: name, Files: map[string]string{configPath: "name: \"" + name + "\"\nfields: {}\n"},
+		Owner: name, Files: map[string]string{configPath: declare(s.kind.StoreKind) + "name: \"" + name + "\"\nfields: {}\n"},
 	})
 	b.host.mu.Lock()
 	b.host.repos[name] = fake

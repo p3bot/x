@@ -1,8 +1,12 @@
 // Package docformat is the .docstore/ format with no I/O: id and ckid
 // minting, document and attachment filenames and the classification of any
 // path under .docstore/, the path of a row file, rows as CUE data with their
-// validation against a schema, and decoding of config.cue with policy
-// resolution.
+// validation against a schema, and decoding of config.cue with the store's
+// kind and policy resolution.
+//
+// A store holds text documents of one kind, which its config.cue declares: a
+// name, the extension of every document's file, and the syntax of the text. The
+// rules about filenames follow from that extension.
 //
 // It declares no error codes. Decode failures, filename refusals, and row
 // violations come back as typed errors and data, so the caller chooses the

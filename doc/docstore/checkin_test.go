@@ -173,7 +173,7 @@ func TestPolicyOfAMovedDocument(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		doc := idA + "-plan.md"
 		config := func(readonly string) string {
-			return "name: \"scratch\"\npolicy: paths: \"" + readonly + "\": \"readonly\"\nfields: {}\n"
+			return declared + "name: \"scratch\"\npolicy: paths: \"" + readonly + "\": \"readonly\"\nfields: {}\n"
 		}
 		start := func(t *testing.T, readonly string) (*Stores, Store, Checkout) {
 			t.Helper()
@@ -956,7 +956,7 @@ func TestUnregisteredWithNoCheckoutLeavesThePathToTheReader(t *testing.T) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
 		st := b.init(t, s, "scratch", "")
-		err := s.errUnregistered(t.Context(), Document{Store: st, ID: idA}, true)
+		err := s.errUnregistered(t.Context(), Document{Store: st, Kind: testKind.StoreKind, ID: idA}, true)
 		p := wantCode(t, err, "UNREGISTERED", 5)
 		wantHolds(t, "fix", p.Fix, "kb checkin <path> first", "kb discard <path>")
 	})
@@ -1511,7 +1511,7 @@ func TestConfigCheckout(t *testing.T) {
 		s := b.stores(t)
 		s.settings.Vocabulary = kbVocabulary
 		st := b.init(t, s, "scratch", "")
-		broken := "name: \"scratch\"\nfields: {}\nodd: 1\n"
+		broken := declared + "name: \"scratch\"\nfields: {}\nodd: 1\n"
 		commitDocs(t, s, st, map[string]string{"config.cue": broken, idA + "-plan.md": "plan"})
 		co, err := s.CheckoutConfig(t.Context(), "scratch")
 		if err != nil {
@@ -1540,7 +1540,7 @@ func TestConfigCheckout(t *testing.T) {
 			}
 		}
 		refuse(broken+"more: 2\n", "CONFIG_REJECTED", 2, "odd")
-		refuse("name: \"other\"\nfields: {}\n", "CONFIG_REJECTED", 2, "never changes")
+		refuse(declared+"name: \"other\"\nfields: {}\n", "CONFIG_REJECTED", 2, "never changes")
 		refuse("", "CONFIG_REJECTED", 2, "name: required")
 		// The driver named is the one in effect already, so a lock does not stand
 		// in the way.
@@ -1597,16 +1597,21 @@ func TestCheckinRefusesAnUnreadableConfig(t *testing.T) {
 		commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan"})
 		co := checkOut(t, s, "plan")
 		writeFile(t, co.Path, "mine")
-		for config, code := range map[string]string{gone: "STORE_CONFIG_MISSING", "later: 1\n": "STORE_CONFIG_INVALID"} {
+		for config, code := range map[string]string{
+			gone: "STORE_CONFIG_MISSING", "later: 1\n": "STORE_CONFIG_INVALID", declared + "later: 1\n": "STORE_CONFIG_INVALID",
+		} {
 			commitDocs(t, s, st, map[string]string{"config.cue": configWith("scratch", docformat.PolicyExclusive, "")})
 			commitDocs(t, s, st, map[string]string{"config.cue": config})
 			_, err := s.Checkin(t.Context(), co.Path)
 			wantCode(t, err, code, 78)
 			_, err = s.Attach(t.Context(), co.Path, co.Path, "x.png")
 			wantCode(t, err, code, 78)
-		}
-		if got := body(t, s, "plan"); got != "plan" {
-			t.Errorf("body = %q", got)
+			// A read needs the kind alone.
+			if got, err := s.Get(t.Context(), Input{Text: "plan"}); !strings.HasPrefix(config, declared) {
+				wantCode(t, err, code, 78)
+			} else if err != nil || string(got.Body) != "plan" {
+				t.Errorf("Get = %q, %v", got.Body, err)
+			}
 		}
 	})
 }
@@ -1979,7 +1984,7 @@ func TestAttachmentReadLimit(t *testing.T) {
 		// A config that does not decode sets no cap. The checkout is left as it was.
 		commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan", "config.cue": capOf("1KiB")})
 		co = checkOut(t, s, "plan")
-		commitDocs(t, s, st, map[string]string{"config.cue": "name: \"scratch\"\nfields: {}\nodd: 1\n"})
+		commitDocs(t, s, st, map[string]string{"config.cue": declared + "name: \"scratch\"\nfields: {}\nodd: 1\n"})
 		if d, err := s.Diff(t.Context(), co.Path); err != nil || !d.Unchanged {
 			t.Fatalf("diff = %+v, %v", d, err)
 		}

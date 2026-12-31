@@ -38,7 +38,7 @@ func TestKeywordFieldNames(t *testing.T) {
 				checkRoundTrip(t, pos, row, nil)
 			}
 
-			cfg, err := docformat.DecodeConfig([]byte(`name: "kb", fields: {"` + word + `": {type: "text"}}`))
+			cfg, err := docformat.DecodeConfig(whole(`name: "kb", fields: {"` + word + `": {type: "text"}}`))
 			if err != nil {
 				t.Fatalf("DecodeConfig: %v", err)
 			}

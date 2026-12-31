@@ -180,7 +180,7 @@ func (s *Stores) key(rec record, name string, held bool) (string, error) {
 	if rec.Kind == kindConfig {
 		return "", errFilename(name, original, "remove it; a config checkout holds only "+original)
 	}
-	c := docformat.Classify(name)
+	c := rec.ext().Classify(name)
 	own := c.ID == rec.ID
 	if own && c.Class == docformat.ClassAttachment {
 		return name, nil
@@ -197,7 +197,7 @@ func (s *Stores) key(rec record, name string, held bool) (string, error) {
 		return "", errFilename(name, expectedAttachment(rec.ID, rest),
 			"remove the file, or rename it to make it an attachment; the checkout already has its document")
 	}
-	// With no document file, the only markdown file is the document under another
+	// With no document file, the only file with its extension is the document under another
 	// name. errWhichBody has refused more than one.
 	if rec.Kind == kindDocument {
 		fix := "give the file its name back"
@@ -208,9 +208,9 @@ func (s *Stores) key(rec record, name string, held bool) (string, error) {
 		return "", errFilename(name, original, fix)
 	}
 	if c.Class == docformat.ClassDocument {
-		return "", errFilename(name, expectedDocument(rec.ID, c.Name), "give the file its id back; a document's id never changes")
+		return "", errFilename(name, expectedDocument(rec, c.Name), "give the file its id back; a document's id never changes")
 	}
-	return "", errFilename(name, expectedDocument(rec.ID, strings.TrimSuffix(rest, path.Ext(rest))), "rename the file")
+	return "", errFilename(name, expectedDocument(rec, strings.TrimSuffix(rest, path.Ext(rest))), "rename the file")
 }
 
 // isBody reports whether name is one that the checkout's document, or its
@@ -220,18 +220,19 @@ func isBody(rec record, name string) bool {
 	if rec.Kind == kindConfig || rec.Kind == kindDocument {
 		return name == original
 	}
-	if c := docformat.Classify(name); c.ID == rec.ID && c.Class == docformat.ClassDocument {
+	if c := rec.ext().Classify(name); c.ID == rec.ID && c.Class == docformat.ClassDocument {
 		return true
 	}
 	// An unregistered document keeps its name until its first checkin, which must
 	// be able to give it that name.
-	return rec.Kind == kindUnregistered && name == original && docaddress.CheckName(strings.TrimSuffix(name, ".md")) == nil
+	return rec.Kind == kindUnregistered && name == original && docaddress.CheckName(rec.ext().Stem(name)) == nil
 }
 
 // maybeBody reports whether a file that is not the checkout's document by name
-// can be it under another one: markdown that is not named as an attachment.
+// can be it under another one: it has the extension of the store's documents, and
+// is not named as an attachment.
 func maybeBody(rec record, name string) bool {
-	return rec.Kind != kindConfig && strings.EqualFold(path.Ext(name), ".md") &&
+	return rec.Kind != kindConfig && strings.EqualFold(path.Ext(name), string(rec.ext())) &&
 		!strings.HasPrefix(strings.TrimPrefix(name, rec.ID+"-"), docaddress.ReservedPrefix)
 }
 
@@ -248,24 +249,30 @@ func errWhichBody(rec record, entries []fs.DirEntry) error {
 	if len(names) < 2 {
 		return nil
 	}
-	expected := expectedDocument(rec.ID, "")
+	expected := expectedDocument(rec, "")
 	if rec.Kind == kindDocument {
 		expected = path.Base(rec.Path)
 	}
 	return CodeInvalidFilename.New(
 		fmt.Sprintf("the checkout has no file named %s, and any of these can be its document: %s", shown(expected), shownNames(names)),
 		"rename the one that is the document to "+shown(expected)+", and rename each other one to "+
-			rec.ID+"-"+docaddress.ReservedPrefix+"<name>.md to make it an attachment, or remove it").
+			rec.ID+"-"+docaddress.ReservedPrefix+"<name>"+cmp.Or(string(rec.ext()), ".<extension>")+" to make it an attachment, or remove it").
 		WithDetails([2]string{"filename", expected})
 }
 
-// expectedDocument is the filename a document should have: one made from name
-// where it can be, and otherwise the form of one.
-func expectedDocument(id, name string) string {
-	if normal, err := docaddress.AttachmentName(name + ".md"); err == nil {
-		return id + "-" + normal
+// expectedDocument is the filename that the document of rec should have: one made
+// from name where it can be, and otherwise the form of one.
+func expectedDocument(rec record, name string) string {
+	return expectedName(rec.ID, name, rec.ext())
+}
+
+func expectedName(id, name string, ext docformat.Extension) string {
+	// Only an attachment's name is normalised, and it needs some extension.
+	const probe = ".x"
+	if normal, err := docaddress.AttachmentName(name + probe); err == nil {
+		return id + "-" + strings.TrimSuffix(normal, probe) + string(ext)
 	}
-	return id + "-<name>.md"
+	return id + "-<name>" + string(ext)
 }
 
 func expectedAttachment(id string, names ...string) string {
@@ -406,7 +413,7 @@ func (e *edit) bodyPath() string {
 		return path.Join(path.Dir(rec.Path), e.body)
 	case kindUnregistered:
 		name := e.body
-		if docformat.Classify(name).Class != docformat.ClassDocument {
+		if rec.ext().Classify(name).Class != docformat.ClassDocument {
 			name = rec.ID + "-" + name
 		}
 		return path.Join(path.Dir(rec.Path), name)

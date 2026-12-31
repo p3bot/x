@@ -137,8 +137,10 @@ const (
 	idE = "eeeeeeeeee"
 )
 
-var alpha = Store{Key: "k-alpha", Name: "alpha"}
-var bravo = Store{Key: "k-bravo", Name: "bravo"}
+var document = docformat.StoreKind{Name: "document", Extension: ".md", Syntax: docformat.SyntaxMarkdown}
+
+var alpha = Store{Key: "k-alpha", Name: "alpha", Kind: document}
+var bravo = Store{Key: "k-bravo", Name: "bravo", Kind: document}
 
 func rowPath(t testing.TB, id string) string {
 	t.Helper()

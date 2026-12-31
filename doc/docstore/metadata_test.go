@@ -1255,21 +1255,22 @@ func TestMetaGet(t *testing.T) {
 			t.Errorf("metadata = %+v", m)
 		}
 
-		for name, config := range map[string]string{"STORE_CONFIG_MISSING": gone, "STORE_CONFIG_INVALID": "nonsense: 1\n"} {
-			b.commit(t, s, st, map[string]string{"config.cue": config})
-			m := metaGet(t, s, "plan")
-			wantCode(t, m.ConfigErr, name, 78)
-			if got := names(m); !slices.Equal(got, []string{"summary", "zeta", "status", "order", "alpha"}) {
-				t.Errorf("%s: fields = %v", name, got)
-			}
-			if len(m.BackLinks) != 2 || len(m.Attachments) != 2 {
-				t.Errorf("%s: metadata = %+v", name, m)
-			}
-			if b.host == nil {
-				_, err := s.set(t, idA, "status", "accepted")()
-				wantCode(t, err, name, 78)
-			}
+		b.commit(t, s, st, map[string]string{"config.cue": declared + "nonsense: 1\n"})
+		m = metaGet(t, s, "plan")
+		wantCode(t, m.ConfigErr, "STORE_CONFIG_INVALID", 78)
+		if got := names(m); !slices.Equal(got, []string{"summary", "zeta", "status", "order", "alpha"}) {
+			t.Errorf("fields with an invalid config = %v", got)
 		}
+		if len(m.BackLinks) != 2 || len(m.Attachments) != 2 {
+			t.Errorf("metadata with an invalid config = %+v", m)
+		}
+		if b.host == nil {
+			_, err := s.set(t, idA, "status", "accepted")()
+			wantCode(t, err, "STORE_CONFIG_INVALID", 78)
+		}
+		b.commit(t, s, st, map[string]string{"config.cue": gone})
+		_, err := s.MetaGet(t.Context(), Input{Text: "plan"})
+		wantCode(t, err, "STORE_CONFIG_MISSING", 78)
 	})
 }
 
@@ -1504,7 +1505,7 @@ func TestPolicyOfWrites(t *testing.T) {
 	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		config := func(notes, live string) string {
-			return "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: {notes: \"" + notes + "\", live: \"" + live + "\"}}\nfields: {" + testFields + "}\n"
+			return declared + "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: {notes: \"" + notes + "\", live: \"" + live + "\"}}\nfields: {" + testFields + "}\n"
 		}
 		for name, op := range writes(t) {
 			t.Run(name, func(t *testing.T) {

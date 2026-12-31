@@ -23,7 +23,7 @@ import (
 
 const (
 	hostedAddress = "github.com/owner/repo"
-	teamConfig    = "name: \"team\"\nfields: {}\n"
+	teamConfig    = declared + "name: \"team\"\nfields: {}\n"
 )
 
 // hostedStores returns a fake GitHub repository of files, or an empty one for
@@ -41,6 +41,7 @@ func hostedStores(t *testing.T, files map[string]string) (*gittest.FakeGitHub, *
 func storesOn(t *testing.T, fake *gittest.FakeGitHub, l Layout, trace githost.Trace) *Stores {
 	t.Helper()
 	s, err := New(Options{
+		Kind:   testKind,
 		Layout: l, Settings: Settings{Identity: testIdentity, CommitPrefix: "kb: ", Vocabulary: kbVocabulary},
 		Git: gitcli.ProcessEnv(), GitHost: fake.Env(), Trace: trace, Host: "laptop", PID: 42,
 	})
@@ -247,7 +248,8 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 	if got := fix(); !strings.HasSuffix(got, "run kb checkout to find the store's open checkouts; "+
 		"if another session may hold one, report it to the user and stop; "+
 		"for each that this session holds, first copy its files elsewhere, "+
-		"note any metadata staged in it, which the discard drops, and run kb discard <path>; "+
+		"note any metadata staged in it, which the discard drops, and run kb discard <path>, "+
+		"or where that is refused as WRONG_KIND, do the same in the tool that the error names; "+
 		"once the store has no checkout, run kb store forget team, and run kb store register "+hostedAddress+" --alias t") {
 		t.Errorf("fix = %q", got)
 	}
@@ -255,7 +257,8 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 	if got := fix(); !strings.HasSuffix(got, "list the checkouts to find the store's open checkouts; "+
 		"if another session may hold one, report it to the user and stop; "+
 		"for each that this session holds, first copy its files elsewhere, "+
-		"note any metadata staged in it, which the discard drops, and discard it; "+
+		"note any metadata staged in it, which the discard drops, and discard it, "+
+		"or where that is refused as WRONG_KIND, do the same in the tool that the error names; "+
 		"once the store has no checkout, forget store team on this machine, and register "+hostedAddress+" with the alias t") {
 		t.Errorf("neutral fix = %q", got)
 	}
@@ -277,7 +280,7 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 func TestHostedWritesOnAReadOnlyMachine(t *testing.T) {
 	t.Parallel()
 	_, s := hostedStores(t, map[string]string{
-		configPath:                      "name: \"team\"\nfields: {status: {type: \"text\"}}\n",
+		configPath:                      declared + "name: \"team\"\nfields: {status: {type: \"text\"}}\n",
 		".docstore/" + idA + "-plan.md": "plan\n", ".docstore/" + rowPath(t, idA): "order: \"a0\"\naliases: [\"old-1\"]\nstatus: \"draft\"\n",
 		".docstore/loose.md": "loose\n",
 	})
@@ -460,7 +463,7 @@ func TestRegisterRefusals(t *testing.T) {
 		"no token":       {store, hostedAddress, "", func(_ *testing.T, _ *gittest.FakeGitHub, s *Stores) { s.gitHub.Env = githost.Env{} }, "UNAUTHENTICATED", 4, "GITHUB_TOKEN"},
 		"cannot be seen": {store, hostedAddress, "", func(_ *testing.T, f *gittest.FakeGitHub, _ *Stores) { f.Hide() }, "NOT_FOUND", 3, "check the address " + hostedAddress},
 		"invalid config": {map[string]string{configPath: "name: 3\n"}, hostedAddress, "", nil, "STORE_CONFIG_INVALID", 78, "ask the user to correct " + configPath},
-		"name taken":     {map[string]string{configPath: "name: \"other\"\nfields: {}\n"}, hostedAddress, "", nil, "CONFLICT", 5, "run kb store register " + hostedAddress + " --alias <alias>"},
+		"name taken":     {map[string]string{configPath: declared + "name: \"other\"\nfields: {}\n"}, hostedAddress, "", nil, "CONFLICT", 5, "run kb store register " + hostedAddress + " --alias <alias>"},
 		"alias taken":    {store, hostedAddress, "other", nil, "CONFLICT", 5, "another alias"},
 		"alias is name":  {store, hostedAddress, "team", nil, "CONFLICT", 5, "another alias"},
 		"name is an alias": {store, hostedAddress, "", func(t *testing.T, _ *gittest.FakeGitHub, s *Stores) {
@@ -488,7 +491,7 @@ func TestRegisterRefusals(t *testing.T) {
 
 func TestRegisterWithAnAliasForATakenName(t *testing.T) {
 	t.Parallel()
-	_, s := hostedStores(t, map[string]string{configPath: "name: \"other\"\nfields: {}\n"})
+	_, s := hostedStores(t, map[string]string{configPath: declared + "name: \"other\"\nfields: {}\n"})
 	if got := register(t, s, hostedAddress, "theirs"); got.Store.AddressName != "theirs" {
 		t.Errorf("registered %+v", got)
 	}
@@ -636,7 +639,7 @@ func TestInitHosted(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg, err := docformat.DecodeConfig(src.Source)
-			if want := (docformat.Config{Name: "owner", SizeCap: docformat.DefaultSizeCap, Schema: schema}); err != nil || !reflect.DeepEqual(cfg, want) {
+			if want := (docformat.Config{Name: "owner", Kind: testKind.StoreKind, SizeCap: docformat.DefaultSizeCap, Schema: schema}); err != nil || !reflect.DeepEqual(cfg, want) {
 				t.Errorf("config = %+v, %v; want %+v", cfg, err, want)
 			}
 			wantOnly(t, s, "other", "owner")
@@ -812,7 +815,7 @@ func TestInitHostedWhoseCommitIsBuiltOn(t *testing.T) {
 	t.Parallel()
 	for name, theirs := range map[string]map[string]string{
 		"another file": {"late.go": "2"},
-		"its config":   {configPath: "name: \"owner\"\nfields: {}\nsize_cap: \"1MiB\"\n"},
+		"its config":   {configPath: declared + "name: \"owner\"\nfields: {}\nsize_cap: \"1MiB\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake, s := hostedStores(t, map[string]string{"main.go": "1"})
@@ -1157,7 +1160,7 @@ func TestDoctorOfLocalDocumentsBesideAHostedStore(t *testing.T) {
 	register(t, s, hostedAddress, "")
 	other := registered(t, s)[0]
 	commitDocs(t, s, other, map[string]string{
-		docformat.ConfigFile: "name: \"other\"\nfields: {\n\tneeds: {type: \"relation\"}\n}\n",
+		docformat.ConfigFile: declared + "name: \"other\"\nfields: {\n\tneeds: {type: \"relation\"}\n}\n",
 		idC + "-local.md":    "local\n",
 		rowC:                 "order: \"a0\"\nneeds: [\"" + idB + "\"]\n",
 	})

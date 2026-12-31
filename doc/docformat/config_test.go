@@ -26,13 +26,23 @@ fields: {
 }
 `
 
+// declared is the format and kind that every config must have.
+const declared = "format: \"docstore\"\nkind: {name: \"document\", extension: \".md\", syntax: \"markdown\"}\n"
+
+var document = docformat.StoreKind{Name: "document", Extension: ".md", Syntax: docformat.SyntaxMarkdown}
+
+// whole is src with a format and a kind, so that a test of another key does not
+// fail for want of them. They go last, after a package clause or an import.
+func whole(src string) []byte { return []byte(src + "\n" + declared) }
+
 func TestDecodeConfigExample(t *testing.T) {
-	cfg, err := docformat.DecodeConfig([]byte(exampleConfig))
+	cfg, err := docformat.DecodeConfig(whole(exampleConfig))
 	if err != nil {
 		t.Fatalf("DecodeConfig: %v", err)
 	}
 	want := docformat.Config{
 		Name:    "p3bot",
+		Kind:    document,
 		Driver:  docformat.DriverGitHubAPI,
 		SizeCap: 20 << 20,
 		Policies: docformat.Policies{
@@ -52,7 +62,7 @@ func TestDecodeConfigExample(t *testing.T) {
 }
 
 func TestDecodeConfigMinimal(t *testing.T) {
-	cfg, err := docformat.DecodeConfig([]byte("name: \"kb\"\nfields: {}\n"))
+	cfg, err := docformat.DecodeConfig(whole("name: \"kb\"\nfields: {}\n"))
 	if err != nil {
 		t.Fatalf("DecodeConfig: %v", err)
 	}
@@ -68,7 +78,7 @@ func TestDecodeConfigMinimal(t *testing.T) {
 }
 
 func TestDecodeConfigFieldOrder(t *testing.T) {
-	cfg, err := docformat.DecodeConfig([]byte(`name: "kb"
+	cfg, err := docformat.DecodeConfig(whole(`name: "kb"
 fields: {
 	zeta: type: "text"
 	alpha: type: "text"
@@ -104,7 +114,7 @@ func TestSizeCap(t *testing.T) {
 		{"8589934591GiB", 8589934591 << 30},
 	}
 	for _, tt := range tests {
-		cfg, err := docformat.DecodeConfig([]byte(`name: "kb", fields: {}, size_cap: "` + tt.in + `"`))
+		cfg, err := docformat.DecodeConfig(whole(`name: "kb", fields: {}, size_cap: "` + tt.in + `"`))
 		if err != nil {
 			t.Errorf("size_cap %q: %v", tt.in, err)
 			continue
@@ -203,7 +213,7 @@ func TestPolicyResolveInvalidDir(t *testing.T) {
 }
 
 func TestPolicyResolveFromConfig(t *testing.T) {
-	cfg, err := docformat.DecodeConfig([]byte(`name: "kb"
+	cfg, err := docformat.DecodeConfig(whole(`name: "kb"
 fields: {}
 policy: paths: {notes: "optimistic", "notes/daily": "readonly"}
 `))
@@ -282,7 +292,7 @@ func TestDecodeConfigRejects(t *testing.T) {
 }
 
 func TestDecodeConfigAcceptsEnumValuesWithSeparators(t *testing.T) {
-	cfg, err := docformat.DecodeConfig([]byte("name: \"kb\"\nfields: status: {type: \"enum\", values: [\"a, b\", \"c\"]}\n"))
+	cfg, err := docformat.DecodeConfig(whole("name: \"kb\"\nfields: status: {type: \"enum\", values: [\"a, b\", \"c\"]}\n"))
 	if err != nil {
 		t.Fatalf("DecodeConfig: %v", err)
 	}
@@ -337,7 +347,7 @@ func TestDecodeConfigNotData(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := docformat.DecodeConfig([]byte(tt.src)); !isDecodeError(err) {
+			if _, err := docformat.DecodeConfig(whole(tt.src)); !isDecodeError(err) {
 				t.Fatalf("DecodeConfig(%q) err = %v, want a *DecodeError", tt.src, err)
 			}
 		})
@@ -345,7 +355,7 @@ func TestDecodeConfigNotData(t *testing.T) {
 }
 
 func TestDecodeConfigReportsEveryProblem(t *testing.T) {
-	_, err := docformat.DecodeConfig([]byte("colour: 1\nfields: {Bad: type: \"x\"}\npolicy: default: \"x\"\n"))
+	_, err := docformat.DecodeConfig(whole("colour: 1\nfields: {Bad: type: \"x\"}\npolicy: default: \"x\"\n"))
 	de, ok := errors.AsType[*docformat.DecodeError](err)
 	if !ok {
 		t.Fatalf("err = %v, want a *DecodeError", err)
@@ -377,7 +387,7 @@ name: "kb" // trailing comment
 }
 policy: paths: {"notes/daily": "readonly", notes: "optimistic"}
 `
-	cfg, err := docformat.DecodeConfig([]byte(src))
+	cfg, err := docformat.DecodeConfig(whole(src))
 	if err != nil {
 		t.Fatalf("DecodeConfig: %v", err)
 	}
@@ -389,7 +399,7 @@ policy: paths: {"notes/daily": "readonly", notes: "optimistic"}
 
 func wantProblem(t *testing.T, src, path string) {
 	t.Helper()
-	_, err := docformat.DecodeConfig([]byte(src))
+	_, err := docformat.DecodeConfig(whole(src))
 	de, ok := errors.AsType[*docformat.DecodeError](err)
 	if !ok {
 		t.Errorf("DecodeConfig(%q) err = %v, want a *DecodeError", src, err)
@@ -409,10 +419,10 @@ func isDecodeError(err error) bool {
 }
 
 func FuzzDecodeConfig(f *testing.F) {
-	f.Add([]byte(exampleConfig))
-	f.Add([]byte("name: \"kb\"\nfields: {}\n"))
-	f.Add([]byte("name: \"kb\", fields: {}, size_cap: \"1GiB\", policy: paths: \"a/b\": \"readonly\"\n"))
-	f.Add([]byte("package x\nimport \"y\"\n#A: _\n"))
+	f.Add(whole(exampleConfig))
+	f.Add(whole("name: \"kb\"\nfields: {}\n"))
+	f.Add(whole("name: \"kb\", fields: {}, size_cap: \"1GiB\", policy: paths: \"a/b\": \"readonly\"\n"))
+	f.Add(whole("package x\nimport \"y\"\n#A: _\n"))
 	f.Fuzz(func(t *testing.T, src []byte) {
 		cfg, err := docformat.DecodeConfig(src)
 		if err != nil {

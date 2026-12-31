@@ -28,7 +28,7 @@ type Attached struct {
 	// Path is the copy in the checkout.
 	Path string
 	// Link is the markdown that links to it from the document, an image link
-	// for an image.
+	// for an image. It is empty where the store's documents are not markdown.
 	Link string
 	// Existing reports that the checkout already held the same file.
 	Existing bool
@@ -47,7 +47,7 @@ type Attached struct {
 // returns at once and attaches nothing, but a goroutine that is blocked on it can
 // stay until a writer opens the pipe, writes to it, or closes it.
 func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, error) {
-	co, err := s.openCheckout(ctx, p)
+	co, err := s.openFor(ctx, nil, p, useEdit)
 	if err != nil {
 		return Attached{}, err
 	}
@@ -77,7 +77,10 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 		return Attached{}, err
 	}
 
-	out := Attached{Name: attachment, Path: filepath.Join(co.dir, filename), Link: link(attachment, filename)}
+	out := Attached{Name: attachment, Path: filepath.Join(co.dir, filename)}
+	if co.kind.Syntax == docformat.SyntaxMarkdown {
+		out.Link = link(attachment, filename)
+	}
 	err = s.withStore(ctx, co.st.Key, func() error {
 		var err error
 		out.Rebase, err = s.finishRebase(ctx, co)
@@ -91,7 +94,7 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 		if !present(co.dir) {
 			return s.errDocumentMissing(co)
 		}
-		err = atomicfile.Create(out.Path, data, 0o600)
+		err = atomicfile.Create(out.Path, data, s.mode(co.rec))
 		if !errors.Is(err, fs.ErrExist) {
 			return s.agentErr(co.dir, err)
 		}
@@ -270,7 +273,7 @@ type Diff struct {
 // Diff compares the checkout that p, any path in its directory, names with the
 // commit it was made from or last rebased onto.
 func (s *Stores) Diff(ctx context.Context, p string) (Diff, error) {
-	co, err := s.openCheckout(ctx, p)
+	co, err := s.openFor(ctx, nil, p, useEdit)
 	if err != nil {
 		return Diff{}, err
 	}

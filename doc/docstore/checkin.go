@@ -77,7 +77,7 @@ func (s *Stores) Checkin(ctx context.Context, p string) (CheckedIn, error) {
 // checkin is Checkin without the result on its error, or its notices, which it
 // gives rd.
 func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn, error) {
-	co, err := s.openCheckout(ctx, p)
+	co, err := s.openFor(ctx, rd, p, useEdit)
 	if err != nil {
 		return CheckedIn{}, err
 	}
@@ -314,7 +314,7 @@ func (s *Stores) refreshIndex(ctx context.Context, key string) error {
 	}
 	rd := newReading()
 	rd.tried[key] = true
-	err := s.withIndex(ctx, rd, cover, func(*session) error { return nil })
+	err := s.withIndex(ctx, rd, coverage{cover, kindAny}, func(*session) error { return nil })
 	if _, failed := errors.AsType[*fetchError](err); failed {
 		return nil
 	}
@@ -464,7 +464,7 @@ func (c *committer) reads(ctx context.Context, head string) ([]treeFile, error) 
 		}
 	}
 	if (rec.Kind == kindNew || rec.Kind == kindUnregistered) && !rebases && !stagesOrder(rec) {
-		rows, err := t.rowsIn(storeDir(c.bodyPath()), rec.ID)
+		rows, err := t.rowsIn(rec.ext(), storeDir(c.bodyPath()), rec.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -499,13 +499,12 @@ func (c *committer) rebasing(now fileSet) (rebases, fromNothing bool) {
 // caller holds the store's lock.
 func (c *committer) buildDocument(ctx context.Context, head string) (string, error) {
 	s, co, rec := c.stores, c.co, c.co.rec
-	src, err := s.config(ctx, co.st, head)
+	cfg, err := s.documentConfig(ctx, co.st, head)
 	if err != nil {
 		return "", err
 	}
-	cfg, err := s.decodeConfig(co.st, src)
-	if err != nil {
-		return "", err
+	if cfg.Kind.Extension != rec.ext() {
+		return "", s.errOtherExtension(co, cfg.Kind.Extension)
 	}
 	t, err := s.repo(co.st).tree(ctx, head)
 	if err != nil {
@@ -625,7 +624,7 @@ func portable(st Store, file string) string {
 	if a := fileAddress(st, file); a != (docaddress.Address{}) {
 		return a.String()
 	}
-	return st.Name + " " + docformat.Classify(file).ID
+	return st.Name + " " + idOf(file)
 }
 
 // moved reports whether the head changed the body, or an attachment that the
@@ -646,7 +645,7 @@ func (c *committer) nameFix(address, other string) string {
 		return command(v.Move, "move "+other, arg(other), choice("<new address>")) + " to give the other one another name, then " + v.againFix()
 	}
 	return v.getFirst(address) + ": if that document covers the same thing, " + command(v.Discard, "discard this checkout", arg(c.co.dir)) +
-		"; otherwise rename the file to " + rec.ID + "-<new name>.md and " + v.againFix()
+		"; otherwise rename the file to " + rec.ID + "-<new name>" + string(rec.ext()) + " and " + v.againFix()
 }
 
 func errTooLarge(name string, sizeCap int64) error {
@@ -705,7 +704,14 @@ func (c *committer) buildConfig(ctx context.Context, head string, locks int) (st
 	if now := t.files(co.rec); c.moved(now) {
 		return "", s.rebase(ctx, c, head, now, c.base, c.baseData)
 	}
+	// The committed kind stands even when the rest of its config is not valid. One
+	// that cannot be read is what this checkin may be correcting.
 	next, err := docformat.DecodeConfig(c.files[bodyKey])
+	if was, wasErr := docformat.DecodeKind(current); wasErr == nil {
+		if kind, kindErr := docformat.DecodeKind(c.files[bodyKey]); kindErr != nil || kind != was {
+			return "", s.errKindChanged(was, kind, err)
+		}
+	}
 	if err != nil {
 		return "", s.errBadConfig(err.Error()).WithCause(err)
 	}
@@ -723,6 +729,21 @@ func (c *committer) buildConfig(ctx context.Context, head string, locks int) (st
 			"keep the driver as it is, or check in or discard every checkout of the store on every machine first")
 	}
 	return c.w.commit(ctx, head, c.changes(), "store config checkin "+co.st.Name)
+}
+
+// errKindChanged refuses a config that gives a store of kind was the kind next, or
+// the zero one for none that can be read. invalid is all that is wrong with the
+// config by itself, or nil.
+func (s *Stores) errKindChanged(was, next docformat.StoreKind, invalid error) error {
+	problem := fmt.Sprintf("kind: a store's kind never changes, want %s", was)
+	if next != (docformat.StoreKind{}) {
+		problem += ", got " + next.String()
+	}
+	if invalid != nil {
+		problem += "; " + invalid.Error()
+	}
+	return s.errBadConfig(problem).WithFix("restore the kind in the checkout to the committed one, kind: " + was.String() +
+		", and correct whatever else the message names, then " + s.settings.Vocabulary.againFix())
 }
 
 func (s *Stores) errBadConfig(problem string) *fault.Error {

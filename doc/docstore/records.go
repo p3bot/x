@@ -144,6 +144,10 @@ func (r record) subject() string {
 	return r.ID
 }
 
+// ext is the extension of the store's documents, as the checkout was made with.
+// It means nothing for a config checkout.
+func (r record) ext() docformat.Extension { return extOf(r.Path) }
+
 func (r record) name() string { return strings.TrimPrefix(r.subject(), ".") + "-" + r.Ckid }
 
 // claims are the claims the checkout holds while it is live. An unregistered
@@ -305,6 +309,8 @@ type checkout struct {
 	rec      record
 	// dir holds the copy.
 	dir string
+	// kind is the store's kind, for a document checkout opened to be edited.
+	kind docformat.StoreKind
 }
 
 func (s *Stores) checkout(reg registry, st Store, rec record) *checkout {
@@ -332,8 +338,8 @@ func subjectLabel(st Store, rec record) string {
 // fileAddress returns the address of a document's file, or the zero Address
 // when it has none.
 func fileAddress(st Store, file string) docaddress.Address {
-	name := strings.TrimSuffix(path.Base(file), ".md")
-	if c := docformat.Classify(file); c.Class == docformat.ClassDocument {
+	name := extOf(file).Stem(path.Base(file))
+	if c := extOf(file).Classify(file); c.Class == docformat.ClassDocument {
 		name = c.Name
 	}
 	return address(st, path.Join(path.Dir(file), name))
@@ -479,7 +485,7 @@ func (co *checkout) locate() (file string, missing bool, left []string) {
 		return file, errors.Is(err, fs.ErrNotExist), nil
 	}
 	for _, e := range entries {
-		if c := docformat.Classify(e.Name()); c.Class == docformat.ClassDocument && c.ID == co.rec.ID {
+		if c := co.rec.ext().Classify(e.Name()); c.Class == docformat.ClassDocument && c.ID == co.rec.ID {
 			return filepath.Join(co.dir, e.Name()), false, nil
 		}
 		left = append(left, e.Name())
@@ -721,15 +727,16 @@ func (s *Stores) liveCheckout(d Document) (*LiveCheckout, error) {
 }
 
 // newDocument returns the document that a checkout on this machine is creating
-// under id, or nil.
-func (s *Stores) newDocument(stores []Store, id string) (*Document, error) {
-	for _, st := range stores {
-		rec, err := s.claimant(st.Key, id)
+// under id, in one of the stores with the keys, or nil.
+func (ses *session) newDocument(keys []string, id string) (*Document, error) {
+	for _, key := range keys {
+		st := ses.reg.byKey(key)
+		rec, err := ses.stores.claimant(st.Key, id)
 		if err != nil {
 			return nil, err
 		}
 		if rec != nil && rec.Kind == kindNew {
-			return &Document{Store: st, ID: id, Name: docformat.Classify(rec.Path).Name, Path: rec.Path}, nil
+			return &Document{Store: st, Kind: ses.kinds[st.Key], ID: id, Name: rec.ext().Classify(rec.Path).Name, Path: rec.Path}, nil
 		}
 	}
 	return nil, nil

@@ -180,6 +180,10 @@ type Vocabulary struct {
 	// identity are author.name and author.email, and the same under
 	// stores.<name>. for one store.
 	ConfigSet gitlock.Template
+	// KindTools is the command of the tool that works with each other kind, by the
+	// kind's name, such as "tk" for "ticket". A fix that belongs to another tool
+	// names it, and names the kind alone where there is none here.
+	KindTools map[string]string
 	// AliasFlag is the flag by which StoreInitHosted and StoreRegister take an
 	// alias, such as "--alias".
 	AliasFlag string
@@ -285,6 +289,7 @@ func (v Vocabulary) repairFix(st Store, dir string) string {
 		"for each that this session holds, first copy its files elsewhere, " +
 		"note any metadata staged in it, which the discard drops, and " +
 		command(v.Discard, "discard it", choice("<path>")) +
+		", or where that is refused as WRONG_KIND, do the same in the tool that the error names" +
 		"; once the store has no checkout, " + v.reregisterFix(st)
 }
 

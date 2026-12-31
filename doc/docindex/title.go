@@ -1,13 +1,26 @@
 package docindex
 
-import "strings"
+import (
+	"strings"
 
-// title returns the text of the first level-one heading in a markdown body, ATX
+	"github.com/p3bot/x/doc/docformat"
+)
+
+// title returns the title of a document in a store of the syntax, or "" for one
+// that has none, as every plain document does.
+func title(syntax docformat.Syntax, body string) string {
+	if syntax != docformat.SyntaxMarkdown {
+		return ""
+	}
+	return markdownTitle(body)
+}
+
+// markdownTitle returns the text of the first level-one heading in a markdown body, ATX
 // or setext, as written, or "". Fenced and indented code, HTML comments, and a
 // leading front matter block hold no heading, and a line that continues the
 // paragraph of a quote or list item is never part of a setext one. Only one
 // quote or list marker is read from a line.
-func title(body string) string {
+func markdownTitle(body string) string {
 	lines := strings.Split(strings.TrimPrefix(body, "\ufeff"), "\n")
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], " \t\r")

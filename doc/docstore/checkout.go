@@ -128,17 +128,21 @@ func (s *Stores) CheckoutConfig(ctx context.Context, store string) (Checkout, er
 }
 
 // Create starts a checkout of a document that does not exist yet, at an exact
-// new address, holding a scaffold. Nothing is committed before its checkin, and
+// new address, holding what Kind.NewDocument gives for it. Nothing is committed before its checkin, and
 // until then only its id names it. meta is its first metadata, read and checked
 // as MetaSet and MetaAdd do theirs before anything is made, so that a value for a
 // list or relation field is split at its commas, and staged in the checkout.
 func (s *Stores) Create(ctx context.Context, address string, meta ...FieldValue) (Checkout, error) {
-	res, err := s.resolveNew(ctx, address)
+	rd := newReading()
+	res, err := s.resolveNew(ctx, rd, address)
 	if err != nil {
 		return Checkout{}, err
 	}
-	title := strings.ReplaceAll(path.Base(res.Address.Path()), "-", " ")
-	return s.createDocument(ctx, nil, res, []byte("# "+strings.ToUpper(title[:1])+title[1:]+"\n"), meta)
+	var content []byte
+	if s.kind.NewDocument != nil {
+		content = s.kind.NewDocument(res.Address)
+	}
+	return s.createDocument(ctx, rd, res, content, meta)
 }
 
 // CreateWithBody is Create with the whole document given, checked in at once, so
@@ -147,14 +151,14 @@ func (s *Stores) Create(ctx context.Context, address string, meta ...FieldValue)
 // checkout. A checkin that is refused keeps the checkout, and its error carries
 // the CheckedIn with fault.WithResult, as Checkin's does.
 func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte, meta ...FieldValue) (CheckedIn, error) {
-	res, err := s.resolveNew(ctx, address)
+	rd := newReading()
+	res, err := s.resolveNew(ctx, rd, address)
 	if err != nil {
 		return CheckedIn{}, err
 	}
 	if len(body) == 0 {
 		return CheckedIn{}, CodeDocumentEmpty.New("the text given for "+res.Address.String()+" is empty", "give the document's text")
 	}
-	rd := newReading()
 	co, err := s.createDocument(ctx, rd, res, body, meta)
 	if err != nil {
 		return CheckedIn{}, err
@@ -172,7 +176,7 @@ func (s *Stores) CreateWithBody(ctx context.Context, address string, body []byte
 }
 
 func (s *Stores) createDocument(ctx context.Context, rd *reading, res Resolution, body []byte, meta []FieldValue) (Checkout, error) {
-	return s.start(ctx, rd, res.Store, record{Kind: kindNew, Path: res.Address.Path() + ".md"}, body, meta)
+	return s.start(ctx, rd, res.Store, record{Kind: kindNew, Path: res.Address.Path() + string(res.Kind.Extension)}, body, meta)
 }
 
 // starter starts one checkout.
@@ -273,19 +277,16 @@ func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
 	plan.head = at.head
 	err = s.withStore(ctx, b.st.Key, func() error {
 		r := s.repo(b.st)
-		src, err := s.config(ctx, b.st, plan.head)
-		if err != nil {
-			return err
-		}
 		t, err := r.tree(ctx, plan.head)
 		if err != nil {
 			return err
 		}
 		if b.rec.Kind == kindConfig {
 			plan.files = t.files(b.rec)
-			return nil
+			_, err := s.config(ctx, b.st, plan.head)
+			return err
 		}
-		cfg, err := s.decodeConfig(b.st, src)
+		cfg, err := s.documentConfig(ctx, b.st, plan.head)
 		if err != nil {
 			return err
 		}
@@ -355,12 +356,12 @@ func (s *Stores) checkName(st Store, t tree, file string, rec record, fix func(a
 	if rec.Kind == kindUnregistered {
 		self = rec.Path
 	}
-	other, taken := t.named(path.Dir(file), docformat.Classify(file).Name, rec.ID, self)
+	other, taken := t.named(extOf(file), path.Dir(file), extOf(file).Classify(file).Name, rec.ID, self)
 	if !taken {
 		return nil
 	}
 	name := fileAddress(st, file).String()
-	return CodeNameTaken.New("another document is already named "+name, fix(name, docformat.Classify(other.path).ID))
+	return CodeNameTaken.New("another document is already named "+name, fix(name, idOf(other.path)))
 }
 
 // prepareLock finds what a lock records of its holder, so that a checkout that
@@ -482,7 +483,7 @@ func (b *starter) copy(ctx context.Context, plan startPlan, body []byte) error {
 				if key == bodyKey {
 					name = path.Base(b.rec.Path)
 				}
-				if err := s.writeCopy(filepath.Join(b.dir, name), contents[key]); err != nil {
+				if err := s.writeCopy(filepath.Join(b.dir, name), contents[key], s.mode(b.rec)); err != nil {
 					return orOtherRoot(err)
 				}
 			}
@@ -559,12 +560,17 @@ type CheckoutStatus struct {
 	// file, or its config.cue. Path is where the file was. The checkout blocks
 	// others as before, and may be Stale too.
 	Missing bool
+	// KindErr is why only a discard works on the checkout of a document: the kind of
+	// its store cannot be read, or is defined otherwise than the tool's own. It is
+	// nil for a config checkout.
+	KindErr error
 	Started time.Time
 	Age     time.Duration
 }
 
-// ListCheckouts returns every checkout on this machine, of documents and of
-// configs, oldest first. It changes nothing. A checkout whose staleness cannot
+// ListCheckouts returns the checkouts on this machine, oldest first: of the config
+// of every store, and of the documents of each store that is not known to be of
+// another kind than the tool's. It changes nothing. A checkout whose staleness cannot
 // be told is listed with its StaleErr. The call fails when the registry or a
 // store's checkout records cannot be read, and when ctx ends.
 func (s *Stores) ListCheckouts(ctx context.Context) ([]CheckoutStatus, error) {
@@ -578,7 +584,22 @@ func (s *Stores) ListCheckouts(ctx context.Context) ([]CheckoutStatus, error) {
 		if err != nil {
 			return nil, err
 		}
+		var kindErr error
+		foreign := false
+		if slices.ContainsFunc(recs, func(r record) bool { return r.Kind != kindConfig }) {
+			kind, err := s.kindNow(ctx, st)
+			if ctx.Err() != nil {
+				return nil, context.Cause(ctx)
+			}
+			if foreign = err == nil && s.foreign(kind); err == nil {
+				err = s.refuseMismatch(st, kind)
+			}
+			kindErr = err
+		}
 		for _, rec := range recs {
+			if foreign && rec.Kind != kindConfig {
+				continue
+			}
 			stale, err := s.stale(ctx, st, rec)
 			if err != nil {
 				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
@@ -593,8 +614,12 @@ func (s *Stores) ListCheckouts(ctx context.Context) ([]CheckoutStatus, error) {
 					continue
 				}
 			}
+			reason := kindErr
+			if rec.Kind == kindConfig {
+				reason = nil
+			}
 			out = append(out, CheckoutStatus{
-				CheckoutInfo: co.info(), Stale: stale, StaleErr: err, Unfinished: rec.Base == "", Missing: missing,
+				KindErr: reason, CheckoutInfo: co.info(), Stale: stale, StaleErr: err, Unfinished: rec.Base == "", Missing: missing,
 				Started: rec.Started, Age: s.age(rec),
 			})
 		}
@@ -631,13 +656,21 @@ func (s *Stores) lostClaim(key string, rec record) (bool, error) {
 }
 
 // refuseCheckouts is CHECKED_OUT, naming the oldest, when the store has any
-// checkout.
-func (s *Stores) refuseCheckouts(st Store) error {
+// checkout. The caller holds the store's lock.
+func (s *Stores) refuseCheckouts(ctx context.Context, st Store) error {
 	recs, err := s.records(st.Key)
 	if err != nil || len(recs) == 0 {
 		return err
 	}
-	return s.errCheckedOut(fmt.Sprintf("store %s has a checkout on this machine", st.AddressName), *s.live(st, recs[0]))
+	refused := s.errCheckedOut(fmt.Sprintf("store %s has a checkout on this machine", st.AddressName), *s.live(st, recs[0]))
+	if recs[0].Kind == kindConfig {
+		return refused
+	}
+	if kind, err := s.kindHeld(ctx, st); err == nil && s.foreign(kind) {
+		refused = refused.WithFix("if this session holds the checkout, end it in " + s.settings.Vocabulary.toolFor(kind.Name) +
+			"; otherwise another session may be editing it, so report the path and age to the user")
+	}
+	return refused
 }
 
 // LockEnd is what became of a checkout's lock when the checkout ended.
@@ -674,7 +707,7 @@ type Discarded struct {
 // keeps everything when the release cannot be confirmed, so that it can be run
 // again. It works under every policy.
 func (s *Stores) Discard(ctx context.Context, p string) (Discarded, error) {
-	co, err := s.openCheckout(ctx, p)
+	co, err := s.openFor(ctx, nil, p, useEnd)
 	if err != nil {
 		return Discarded{}, err
 	}

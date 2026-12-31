@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/doc/docaddress"
 	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/git/gitcli"
 	"github.com/p3bot/x/internal/gittest"
@@ -26,6 +28,22 @@ const (
 )
 
 var testIdentity = gitcli.Identity{Name: "Ann Author", Email: "ann@example.com"}
+
+// testKind is the kind of the tool that a test runs as.
+var testKind = Kind{
+	StoreKind: docformat.StoreKind{Name: "document", Extension: ".md", Syntax: docformat.SyntaxMarkdown},
+	NewDocument: func(a docaddress.Address) []byte {
+		title := strings.ReplaceAll(path.Base(a.Path()), "-", " ")
+		return []byte("# " + strings.ToUpper(title[:1]) + title[1:] + "\n")
+	},
+}
+
+// declared is what every config.cue of a store of testKind starts with.
+const declared = "format: \"docstore\"\nkind: {name: \"document\", extension: \".md\", syntax: \"markdown\"}\n"
+
+func declare(kind docformat.StoreKind) string {
+	return "format: \"docstore\"\nkind: " + kind.String() + "\n"
+}
 
 func testLayout(t *testing.T) Layout {
 	root := t.TempDir()
@@ -40,7 +58,7 @@ func testLayout(t *testing.T) Layout {
 
 func openStores(t *testing.T, l Layout, set Settings) *Stores {
 	t.Helper()
-	s, err := New(Options{Layout: l, Settings: set, Git: gitcli.ProcessEnv(), Host: "laptop", PID: 42})
+	s, err := New(Options{Kind: testKind, Layout: l, Settings: set, Git: gitcli.ProcessEnv(), Host: "laptop", PID: 42})
 	if err != nil {
 		t.Fatal(err)
 	}

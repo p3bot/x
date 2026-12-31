@@ -64,6 +64,7 @@ func TestInitLocalCommitsTheConfig(t *testing.T) {
 	gittest.Hermetic(t)
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.FixedZone("", 10*3600))
 	s, err := New(Options{
+		Kind:     testKind,
 		Layout:   testLayout(t),
 		Settings: Settings{Identity: testIdentity, CommitPrefix: "kb: "},
 		Git:      gitcli.ProcessEnv(),
@@ -89,7 +90,7 @@ func TestInitLocalCommitsTheConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := (docformat.Config{Name: name, SizeCap: docformat.DefaultSizeCap, Schema: schema}); !reflect.DeepEqual(cfg, want) {
+		if want := (docformat.Config{Name: name, Kind: testKind.StoreKind, SizeCap: docformat.DefaultSizeCap, Schema: schema}); !reflect.DeepEqual(cfg, want) {
 			t.Errorf("config = %+v, want %+v", cfg, want)
 		}
 		if got := gittest.Run(t, created.Path, "log", "-1", "--format=%H|%an|%ae|%cn|%cI|%s", "main"); got !=
@@ -288,7 +289,7 @@ func TestIdentity(t *testing.T) {
 // openTraced is openStores with trace called after each git run.
 func openTraced(t *testing.T, l Layout, set Settings, trace githost.Trace) *Stores {
 	t.Helper()
-	s, err := New(Options{Layout: l, Settings: set, Git: gitcli.ProcessEnv(), Trace: trace})
+	s, err := New(Options{Kind: testKind, Layout: l, Settings: set, Git: gitcli.ProcessEnv(), Trace: trace})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,10 +475,10 @@ func TestTwoStoresOfOneName(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ses.close() }()
-	if built, err := ses.index.Built(t.Context(), first.Key); err != nil || built == "" {
+	if built, err := ses.index.Built(t.Context(), first.Key); err != nil || built.Commit == "" {
 		t.Errorf("forgetting one store dropped the other's index: %q, %v", built, err)
 	}
-	if built, err := ses.index.Built(t.Context(), second.Key); err != nil || built != "" {
+	if built, err := ses.index.Built(t.Context(), second.Key); err != nil || built.Commit != "" {
 		t.Errorf("the forgotten store is still indexed at %q, %v", built, err)
 	}
 	if got := body(t, s, "notes:plan"); got != "body of "+first.Key {
@@ -558,7 +559,7 @@ func TestDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := StoreDetails{
-		StoreStatus: StoreStatus{Store: st, ReadOnly: true, SyncTTL: time.Hour},
+		StoreStatus: StoreStatus{Store: st, Kind: testKind.StoreKind, ReadOnly: true, SyncTTL: time.Hour},
 		Config:      &StoreConfig{DefaultPolicy: docformat.PolicyExclusive},
 		Commit:      headOf(t, s, st),
 	}
@@ -566,7 +567,7 @@ func TestDetails(t *testing.T) {
 		t.Errorf("Details = %+v, want %+v", got, want)
 	}
 
-	head := commitDocs(t, s, st, map[string]string{"config.cue": `name: "scratch"
+	head := commitDocs(t, s, st, map[string]string{"config.cue": declared + `name: "scratch"
 driver: "github-api"
 policy: {default: "readonly", paths: notes: "optimistic"}
 fields: {}
@@ -583,7 +584,7 @@ fields: {}
 	}
 
 	for _, tc := range []struct{ content, code, fix string }{
-		{"name: \"scratch\"\nfuture: true\nfields: {}\n", "STORE_CONFIG_INVALID", "kb store config checkout scratch"},
+		{declared + "name: \"scratch\"\nfuture: true\nfields: {}\n", "STORE_CONFIG_INVALID", "kb store config checkout scratch"},
 		{gone, "STORE_CONFIG_MISSING", ""},
 	} {
 		at := commitDocs(t, s, st, map[string]string{"config.cue": tc.content, idA + "-plan.md": tc.code})
@@ -601,9 +602,12 @@ fields: {}
 		if p := wantCode(t, got.ConfigErr, tc.code, 78); !strings.Contains(p.Fix, fix) {
 			t.Errorf("fix = %q, want %q in it", p.Fix, fix)
 		}
-		// Reads never depend on the config.
-		if b := body(t, s, "scratch:plan"); b != tc.code {
-			t.Errorf("body = %q", b)
+		// A read needs the kind alone.
+		if doc, err := s.Get(t.Context(), Input{Text: "scratch:plan"}); tc.content == gone {
+			wantCode(t, err, tc.code, 78)
+			wantCode(t, got.KindErr, tc.code, 78)
+		} else if err != nil || string(doc.Body) != tc.code || got.Kind != testKind.StoreKind || got.KindErr != nil {
+			t.Errorf("Get = %q, %v, of kind %s, %v", doc.Body, err, got.Kind, got.KindErr)
 		}
 		src, err := s.ReadConfig(t.Context(), "scratch")
 		if tc.content == gone {
@@ -798,7 +802,7 @@ func TestForgetStopsAtANewerState(t *testing.T) {
 	}
 	writeNewerState(t, s)
 	lock, err = s.removeStore(t.Context(), ses, st.Key, lock)
-	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "6" || detail(p, "supported_version") != "5" {
+	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "7" || detail(p, "supported_version") != "6" {
 		t.Errorf("details = %v", p.Details)
 	}
 	if lock != nil {

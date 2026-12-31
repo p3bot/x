@@ -2,6 +2,7 @@ package docformat_test
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -10,16 +11,18 @@ import (
 	"github.com/p3bot/x/doc/docformat"
 )
 
+const md = docformat.Extension(".md")
+
 func TestDocumentFilename(t *testing.T) {
-	got, err := docformat.DocumentFilename("sv9qk2m7xp", "store")
+	got, err := md.DocumentFilename("sv9qk2m7xp", "store")
 	if err != nil || got != "sv9qk2m7xp-store.md" {
 		t.Fatalf("DocumentFilename = %q, %v; want sv9qk2m7xp-store.md", got, err)
 	}
-	if _, err := docformat.DocumentFilename("SV9QK2M7XP", "store"); !errors.Is(err, docformat.ErrInvalidID) {
+	if _, err := md.DocumentFilename("SV9QK2M7XP", "store"); !errors.Is(err, docformat.ErrInvalidID) {
 		t.Errorf("bad id: err = %v, want ErrInvalidID", err)
 	}
 	for _, name := range []string{"", "Store", "att-store", "my store"} {
-		_, err := docformat.DocumentFilename("sv9qk2m7xp", name)
+		_, err := md.DocumentFilename("sv9qk2m7xp", name)
 		if _, ok := errors.AsType[*docaddress.NameError](err); !ok {
 			t.Errorf("DocumentFilename(name %q) err = %v, want a *NameError", name, err)
 		}
@@ -98,7 +101,7 @@ func TestClassify(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
-			got := docformat.Classify(tt.path)
+			got := md.Classify(tt.path)
 			if got.Class != tt.want.Class || got.ID != tt.want.ID || got.Name != tt.want.Name ||
 				got.Suggestion != tt.want.Suggestion || !slices.Equal(got.BadSegments, tt.want.BadSegments) {
 				t.Fatalf("Classify(%q) = %+v, want %+v", tt.path, got, tt.want)
@@ -107,13 +110,52 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+// TestClassifyByExtension holds the rules that differ with the extension of the
+// store's kind.
+func TestClassifyByExtension(t *testing.T) {
+	const id = "sv9qk2m7xp"
+	for _, tt := range []struct {
+		ext  docformat.Extension
+		path string
+		want docformat.Classification
+	}{
+		{".sh", id + "-sync.sh", docformat.Classification{Class: docformat.ClassDocument, ID: id, Name: "sync"}},
+		{".sh", id + "-notes.md", docformat.Classification{Class: docformat.ClassInvalid, ID: id, Suggestion: id + "-att-notes.md"}},
+		{".sh", id + "-att-lib.sh", docformat.Classification{Class: docformat.ClassAttachment, ID: id, Name: "lib.sh"}},
+		{".sh", id + "-Bad Name.sh", docformat.Classification{Class: docformat.ClassInvalid, ID: id}},
+		{".sh", "sync.sh", docformat.Classification{Class: docformat.ClassUnregistered}},
+		{".sh", "README.md", docformat.Classification{Class: docformat.ClassOwnerless}},
+		{"", id + "-sync", docformat.Classification{Class: docformat.ClassDocument, ID: id, Name: "sync"}},
+		{"", id + "-sync.sh", docformat.Classification{Class: docformat.ClassInvalid, ID: id, Suggestion: id + "-att-sync.sh"}},
+		{"", id + "-att-lib.sh", docformat.Classification{Class: docformat.ClassAttachment, ID: id, Name: "lib.sh"}},
+		{"", id + "-att-lib", docformat.Classification{Class: docformat.ClassInvalid, ID: id}},
+		{"", id + "-Bad_Name", docformat.Classification{Class: docformat.ClassInvalid, ID: id}},
+		{"", id + "-", docformat.Classification{Class: docformat.ClassInvalid, ID: id}},
+		{"", "tools/sync", docformat.Classification{Class: docformat.ClassUnregistered}},
+		{"", "README.md", docformat.Classification{Class: docformat.ClassOwnerless}},
+		{"", ".gitkeep", docformat.Classification{Class: docformat.ClassOwnerless}},
+		{"", "config.cue", docformat.Classification{Class: docformat.ClassNotContent}},
+		{".cue", "config.cue", docformat.Classification{Class: docformat.ClassNotContent}},
+	} {
+		if got := tt.ext.Classify(tt.path); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("Extension(%q).Classify(%q) = %+v, want %+v", tt.ext, tt.path, got, tt.want)
+		}
+	}
+	if got, err := docformat.Extension("").DocumentFilename(id, "sync"); err != nil || got != id+"-sync" {
+		t.Errorf("DocumentFilename with no extension = %q, %v", got, err)
+	}
+	if md.Stem("a.b.md") != "a.b" || docformat.Extension("").Stem("a") != "a" {
+		t.Error("Stem does not drop the store's own extension alone")
+	}
+}
+
 func TestClassifyRoundTrip(t *testing.T) {
-	doc, _ := docformat.DocumentFilename("hm4tq8wz3k", "cli")
-	if c := docformat.Classify("designs/" + doc); c.Class != docformat.ClassDocument || c.ID != "hm4tq8wz3k" || c.Name != "cli" {
+	doc, _ := md.DocumentFilename("hm4tq8wz3k", "cli")
+	if c := md.Classify("designs/" + doc); c.Class != docformat.ClassDocument || c.ID != "hm4tq8wz3k" || c.Name != "cli" {
 		t.Errorf("Classify(%q) = %+v", doc, c)
 	}
 	att, _ := docformat.AttachmentFilename("hm4tq8wz3k", "notes.md")
-	if c := docformat.Classify(att); c.Class != docformat.ClassAttachment || c.ID != "hm4tq8wz3k" || c.Name != "notes.md" {
+	if c := md.Classify(att); c.Class != docformat.ClassAttachment || c.ID != "hm4tq8wz3k" || c.Name != "notes.md" {
 		t.Errorf("Classify(%q) = %+v", att, c)
 	}
 }
@@ -134,14 +176,19 @@ func FuzzClassify(f *testing.F) {
 		"sv9qk2m7xp-store.md", "sv9qk2m7xp-att-x.png", "sv9qk2m7xp-Diagram.PNG", "a/b/notes.md",
 		"x.png", "config.cue", ".meta/aa/sv9qk2m7xp.cue", "My Notes/sv9qk2m7xp-att-", "",
 	} {
-		f.Add(s)
+		f.Add(s, true)
+		f.Add(s, false)
 	}
-	f.Fuzz(func(t *testing.T, p string) {
-		c := docformat.Classify(p)
+	f.Fuzz(func(t *testing.T, p string, none bool) {
+		x := md
+		if none {
+			x = ""
+		}
+		c := x.Classify(p)
 		base := p[strings.LastIndexByte(p, '/')+1:]
 		switch c.Class {
 		case docformat.ClassDocument:
-			if got, err := docformat.DocumentFilename(c.ID, c.Name); err != nil || got != base {
+			if got, err := x.DocumentFilename(c.ID, c.Name); err != nil || got != base {
 				t.Fatalf("document %q rebuilds as %q, %v", p, got, err)
 			}
 		case docformat.ClassAttachment:
@@ -153,7 +200,7 @@ func FuzzClassify(f *testing.F) {
 				t.Fatalf("invalid %q has id %q", p, c.ID)
 			}
 			if c.Suggestion != "" {
-				if s := docformat.Classify(c.Suggestion); s.Class != docformat.ClassAttachment || s.ID != c.ID {
+				if s := x.Classify(c.Suggestion); s.Class != docformat.ClassAttachment || s.ID != c.ID {
 					t.Fatalf("suggestion %q for %q classifies as %+v", c.Suggestion, p, s)
 				}
 			}

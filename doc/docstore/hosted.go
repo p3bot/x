@@ -152,6 +152,9 @@ func (r repo) configBlob(ctx context.Context, repo Repo, head githost.RefValue) 
 // RegisteredStore is a store that Register made known to this machine.
 type RegisteredStore struct {
 	Store Store
+	// Kind is the store's kind, which need not be the tool's own. It is the zero kind
+	// for an existing store whose kind cannot be read.
+	Kind docformat.StoreKind
 	// Path is its clone.
 	Path string
 	// Existing reports that the repository was already registered, under the
@@ -188,7 +191,13 @@ func (s *Stores) Register(ctx context.Context, address, alias string) (Registere
 	return out, err
 }
 
-func (s *Stores) register(ctx context.Context, address, alias string) (_ RegisteredStore, err error) {
+func (s *Stores) register(ctx context.Context, address, alias string) (out RegisteredStore, err error) {
+	defer func() {
+		if out.Existing && ctx.Err() == nil {
+			// What is wrong with the config of a store already here is for its reads to say.
+			out.Kind, _ = s.kindNow(ctx, out.Store)
+		}
+	}()
 	repo, err := parseRepo(address)
 	if err != nil {
 		return RegisteredStore{}, err
@@ -233,11 +242,12 @@ func (s *Stores) register(ctx context.Context, address, alias string) (_ Registe
 	// Once the clone has moved to its key, this finds nothing.
 	defer func() { err = join(err, os.RemoveAll(dir)) }()
 	started := s.now()
-	name, err := s.cloneStore(ctx, host, repo, dir)
+	cfg, err := s.cloneStore(ctx, host, repo, dir)
 	if err != nil {
 		return RegisteredStore{}, err
 	}
 
+	name := cfg.Name
 	st := Store{Name: name, Alias: alias, Backend: BackendGitHub, Repo: repo}
 	st.Key, err = s.reserveKey(reg, name, func(to string) error { return renameNew(dir, to) })
 	if err != nil {
@@ -259,7 +269,7 @@ func (s *Stores) register(ctx context.Context, address, alias string) (_ Registe
 	if err == nil && held.Key == st.Key {
 		err = s.recordClone(ctx, st, started)
 	}
-	return RegisteredStore{Store: held, Path: s.layout.repoDir(held.Key), Existing: held.Key != st.Key}, err
+	return RegisteredStore{Store: held, Kind: cfg.Kind, Path: s.layout.repoDir(held.Key), Existing: held.Key != st.Key}, err
 }
 
 // recordClone records a new clone of a registered store as its first sync, which
@@ -285,37 +295,45 @@ func renameNew(from, to string) error {
 }
 
 // cloneStore clones repo into the empty directory dir, fetches its config.cue,
-// and returns the name of the store it holds.
-func (s *Stores) cloneStore(ctx context.Context, host *githost.Host, repo Repo, dir string) (string, error) {
+// and returns the config of the store it holds.
+func (s *Stores) cloneStore(ctx context.Context, host *githost.Host, repo Repo, dir string) (docformat.Config, error) {
+	config, err := s.cloneConfig(ctx, host, repo, dir)
+	if err != nil {
+		return docformat.Config{}, err
+	}
+	cfg, err := docformat.DecodeConfig(config)
+	if err != nil {
+		return docformat.Config{}, CodeStoreConfigInvalid.New(fmt.Sprintf("the store config of %s is not valid: %v", repo, err),
+			"ask the user to correct "+configPath+" in "+repo.String()+" with git or on the host").WithCause(err)
+	}
+	return cfg, nil
+}
+
+func (s *Stores) cloneConfig(ctx context.Context, host *githost.Host, repo Repo, dir string) ([]byte, error) {
 	// dir is gone once the register fails, so the fix names where it was.
 	if err := host.Clone(ctx, dir); err != nil {
-		return "", cloneError(repo, s.layout.reposDir(), err)
+		return nil, cloneError(repo, s.layout.reposDir(), err)
 	}
 	r := s.cloneAt(repo, dir)
 	_, head, err := r.branch(ctx)
 	if err != nil {
-		return "", fmt.Errorf("find the head of %s: %w", repo, err)
+		return nil, fmt.Errorf("find the head of %s: %w", repo, err)
 	}
 	blob, err := r.configBlob(ctx, repo, head)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if blob == "" {
-		return "", CodeNoStore.New(fmt.Sprintf("%s holds no document store", repo), s.settings.Vocabulary.noStoreFix(repo))
+		return nil, CodeNoStore.New(fmt.Sprintf("%s holds no document store", repo), s.settings.Vocabulary.noStoreFix(repo))
 	}
 	if err := host.FetchObjects(ctx, dir, []string{blob}); err != nil {
-		return "", cloneError(repo, s.layout.reposDir(), err)
+		return nil, cloneError(repo, s.layout.reposDir(), err)
 	}
 	src, err := r.run(ctx, nil, "cat-file", "blob", blob)
 	if err != nil {
-		return "", fmt.Errorf("read config.cue of %s: %w", repo, err)
+		return nil, fmt.Errorf("read config.cue of %s: %w", repo, err)
 	}
-	cfg, err := docformat.DecodeConfig(src)
-	if err != nil {
-		return "", CodeStoreConfigInvalid.New(fmt.Sprintf("the store config of %s is not valid: %v", repo, err),
-			"ask the user to correct "+configPath+" in "+repo.String()+" with git or on the host").WithCause(err)
-	}
-	return cfg.Name, nil
+	return src, nil
 }
 
 // cloneAt is a clone that no registered store has yet.
@@ -428,7 +446,7 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 	if err != nil {
 		return CreatedStore{}, err
 	}
-	config, err := newConfig(n.Name, n.Alias, n.Schema)
+	config, err := s.newConfig(n.Name, n.Alias, n.Schema)
 	if err != nil {
 		return CreatedStore{}, err
 	}
@@ -466,7 +484,7 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 			err = join(err, s.discardClone(st.Key))
 		}
 	}()
-	out := CreatedStore{Visibility: info.Visibility}
+	out := CreatedStore{Kind: s.kind.StoreKind, Visibility: info.Visibility}
 	started := s.now()
 	first := &firstCommit{
 		branchWriter: &branchWriter{stores: s, st: st, host: host, author: author, cost: &out.Cost},
@@ -494,6 +512,9 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 		return CreatedStore{}, s.errPushed(repo, clashFix, err)
 	}
 	out.Store, out.Path = held, s.layout.repoDir(held.Key)
+	if held.Key != st.Key {
+		out.Kind, _ = s.kindNow(ctx, held)
+	}
 	if err == nil && held.Key == st.Key {
 		err = s.recordClone(ctx, st, started)
 	}

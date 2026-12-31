@@ -1,6 +1,7 @@
 package docstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/filelock"
+	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/doc/docindex"
 )
 
@@ -20,11 +22,37 @@ type session struct {
 	// covered is the stores the operation reads, and nothing else is updated.
 	covered []Store
 	index   *docindex.Index
-	// heads is the commit each covered store is read at, by key.
+	// heads is the commit each covered store is read at, by key, and kinds its kind
+	// there.
 	heads map[string]string
+	kinds map[string]docformat.StoreKind
 	// recovered is set once the index was reset, which an operation does once.
 	recovered bool
 }
+
+// coverage is the stores that an operation reads.
+type coverage struct {
+	pick func(registry) ([]Store, error)
+	rule kindRule
+}
+
+// kindRule is what an operation makes of the kinds of the stores it covers. A
+// store whose kind cannot be read fails under every rule, since its files cannot
+// be told apart.
+type kindRule int
+
+const (
+	// kindAny covers every store.
+	kindAny kindRule = iota
+	// kindRead covers every store but one that defines the tool's own kind
+	// otherwise, which is refused.
+	kindRead
+	// kindOwn is kindRead that leaves out the stores of other kinds.
+	kindOwn
+	// kindNamed is kindRead that refuses the stores of other kinds, as each was
+	// named.
+	kindNamed
+)
 
 // withIndex runs read over an index that serves the stores that cover picks: each
 // hosted one synced first when it is due, and each at its clone's head, or at
@@ -32,18 +60,26 @@ type session struct {
 // rd gathers what each lookup of one operation learns, so that a host found
 // unreachable is asked nothing more; nil is a reading of its own. A damaged
 // index is replaced and read runs again, so read starts from nothing each time.
-func (s *Stores) withIndex(ctx context.Context, rd *reading, cover func(registry) ([]Store, error), read func(*session) error) (err error) {
-	ses, err := s.openSession(ctx, rd, cover)
+func (s *Stores) withIndex(ctx context.Context, rd *reading, cover coverage, read func(*session) error) (err error) {
+	ses, err := s.openSession(ctx, rd, cover.pick)
 	if err != nil {
 		return err
 	}
 	defer func() { err = join(err, ses.close()) }()
+	picked := ses.covered
 	err = ses.recovering(ctx, func() error {
-		for _, st := range ses.covered {
-			if err := ses.serve(ctx, st); err != nil {
+		ses.covered = picked
+		var covered []Store
+		for _, st := range picked {
+			in, err := ses.admit(ctx, st, cover.rule)
+			if err != nil {
 				return err
 			}
+			if in {
+				covered = append(covered, st)
+			}
 		}
+		ses.covered = covered
 		return read(ses)
 	})
 	return join(err, ses.notices(ctx))
@@ -57,7 +93,7 @@ func (s *Stores) openSession(ctx context.Context, rd *reading, cover func(regist
 	if rd == nil {
 		rd = newReading()
 	}
-	ses := &session{stores: s, rd: rd, heads: map[string]string{}}
+	ses := &session{stores: s, rd: rd, heads: map[string]string{}, kinds: map[string]docformat.StoreKind{}}
 	defer func() {
 		if err = join(err, lock.Release()); err != nil {
 			err = join(err, ses.close())
@@ -70,6 +106,53 @@ func (s *Stores) openSession(ctx context.Context, rd *reading, cover func(regist
 		return nil, err
 	}
 	return ses, ses.open(ctx)
+}
+
+// admit serves a store, and reports whether the operation covers it under rule.
+func (ses *session) admit(ctx context.Context, st Store, rule kindRule) (bool, error) {
+	s := ses.stores
+	// A store that is left out is not worth a request to its host, nor a notice
+	// that the host is down.
+	if rule == kindOwn && st.hosted() && !ses.rd.tried[st.Key] {
+		if _, due, err := s.syncDue(ctx, ses.reg, st); err == nil && due {
+			if kind, err := ses.clonedKind(ctx, st); err == nil && s.foreign(kind) {
+				return false, nil
+			}
+		}
+	}
+	if err := ses.serve(ctx, st); err != nil {
+		return false, err
+	}
+	kind := ses.kinds[st.Key]
+	switch {
+	case rule == kindAny:
+		return true, nil
+	case rule == kindNamed:
+		return true, s.refuseKind(st, kind)
+	case rule == kindOwn && s.foreign(kind):
+		return false, nil
+	}
+	return true, s.refuseMismatch(st, kind)
+}
+
+// clonedKind is kindNow, which reads no content for a store whose index is at its
+// clone's head.
+func (ses *session) clonedKind(ctx context.Context, st Store) (kind docformat.StoreKind, err error) {
+	s := ses.stores
+	err = s.withStore(ctx, st.Key, func() error {
+		head, err := s.repo(st).head(ctx)
+		if err != nil {
+			return err
+		}
+		built, err := ses.index.Built(ctx, st.Key)
+		if err == nil && built.Commit == head {
+			kind = built.Store.Kind
+			return nil
+		}
+		kind, err = s.kindAt(ctx, st, head)
+		return err
+	})
+	return kind, err
 }
 
 // serve brings a covered store's partition to where the read serves it, syncing
@@ -90,10 +173,10 @@ func (ses *session) refresh(ctx context.Context, st Store) error {
 		return err
 	}
 	built, builtErr := ses.index.Built(ctx, st.Key)
-	if builtErr != nil || built == "" {
+	if builtErr != nil || built.Commit == "" {
 		return join(err, builtErr)
 	}
-	ses.heads[st.Key] = built
+	ses.heads[st.Key], ses.kinds[st.Key] = built.Commit, built.Store.Kind
 	ses.rd.fail(st.Key, err)
 	ses.rd.mark(st, err)
 	return nil
@@ -212,25 +295,24 @@ func (ses *session) reset(ctx context.Context) (err error) {
 // reads no content, and does not look for what the clone has lost since.
 func (ses *session) update(ctx context.Context, st Store) error {
 	return ses.build(ctx, st, indexBuild{
-		run: ses.index.Update,
-		reads: func(ctx context.Context, r repo, head string) ([]treeFile, error) {
-			if built, err := ses.index.Built(ctx, st.Key); err != nil || built == head {
-				return nil, err
-			}
-			return indexedFiles(ctx, r, head)
-		},
+		run:  ses.index.Update,
+		from: func(ctx context.Context) (docindex.Build, error) { return ses.index.Built(ctx, st.Key) },
 	})
 }
 
 // rebuild is update for a partition to build from nothing.
 func (ses *session) rebuild(ctx context.Context, st Store) error {
-	return ses.build(ctx, st, indexBuild{run: ses.index.Rebuild, reads: indexedFiles})
+	return ses.build(ctx, st, indexBuild{
+		run:  ses.index.Rebuild,
+		from: func(context.Context) (docindex.Build, error) { return docindex.Build{}, nil },
+	})
 }
 
 type indexBuild struct {
 	run func(ctx context.Context, store docindex.Store, head string, src docindex.Source) error
-	// reads returns the files whose content run may read at head.
-	reads func(ctx context.Context, r repo, head string) ([]treeFile, error)
+	// from returns the build that run starts from, or the zero Build. One already
+	// at the head has the kind there, and run then reads no content.
+	from func(ctx context.Context) (docindex.Build, error)
 }
 
 func (ses *session) build(ctx context.Context, st Store, build indexBuild) error {
@@ -253,14 +335,34 @@ func (ses *session) buildHeld(ctx context.Context, st Store, build indexBuild) (
 	if err != nil {
 		return lack{}, err
 	}
-	lacked, err := ses.stores.lacking(ctx, st, func() ([]treeFile, error) { return build.reads(ctx, r, head) })
-	if err != nil || !lacked.none() {
-		return lacked, err
+	from, err := build.from(ctx)
+	if err != nil {
+		return lack{}, err
 	}
-	if err := build.run(ctx, docindex.Store{Key: st.Key, Name: st.Name}, head, source{r}); err != nil {
+	kind := from.Store.Kind
+	if from.Commit != head {
+		// A clone that lost its config.cue fetches it with the files of the kind it
+		// most likely declares, in one batch.
+		lacked, err := ses.stores.lacking(ctx, st, func() ([]treeFile, error) { return r.file(ctx, head, docformat.ConfigFile) })
+		if err == nil && !lacked.none() {
+			likely := cmp.Or(kind, ses.stores.kind.StoreKind)
+			lacked, err = ses.stores.lacking(ctx, st, func() ([]treeFile, error) { return indexedFiles(ctx, r, likely.Extension, head) })
+		}
+		if err != nil || !lacked.none() {
+			return lacked, err
+		}
+		if kind, err = ses.stores.kindAt(ctx, st, head); err != nil {
+			return lack{}, err
+		}
+		lacked, err = ses.stores.lacking(ctx, st, func() ([]treeFile, error) { return indexedFiles(ctx, r, kind.Extension, head) })
+		if err != nil || !lacked.none() {
+			return lacked, err
+		}
+	}
+	if err := build.run(ctx, docindex.Store{Key: st.Key, Name: st.Name, Kind: kind}, head, source{r}); err != nil {
 		return lack{}, ses.stores.indexErr(ctx, err)
 	}
-	ses.heads[st.Key] = head
+	ses.heads[st.Key], ses.kinds[st.Key] = head, kind
 	return lack{}, ses.stores.dropIndexedWrite(ctx, st, head)
 }
 
@@ -272,13 +374,13 @@ func (ses *session) moved(ctx context.Context, key string) (bool, error) {
 	switch {
 	case err != nil:
 		return false, err
-	case built == "":
+	case built.Commit == "":
 		return false, errForgotten(key)
-	case built == ses.heads[key]:
+	case built.Commit == ses.heads[key]:
 		return false, nil
 	}
-	ses.heads[key] = built
-	return true, nil
+	ses.heads[key], ses.kinds[key] = built.Commit, built.Store.Kind
+	return true, ses.stores.refuseMismatch(ses.reg.byKey(key), built.Store.Kind)
 }
 
 // anyMoved is moved for every covered store, and follows each that did.
@@ -301,6 +403,11 @@ func (ses *session) keys() []string {
 		keys[i] = st.Key
 	}
 	return keys
+}
+
+// keysOf is keys for the stores whose kind is, or is not, the tool's own.
+func (ses *session) keysOf(own bool) []string {
+	return slices.DeleteFunc(ses.keys(), func(key string) bool { return ses.stores.foreign(ses.kinds[key]) == own })
 }
 
 // pick returns a cover of the stores the inputs name, each once, or of every

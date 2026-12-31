@@ -45,6 +45,9 @@ func stateMigrations() []migration {
 		// A binary of version 4 looks for rows elsewhere, and so would index every
 		// document without its metadata.
 		func(context.Context, Layout) error { return nil },
+		// Version 6 records the kind of each store in the index. A binary of version 5
+		// takes every document for markdown, and refuses the kind in a config.cue.
+		func(context.Context, Layout) error { return nil },
 	}
 }
 

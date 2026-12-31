@@ -30,7 +30,7 @@ type LockList struct {
 	Notices []Notice
 }
 
-// ListLocks returns every lock of a store, oldest first. Locks are always read
+// ListLocks returns every lock of a store of the tool's own kind, oldest first. Locks are always read
 // from the host, and a lock whose host cannot be reached is an error. Each is
 // matched to its document through the index, as a read finds it. An error after
 // the locks were read carries the LockList with fault.WithResult when it has
@@ -44,17 +44,24 @@ func (s *Stores) ListLocks(ctx context.Context, store string) (LockList, error) 
 	if err != nil {
 		return LockList{}, err
 	}
+	rd := newReading()
+	fail := func(err error) (LockList, error) {
+		out := LockList{Notices: rd.notices}
+		return out, carry(err, out, out.Notices)
+	}
+	if _, err := s.ownStore(ctx, rd, st); err != nil {
+		return fail(err)
+	}
 	_, locks, err := s.hostOf(ctx, nil, st)
 	if err != nil {
-		return LockList{}, err
+		return fail(err)
 	}
 	held, err := locks.List(ctx)
 	if err != nil {
-		return LockList{}, fmt.Errorf("list the locks of store %s: %w", st.AddressName, hostFailure(st, err))
+		return fail(fmt.Errorf("list the locks of store %s: %w", st.AddressName, hostFailure(st, err)))
 	}
 	var out LockList
-	rd := newReading()
-	err = s.withIndex(ctx, rd, s.pick(store), func(ses *session) error {
+	err = s.withIndex(ctx, rd, coverage{s.pick(store), kindNamed}, func(ses *session) error {
 		out.Locks = nil
 		for _, info := range held {
 			lock := Lock{Store: st, Info: info}
@@ -92,7 +99,7 @@ type LockState struct {
 
 // GetLock reads the lock of the document that in names, from its store's host.
 // A full id that names no document, but a lock in a registered store, is that
-// lock. An error carries the LockState with fault.WithResult when it has
+// lock, or WRONG_KIND when the store is of another kind. An error carries the LockState with fault.WithResult when it has
 // notices.
 func (s *Stores) GetLock(ctx context.Context, in Input) (LockState, error) {
 	found, err := s.findLock(ctx, in, AcceptFind)
@@ -203,6 +210,13 @@ func (s *Stores) lockByID(ctx context.Context, rd *reading, id string, missing e
 		if err != nil {
 			unread = join(unread, fmt.Errorf("store %s: %w", st.AddressName, err))
 		} else if out.Lock != nil {
+			kind, err := s.ownStore(ctx, rd, st)
+			if hasCode(err, CodeWrongKind) {
+				err = s.errWrongKind(OtherKind{Store: st, Kind: kind.Name, ID: id})
+			}
+			if err != nil {
+				return foundLock{}, err
+			}
 			return out, nil
 		}
 	}

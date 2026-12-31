@@ -4,6 +4,13 @@
 // edited. A store is the .docstore/ directory of one bare repository, and every
 // read comes from git objects at a recorded commit, never from a working tree.
 //
+// A store holds text documents of one kind, which its config.cue declares: a
+// name, the extension of their files, and the syntax of their text. Every rule
+// about a file, a title, or the index follows from the store's own kind. A tool
+// gives the Kind it works with, and reads and changes the documents of stores of
+// that kind alone: a document of another is refused as WRONG_KIND, never as not
+// found. Links between documents cross kinds, as does the management of stores.
+//
 // A checkout is one edit session: a copy of a document and its attachments
 // under the agent root, with a record of the commit it was made from and, under
 // an exclusive policy, of its lock. Checkin writes it back in one commit and
@@ -39,6 +46,8 @@ import (
 type Options struct {
 	Layout   Layout
 	Settings Settings
+	// Kind is the kind of store the tool works with. It is required.
+	Kind Kind
 	// Git is the process state git runs with. Its zero value finds no git.
 	Git gitcli.Env
 	// GitHost is the process state hosted stores are reached with: the token,
@@ -70,6 +79,7 @@ type Options struct {
 type Stores struct {
 	layout   Layout
 	settings Settings
+	kind     Kind
 	env      gitcli.Env
 	git      *gitcli.Git
 	trace    githost.Trace
@@ -103,6 +113,12 @@ func New(opts Options) (*Stores, error) {
 	if err := opts.Layout.validate(); err != nil {
 		return nil, err
 	}
+	if opts.Kind.Name == "" {
+		return nil, errNoKind
+	}
+	if err := opts.Kind.Check(); err != nil {
+		return nil, fmt.Errorf("docstore: the kind of the tool's stores: %w", err)
+	}
 	if opts.PID < 0 {
 		return nil, fmt.Errorf("docstore: process id %d is negative", opts.PID)
 	}
@@ -113,6 +129,7 @@ func New(opts Options) (*Stores, error) {
 	s := &Stores{
 		layout:     opts.Layout,
 		settings:   opts.Settings,
+		kind:       opts.Kind,
 		env:        opts.Git,
 		git:        git,
 		trace:      opts.Trace,

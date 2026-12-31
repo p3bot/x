@@ -49,7 +49,7 @@ func (s *Stores) Order(ctx context.Context, in Input, p Place) (Written, error) 
 			}, nil
 		},
 		reads: func(at site, d placed) ([]treeFile, error) {
-			rows, err := at.tree.rowsIn(d.dir, d.id)
+			rows, err := at.tree.rowsIn(at.cfg.Kind.Extension, d.dir, d.id)
 			return slices.Collect(maps.Values(rows)), err
 		},
 	})
@@ -67,7 +67,7 @@ func (s *Stores) resolvePlace(ctx context.Context, rd *reading, p Place) (resolv
 	case RankFirst, RankLast:
 		return resolvedPlace{rank: p.Rank}, nil
 	case RankBefore, RankAfter:
-		target, err := s.reference(ctx, rd, p.Target)
+		target, err := s.reference(ctx, rd, p.Target, AcceptExact)
 		return resolvedPlace{rank: p.Rank, target: target}, err
 	}
 	return resolvedPlace{}, fmt.Errorf("docstore: unknown rank %d", p.Rank)
@@ -76,7 +76,7 @@ func (s *Stores) resolvePlace(ctx context.Context, rd *reading, p Place) (resolv
 // setOrder gives row the order key that lists d at p. A key that already does is
 // kept.
 func (s *Stores) setOrder(ctx context.Context, at site, d placed, p resolvedPlace, row docformat.Row) error {
-	keys, err := s.repo(at.st).orderKeys(ctx, at.tree, d.dir, d.id)
+	keys, err := s.repo(at.st).orderKeys(ctx, at.tree, at.cfg.Kind.Extension, d.dir, d.id)
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func (s *Stores) targetKey(at site, d placed, target Document, keys orderKeys) (
 		return "", invalidArgument(fmt.Sprintf("%s cannot be ordered beside itself", label), "name another document of its directory")
 	}
 	if target.Store.Key == at.st.Key {
-		file, held := at.tree.document(target.ID, target.Path)
+		file, held := at.tree.document(at.cfg.Kind.Extension, target.ID, target.Path)
 		if !held {
 			return "", fault.CodeNotFound.New(fmt.Sprintf("%s was deleted while the command ran", label), s.settings.Vocabulary.findFix())
 		}
@@ -137,8 +137,8 @@ type orderKeys map[string]string
 
 // orderKeys reads the keys of the documents in dir, "" for the top, but for the
 // one with the id except. A row that does not decode has none.
-func (r repo) orderKeys(ctx context.Context, t tree, dir, except string) (orderKeys, error) {
-	rows, err := t.rowsIn(dir, except)
+func (r repo) orderKeys(ctx context.Context, t tree, ext docformat.Extension, dir, except string) (orderKeys, error) {
+	rows, err := t.rowsIn(ext, dir, except)
 	if err != nil {
 		return nil, err
 	}
@@ -159,12 +159,12 @@ func (r repo) orderKeys(ctx context.Context, t tree, dir, except string) (orderK
 	return keys, nil
 }
 
-// rowsIn returns the rows of the documents in dir, by id, but for the one with
-// the id except.
-func (t tree) rowsIn(dir, except string) (fileSet, error) {
+// rowsIn returns the rows of the documents in dir, which have the extension ext,
+// by id, but for the one with the id except.
+func (t tree) rowsIn(ext docformat.Extension, dir, except string) (fileSet, error) {
 	rows := fileSet{}
 	for p := range t {
-		c := docformat.Classify(p)
+		c := ext.Classify(p)
 		if c.Class != docformat.ClassDocument || storeDir(p) != dir || c.ID == except {
 			continue
 		}
@@ -282,8 +282,10 @@ func (s *Stores) checkAliasesFree(ctx context.Context, rd *reading, doc Document
 		return nil
 	}
 	var stores []Store
-	err := s.withIndex(ctx, rd, s.pick(), func(ses *session) error {
+	kinds := map[string]docformat.StoreKind{}
+	err := s.withIndex(ctx, rd, coverage{s.pick(), kindRead}, func(ses *session) error {
 		stores = ses.covered
+		maps.Copy(kinds, ses.kinds)
 		for _, alias := range aliases {
 			named, err := ses.namedBy(ctx, alias)
 			if err != nil {
@@ -305,7 +307,7 @@ func (s *Stores) checkAliasesFree(ctx context.Context, rd *reading, doc Document
 		return err
 	}
 	for _, st := range stores {
-		if err := s.checkAliasesUnstaged(ctx, st, doc, aliases); err != nil {
+		if err := s.checkAliasesUnstaged(ctx, st, kinds[st.Key], doc, aliases); err != nil {
 			return err
 		}
 	}
@@ -322,7 +324,7 @@ func (ses *session) namedBy(ctx context.Context, text string) ([]Document, error
 	if err != nil {
 		return nil, err
 	}
-	fresh, err := ses.stores.newDocument(ses.covered, text)
+	fresh, err := ses.newDocument(ses.keys(), text)
 	if err != nil {
 		return nil, err
 	}
@@ -333,8 +335,8 @@ func (ses *session) namedBy(ctx context.Context, text string) ([]Document, error
 }
 
 // checkAliasesUnstaged is CONFLICT when the live checkout of another document of
-// st than doc would add one of the aliases.
-func (s *Stores) checkAliasesUnstaged(ctx context.Context, st Store, doc Document, aliases []string) error {
+// st, of kind, than doc would add one of the aliases.
+func (s *Stores) checkAliasesUnstaged(ctx context.Context, st Store, kind docformat.StoreKind, doc Document, aliases []string) error {
 	type holder struct {
 		rec   record
 		alias string
@@ -382,8 +384,12 @@ func (s *Stores) checkAliasesUnstaged(ctx context.Context, st Store, doc Documen
 			continue
 		}
 		v, file := s.settings.Vocabulary, s.live(st, h.rec).Path
+		settle := command(v.Checkin, "check it in", arg(file)) + " or " + command(v.Discard, "discard it", arg(file))
+		if s.foreign(kind) {
+			settle = "end it with " + v.toolFor(kind.Name)
+		}
 		return fault.CodeConflict.New(fmt.Sprintf("%q is staged as an alias of %s, in its checkout on this machine", h.alias, subjectLabel(st, h.rec)),
-			"use another alias, or settle that checkout first: "+command(v.Checkin, "check it in", arg(file))+" or "+command(v.Discard, "discard it", arg(file))).
+			"use another alias, or settle that checkout first: "+settle).
 			WithDetails([2]string{"checkout_path", file})
 	}
 	return nil

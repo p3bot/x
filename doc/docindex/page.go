@@ -171,12 +171,12 @@ func (x *Index) List(ctx context.Context, q ListQuery) (page Page[Entry], err er
 			return err
 		}
 		ordered := slices.Clone(stores)
-		slices.SortFunc(ordered, func(a, b coveredStore) int {
-			return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Key, b.Key))
+		slices.SortFunc(ordered, func(a, b Build) int {
+			return cmp.Or(strings.Compare(a.Store.Name, b.Store.Name), strings.Compare(a.Store.Key, b.Store.Key))
 		})
 		var all []listed
 		for _, s := range ordered {
-			entries, err := listStore(ctx, tx, Store{Key: s.Key, Name: s.Name}, q.Dir, q.Recursive)
+			entries, err := listStore(ctx, tx, s.Store, q.Dir, q.Recursive)
 			if err != nil {
 				return err
 			}
@@ -255,22 +255,20 @@ ORDER BY replace(d.dir, '/', char(1)), coalesce(r.order_key, '') = '', coalesce(
 	return out, nil
 }
 
-// coveredStore is one store a query covers, at the build a cursor is bound to.
-type coveredStore struct{ Key, Name, Built string }
-
-// coverage returns the distinct keys, sorted, with what the index holds for
-// each, and the keys as a json_each parameter.
-func coverage(ctx context.Context, tx *sql.Tx, keys []string) ([]coveredStore, string, error) {
+// coverage returns the build of each distinct key, sorted by key, to which a
+// cursor is bound, and the keys as a json_each parameter.
+func coverage(ctx context.Context, tx *sql.Tx, keys []string) ([]Build, string, error) {
 	keys = slices.Clone(keys)
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	out := make([]coveredStore, len(keys))
+	out := make([]Build, len(keys))
 	for i, key := range keys {
-		p, err := readPartition(ctx, tx, key)
+		b, err := readBuild(ctx, tx, key)
 		if err != nil {
 			return nil, "", err
 		}
-		out[i] = coveredStore{Key: key, Name: p.name, Built: p.built}
+		b.Store.Key = key
+		out[i] = b
 	}
 	list, err := jsonList(keys)
 	return out, list, err
@@ -282,7 +280,7 @@ type binding struct {
 	Words     []string
 	Dir       string
 	Recursive bool
-	Stores    []coveredStore
+	Stores    []Build
 	// Order is a search's orderSum. A listing's order follows from the builds.
 	Order []byte
 }

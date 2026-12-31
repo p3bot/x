@@ -296,19 +296,29 @@ func syntaxProblems(err error) []Problem {
 // keep their declaration order. Anything that would make CUE evaluate rather
 // than read, and a key declared twice in one struct, is a problem.
 func parseData(file string, src []byte) ([]Field, error) {
+	fields, ps, err := parseFields(file, src)
+	if err != nil {
+		return nil, err
+	}
+	if len(ps) > 0 {
+		return nil, &DecodeError{File: file, Problems: ps}
+	}
+	return fields, nil
+}
+
+// parseFields is parseData for a caller that can use the good fields of a file
+// beside the problems of the rest. Its error is only that src is not CUE.
+func parseFields(file string, src []byte) ([]Field, problems, error) {
 	f, err := parser.ParseFile(file, src)
 	if err != nil {
-		return nil, &DecodeError{File: file, Problems: syntaxProblems(err)}
+		return nil, nil, &DecodeError{File: file, Problems: syntaxProblems(err)}
 	}
 	var ps problems
 	if f.PackageName() != "" {
 		ps.add("", "a package clause is not allowed")
 	}
 	fields := parseDecls(&ps, "", f.Decls)
-	if len(ps) > 0 {
-		return nil, &DecodeError{File: file, Problems: ps}
-	}
-	return fields, nil
+	return fields, ps, nil
 }
 
 func parseDecls(ps *problems, path string, decls []ast.Decl) []Field {

@@ -25,14 +25,21 @@ var (
 	// CodeAgentRootUnwritable: this user cannot write where checkouts, or the
 	// files copied out for reading, are kept.
 	CodeAgentRootUnwritable = fault.MustDomain("AGENT_ROOT_UNWRITABLE", fault.ExitConfig)
+	// CodeWrongKind: a store, a document, or a lock is of another kind than the
+	// tool's. Its cause is a *WrongKindError.
+	CodeWrongKind = fault.MustDomain("WRONG_KIND", fault.ExitUsage)
+	// CodeKindMismatch: a store's kind has the name of the tool's own and another
+	// extension or syntax. No operation on its documents is served.
+	CodeKindMismatch = fault.MustDomain("KIND_MISMATCH", fault.ExitConfig)
 	// CodeStoreUnreadable: git cannot read the store's repository on this
 	// machine, or its content is in neither that nor its host's. No read that
 	// covers the store is served.
 	CodeStoreUnreadable = fault.MustDomain("STORE_UNREADABLE", fault.ExitConfig)
-	// CodeStoreConfigMissing: the store has no config.cue. Reads are served.
+	// CodeStoreConfigMissing: the store has no config.cue, so its kind is not
+	// known, and no operation on its documents is served.
 	CodeStoreConfigMissing = fault.MustDomain("STORE_CONFIG_MISSING", fault.ExitConfig)
 	// CodeStoreConfigInvalid: the store's config.cue does not decode, or is
-	// newer than this module. Reads are served.
+	// newer than this module. Reads are served while its kind can be read.
 	CodeStoreConfigInvalid = fault.MustDomain("STORE_CONFIG_INVALID", fault.ExitConfig)
 	// CodeConfigRejected: a checked-out config.cue is not valid, so its checkin
 	// is refused. The store's committed config is unaffected, and the checkout

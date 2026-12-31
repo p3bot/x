@@ -72,7 +72,7 @@ func TestReadFollowsAMovedRepository(t *testing.T) {
 	wantOrigin(t, s, st.Key, moved)
 
 	// Another repository takes the old address, and the store follows its own.
-	b.host.add(t, "team", "repo", map[string]string{configPath: "name: \"team\"\nfields: {}\n"})
+	b.host.add(t, "team", "repo", map[string]string{configPath: declared + "name: \"team\"\nfields: {}\n"})
 	st = entryOf(t, s, st.Key)
 	hostCommit(t, b, st, map[string]string{idB + "-new.md": "new\n"})
 	clock.add(DefaultSyncTTL)
@@ -261,8 +261,8 @@ func TestRegistryOfVersionTwoGainsTheIDAtTheNextSync(t *testing.T) {
 	if got := body(t, s, idA); got != "plan\n" {
 		t.Errorf("body = %q", got)
 	}
-	if v, err := s.stateVersion(t.Context()); err != nil || v != 5 {
-		t.Errorf("state version = %d, %v; want 5", v, err)
+	if v, err := s.stateVersion(t.Context()); err != nil || v != 6 {
+		t.Errorf("state version = %d, %v; want 6", v, err)
 	}
 	if e := entryOf(t, s, st.Key); e.Repo.ID != "" {
 		t.Errorf("entry = %+v before a sync", e.Repo)

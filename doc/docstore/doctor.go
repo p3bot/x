@@ -113,7 +113,11 @@ type CheckResult struct {
 
 // StoreHealth is the problems of one store.
 type StoreHealth struct {
-	Store   Store
+	Store Store
+	// Kind is the store's kind, or the zero kind when it could not be read. A fix in
+	// a store of another kind than the tool's names no command of the tool on its
+	// documents, and points to the tool for the kind.
+	Kind    docformat.StoreKind
 	Results []CheckResult
 }
 
@@ -233,7 +237,7 @@ func (d *doctor) run(ctx context.Context) Health {
 		unjudged += skipped
 		results = append(dirs, results...)
 		results = append(results, storeAliases[e.st.Key]...)
-		h.Stores = append(h.Stores, StoreHealth{Store: e.st, Results: results})
+		h.Stores = append(h.Stores, StoreHealth{Store: e.st, Kind: e.kind, Results: results})
 	}
 	h.Machine = append(h.Machine, d.unjudgedRelations(unjudged)...)
 	return h
@@ -386,9 +390,16 @@ func (d *doctor) examine(ctx context.Context, reg registry) {
 type exam struct {
 	st       Store
 	settings StoreSettings
-	// view is nil when the store's documents were not read.
+	// kind is the store's kind, or the zero kind when it was not read.
+	kind docformat.StoreKind
+	// view is nil when the store's documents were not read, or cannot be told apart
+	// because its kind cannot be read.
 	view *view
-	// unread is why not, or nil when git is unavailable.
+	// irregular is the entries that are not regular files, which are in no other
+	// part of the view, and need no kind to be told.
+	irregular []treeFile
+	// unread is why the content was not read, or nil when git is unavailable or the
+	// kind is why.
 	unread error
 	// configErr is STORE_CONFIG_MISSING or STORE_CONFIG_INVALID, or nil.
 	configErr error
@@ -447,7 +458,7 @@ func (d *doctor) read(ctx context.Context, e *exam) {
 		if err != nil {
 			e.unread = err
 		} else {
-			e.view, e.configErr, e.unread = d.readView(ctx, e.st, head, e.partial)
+			e.unread = d.readView(ctx, e, head)
 			// Without a head, git may have found another repository in the
 			// directories above, whose locks say nothing of this store's.
 			listed = d.readLocks(ctx, e, recs)
@@ -495,13 +506,20 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 	if e.configErr != nil {
 		out = append(out, d.badConfig(e))
 	}
+	if e.kind.Name != "" {
+		if err := d.stores.refuseMismatch(e.st, e.kind); err != nil {
+			out = append(out, fromError(name, err))
+		}
+	}
+	if !e.partial {
+		out = append(out, d.checkIrregular(e)...)
+	}
 	if e.view != nil {
 		// It judges paths alone, so a clone that lacks content does not stop it.
 		out = append(out, d.checkMisplacedRows(e)...)
 	}
 	if e.view != nil && !e.partial {
 		out = append(out, d.checkFiles(e)...)
-		out = append(out, d.checkIrregular(e)...)
 		out = append(out, d.checkOwnerlessRows(e)...)
 		out = append(out, d.checkNames(e)...)
 		out = append(out, d.checkRows(e)...)
@@ -570,6 +588,23 @@ func (d *doctor) obstacles(e *exam, file string) []string {
 		}
 	}
 	return out
+}
+
+// foreign reports a store known to be of another kind than the tool's own, which
+// one whose kind cannot be read is not.
+func (d *doctor) foreign(e *exam) bool { return e.kind.Name != "" && d.stores.foreign(e.kind) }
+
+// onDocuments is fix, which names commands of the running tool on the documents of
+// a store, as it is for a store whose documents the tool may not serve. The checks
+// of the tool for another kind have the commands of that tool.
+func (d *doctor) onDocuments(e *exam, fix string) string {
+	switch {
+	case d.foreign(e):
+		return "run the checks of " + d.vocab.toolFor(e.kind.Name) + ", which give the exact commands"
+	case d.stores.refuseMismatch(e.st, e.kind) != nil:
+		return steps(d.stores.mismatchFix(e.st), fix)
+	}
+	return fix
 }
 
 // steps joins what to do, in order.

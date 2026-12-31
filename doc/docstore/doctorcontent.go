@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -19,12 +20,11 @@ import (
 
 // view is the content of a store at one head.
 type view struct {
+	// ext is the extension of the store's documents.
+	ext docformat.Extension
 	// files is every content file, by path, and docs those that are documents,
 	// unregistered ones included.
 	files, docs []viewFile
-	// irregular is the entries that are not regular files, which are in none of
-	// the others.
-	irregular []treeFile
 	// ownerlessRows is the paths of the rows whose id no document has.
 	ownerlessRows []string
 	// misplacedRows is the rows that are not where their id puts them, by id, but
@@ -61,12 +61,17 @@ type located struct {
 	viewFile
 }
 
-// readView reads a store's content at head. configErr says why view.cfg is nil.
-func (d *doctor) readView(ctx context.Context, st Store, head string, partial bool) (v *view, configErr, err error) {
-	s := d.stores
+// readView reads the content of e's store at head into e: its kind, its view, and
+// configErr, which says why the view's cfg is nil. A store whose kind cannot be
+// read has no view, and the zero kind.
+func (d *doctor) readView(ctx context.Context, e *exam, head string) error {
+	s, st := d.stores, e.st
 	r := s.repo(st)
-	v = &view{addresses: map[string]int{}, rows: map[string]viewRow{}}
+	v := &view{addresses: map[string]int{}, rows: map[string]viewRow{}}
 	src, err := s.config(ctx, st, head)
+	if err == nil {
+		e.kind, err = s.decodeKind(st, src)
+	}
 	if err == nil {
 		var cfg docformat.Config
 		if cfg, err = s.decodeConfig(st, src); err == nil {
@@ -74,16 +79,17 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 		}
 	}
 	if configUnusable(err) {
-		configErr = err
+		e.configErr = err
 	} else if err != nil {
-		return nil, nil, err
+		return err
 	}
+	v.ext = e.kind.Extension
 	entries, err := r.entries(ctx, head)
 	if err != nil {
-		return nil, nil, fmt.Errorf("store %s: %w", st.AddressName, err)
+		return fmt.Errorf("store %s: %w", st.AddressName, err)
 	}
-	var t tree
-	t, v.irregular = splitRegular(entries)
+	t, irregular := splitRegular(entries)
+	e.irregular = irregular
 	// A clone of a hosted store may lack a blob until something reads it. In a
 	// local store one that is missing is lost.
 	if st.Backend == BackendLocal {
@@ -92,18 +98,21 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 			blobs = append(blobs, f.blob)
 		}
 		if _, err := r.blobSizes(ctx, blobs); err != nil {
-			return nil, nil, fmt.Errorf("store %s: %w", st.AddressName, err)
+			return fmt.Errorf("store %s: %w", st.AddressName, err)
 		}
+	}
+	if e.kind.Name == "" {
+		return nil
 	}
 	rows := fileSet{}
 	// A partial view's rows are not read, as the clone lacks some.
-	if !partial {
+	if !e.partial {
 		if rows, err = rowFiles(t); err != nil {
-			return nil, nil, err
+			return err
 		}
 	}
 	for _, p := range sortedKeys(t) {
-		f := viewFile{Classification: docformat.Classify(p), path: p}
+		f := viewFile{Classification: v.ext.Classify(p), path: p}
 		switch f.Class {
 		case docformat.ClassNotContent:
 			continue
@@ -132,9 +141,10 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 			delete(v.misplacedRows, id)
 		}
 	}
+	maps.DeleteFunc(rows, func(id string, _ treeFile) bool { return !owned[id] })
 	contents, err := r.contents(ctx, rows)
 	if err != nil {
-		return nil, nil, fmt.Errorf("store %s: %w", st.AddressName, err)
+		return fmt.Errorf("store %s: %w", st.AddressName, err)
 	}
 	var schema docformat.Schema
 	if v.cfg != nil {
@@ -147,24 +157,26 @@ func (d *doctor) readView(ctx context.Context, st Store, head string, partial bo
 		}
 		v.rows[id] = row
 	}
-	return v, configErr, nil
+	e.view = v
+	return nil
 }
 
-// rowFiles returns the row of each document in t, by the document's id. A
-// document without one has none.
+// rowFiles returns the row of each file in t that can be a document, by its id. It
+// asks nothing of the store's kind, which a hosted clone may still have to fetch,
+// so a file whose name is not valid counts too.
 func rowFiles(t tree) (fileSet, error) {
 	rows := fileSet{}
 	for p := range t {
-		c := docformat.Classify(p)
-		if c.Class != docformat.ClassDocument {
+		id := idOf(p)
+		if id == "" || isAttachment(p) {
 			continue
 		}
-		file, err := docformat.RowPath(c.ID)
+		file, err := docformat.RowPath(id)
 		if err != nil {
 			return nil, fmt.Errorf("docstore: %w", err)
 		}
 		if row, held := t[file]; held {
-			rows[c.ID] = row
+			rows[id] = row
 		}
 	}
 	return rows, nil
@@ -284,12 +296,12 @@ func (d *doctor) checkFiles(e *exam) []CheckResult {
 		switch f.Class {
 		case docformat.ClassUnregistered:
 			out = append(out, warning(CodeUnregistered.String(), e.label(f),
-				"the document was added outside the store's tools and has no id", d.registerFix(e, f)))
+				"the document was added outside the store's tools and has no id", d.onDocuments(e, d.registerFix(e, f))))
 		case docformat.ClassOwnerless:
 			out = append(out, warning(CheckOwnerlessFile, e.subject(f.path), "the file belongs to no document",
 				"ask the user to remove it, or to rename it to an attachment of its document, "+expectedAttachment("<id>", base)+", "+git))
 		case docformat.ClassInvalid:
-			name := cmp.Or(f.Suggestion, f.ID+"-<name>.md for a document or "+expectedAttachment(f.ID)+" for an attachment")
+			name := cmp.Or(f.Suggestion, f.ID+"-<name>"+string(e.view.ext)+" for a document or "+expectedAttachment(f.ID)+" for an attachment")
 			out = append(out, warning(CodeInvalidFilename.String(), e.subject(f.path),
 				"the filename starts with an id, but is neither a document's nor an attachment's",
 				"ask the user to rename it "+git+", to "+name))
@@ -318,9 +330,9 @@ func (d *doctor) checkFiles(e *exam) []CheckResult {
 // a dot-directory that the store does not use, where any file is ignored.
 func (d *doctor) checkIrregular(e *exam) []CheckResult {
 	var out []CheckResult
-	for _, f := range e.view.irregular {
+	for _, f := range e.irregular {
 		used := f.path == docformat.ConfigFile || strings.HasPrefix(f.path, docformat.MetaDir+"/")
-		if !used && docformat.Classify(f.path).Class == docformat.ClassNotContent {
+		if !used && e.kind.Extension.Classify(f.path).Class == docformat.ClassNotContent {
 			continue
 		}
 		kind := "not a regular file"
@@ -381,7 +393,7 @@ func (d *doctor) checkMisplacedRows(e *exam) []CheckResult {
 // the store has. others is what else the user may choose.
 func (d *doctor) ownerlessFix(e *exam, id, what string, others ...string) string {
 	// Removing the file would lose a part of a document that is only misnamed.
-	if p := e.view.likelyDocument(id); p != "" {
+	if p := e.likelyDocument(id); p != "" {
 		return "correct " + e.subject(p) + " first, which may be its document, as its own result says, then run the checks again"
 	}
 	choices := append([]string{
@@ -394,19 +406,19 @@ func (d *doctor) ownerlessFix(e *exam, id, what string, others ...string) string
 // likelyDocument returns the path of an entry that may be meant as the document
 // of id, which has none: its name is not valid, or it is not a regular file. It
 // is "" when there is none.
-func (v *view) likelyDocument(id string) string {
+func (e *exam) likelyDocument(id string) string {
 	// An invalid name with no suggestion may be a document's: one is only ever
 	// suggested for an attachment.
 	meant := func(c docformat.Classification) bool {
 		return c.ID == id && (c.Class == docformat.ClassDocument || c.Class == docformat.ClassInvalid && c.Suggestion == "")
 	}
-	for _, f := range v.files {
+	for _, f := range e.view.files {
 		if meant(f.Classification) {
 			return f.path
 		}
 	}
-	for _, f := range v.irregular {
-		if meant(docformat.Classify(f.path)) {
+	for _, f := range e.irregular {
+		if meant(e.view.ext.Classify(f.path)) {
 			return f.path
 		}
 	}
@@ -450,10 +462,10 @@ func (d *doctor) registerFix(e *exam, f viewFile) string {
 		save = kept
 		todo = append(todo, staged.apply("the saved edit", "the new copy"))
 	}
-	stem := strings.TrimSuffix(path.Base(f.path), ".md")
+	stem := e.view.ext.Stem(path.Base(f.path))
 	badName := docaddress.CheckName(stem) != nil
 	if badName {
-		todo = append(todo, "rename the file in the checkout to "+expectedDocument("<id>", stem)+", with the id that the checkout gave it")
+		todo = append(todo, "rename the file in the checkout to "+expectedName("<id>", stem, e.view.ext)+", with the id that the checkout gave it")
 	}
 	const gives = ", which gives it an id even with no edit"
 	todo = append(todo, command(d.vocab.Checkin, "check it in", choice("<path>"))+gives)
@@ -467,7 +479,7 @@ func (d *doctor) registerFix(e *exam, f viewFile) string {
 	}
 	var keep []string
 	if badName {
-		keep = append(keep, "rename the file in the checkout to "+expectedDocument(c.rec.ID, stem))
+		keep = append(keep, "rename the file in the checkout to "+expectedDocument(c.rec, stem))
 	}
 	keep = append(keep, command(d.vocab.Checkin, "check it in", arg(file))+gives)
 	return steps(append(d.obstacles(e, f.path), ifHeld(e.label(f), file, steps(keep...)))...)
@@ -488,7 +500,7 @@ func (d *doctor) checkNames(e *exam) []CheckResult {
 	named := map[place][]viewFile{}
 	var order []place
 	for _, f := range e.view.docs {
-		at := place{path.Dir(f.path), cmp.Or(f.Name, strings.TrimSuffix(path.Base(f.path), ".md"))}
+		at := place{path.Dir(f.path), e.view.name(f)}
 		if named[at] = append(named[at], f); len(named[at]) == 2 {
 			order = append(order, at)
 		}
@@ -501,7 +513,7 @@ func (d *doctor) checkNames(e *exam) []CheckResult {
 		}
 		out = append(out, warning(CodeNameTaken.String(), e.label(files[0]),
 			"several documents in one directory have the name "+shown(at.name)+": "+strings.Join(held, ", "),
-			d.sharedNameFix(e, files)))
+			d.onDocuments(e, d.sharedNameFix(e, files))))
 	}
 	return out
 }
@@ -517,16 +529,15 @@ func (e *exam) sharesName(f viewFile) bool {
 	}
 	n := 0
 	for _, o := range e.view.docs {
-		if path.Dir(o.path) == path.Dir(f.path) && docName(o) == docName(f) {
+		if path.Dir(o.path) == path.Dir(f.path) && e.view.name(o) == e.view.name(f) {
 			n++
 		}
 	}
 	return n > 1
 }
 
-func docName(f viewFile) string {
-	return cmp.Or(f.Name, strings.TrimSuffix(path.Base(f.path), ".md"))
-}
+// name is a document's name, or of one with no id, what stands for it in its file's.
+func (v *view) name(f viewFile) string { return cmp.Or(f.Name, v.ext.Stem(path.Base(f.path))) }
 
 // sharesNameAt is sharesName for the document at file, when the view holds one.
 func (e *exam) sharesNameAt(file string) bool {
@@ -547,7 +558,7 @@ func (e *exam) takenName(dir, name, id string) bool {
 			continue
 		}
 		if f.Class == docformat.ClassDocument && f.Name == name && f.ID != id ||
-			f.Class == docformat.ClassUnregistered && path.Base(f.path) == name+".md" {
+			f.Class == docformat.ClassUnregistered && e.view.name(f) == name {
 			return true
 		}
 	}
@@ -885,11 +896,15 @@ func (d *doctor) checkAliases() (machine []CheckResult, stores map[string][]Chec
 	return machine, stores
 }
 
-// rowsOf says where each document's row is changed.
+// rowsOf says where each document's row is changed, and which tool serves one of
+// another kind.
 func (d *doctor) rowsOf(docs []located) string {
 	out := make([]string, len(docs))
 	for i, c := range docs {
 		out[i] = c.e.label(c.viewFile) + " in " + c.e.view.rows[c.ID].path + " " + d.byGit(c.e)
+		if d.foreign(c.e) {
+			out[i] += " (a document of kind " + c.e.kind.Name + ", which belongs to " + d.vocab.toolFor(c.e.kind.Name) + ")"
+		}
 	}
 	return strings.Join(out, "; ")
 }
@@ -907,7 +922,7 @@ func (d *doctor) copiesFix(copies []located) string {
 		if h := c.e.holder(c.ID, c.path); h != nil {
 			remove = d.removeHeld(c, h.rec, remove)
 		}
-		fix += "; for " + at + ", " + steps(append(d.obstacles(c.e, c.path), remove)...)
+		fix += "; for " + at + ", " + d.onDocuments(c.e, steps(append(d.obstacles(c.e, c.path), remove)...))
 	}
 	return fix
 }
@@ -954,7 +969,7 @@ func (d *doctor) checkRows(e *exam) []CheckResult {
 			}
 			order := d.orderLast(label) + ", which writes its row"
 			out = append(out, warning(CheckRowMissing, e.label(f), "the document has an id but no metadata row",
-				steps(append(first, d.staged(e, f, order))...)))
+				d.onDocuments(e, steps(append(first, d.staged(e, f, order))...))))
 		case row.err != nil:
 			out = append(out, warning(code, e.label(f), fmt.Sprintf("the document's metadata cannot be read: %v", row.err),
 				"ask the user to correct "+row.path+" "+d.byGit(e)))
@@ -1004,7 +1019,7 @@ func (d *doctor) unsetFix(e *exam, f viewFile, row viewRow, name string) string 
 			unset = nil
 		}
 	}
-	return steps(append(first, d.staged(e, f, unset...))...)
+	return d.onDocuments(e, steps(append(first, d.staged(e, f, unset...))...))
 }
 
 // rowFix says how to correct each field of a row. A command can write only the
@@ -1057,9 +1072,9 @@ func (d *doctor) rowFix(e *exam, f viewFile, row viewRow) string {
 			edits = slices.Concat([]string{command(d.vocab.Checkout, "check the document out", arg(label))}, edits,
 				[]string{command(d.vocab.Checkin, "check it in", choice("<path>"))})
 		}
-		todo = append(append(todo, first...), d.staged(e, f, edits...))
+		todo = append(todo, d.onDocuments(e, steps(append(first, d.staged(e, f, edits...))...)))
 	case order != "":
-		todo = append(append(todo, first...), d.staged(e, f, order))
+		todo = append(todo, d.onDocuments(e, steps(append(first, d.staged(e, f, order))...)))
 	}
 	return steps(todo...)
 }
@@ -1093,7 +1108,7 @@ func (d *doctor) checkOrder(e *exam) []CheckResult {
 		for i, f := range files {
 			labels[i] = e.label(f)
 		}
-		fix := d.orderFix(e, files)
+		fix := d.onDocuments(e, d.orderFix(e, files))
 		out = append(out, warning(CheckEqualOrderKeys, e.subject(p.dir),
 			fmt.Sprintf("documents of one directory have the order key %s: %s", p.key, strings.Join(labels, ", ")),
 			fix))
@@ -1163,7 +1178,7 @@ func (d *doctor) checkRelations(e *exam) (out []CheckResult, unjudged int) {
 					first = append([]string{settleName}, first...)
 				}
 				remove := command(d.vocab.MetaRemove, "remove "+id+" from "+spec.Name, arg(label), arg(spec.Name), arg(id))
-				remove = steps(append(first, d.staged(e, f, remove))...)
+				remove = d.onDocuments(e, steps(append(first, d.staged(e, f, remove))...))
 				out = append(out, warning(CheckDanglingRelation, e.label(f),
 					fmt.Sprintf("%s names %s, and this id is in no store registered on this machine", spec.Name, id),
 					"ask the user whether the document still exists somewhere else; if it does, "+

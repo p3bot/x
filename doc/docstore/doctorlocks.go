@@ -198,13 +198,19 @@ func (d *doctor) checkLocks(e *exam) []CheckResult {
 		subject := e.subject(l.ID)
 		problem := "the lock is " + duration.Format(l.Age) + " old, and is " + heldBy(l)
 		fix := "report it to the user, since only the user decides whether to force-release it"
+		elsewhere := docaddress.IsID(l.ID) && d.foreign(e)
+		if elsewhere {
+			fix += ", as that ends an edit there; only if the user decides so, have the lock of " + l.ID + " released by " + d.vocab.toolFor(e.kind.Name)
+		}
 		creating := slices.ContainsFunc(e.checkouts, func(c foundCheckout) bool { return c.rec.ID == l.ID && c.rec.Kind != kindDocument })
 		if e.view != nil {
 			if docs := e.view.byID(l.ID); len(docs) > 0 {
 				subject = e.label(docs[0])
 			} else if !creating {
 				problem += "; its id names no document"
-				fix += ": " + d.releaseFix(e, l.ID)
+				if !elsewhere {
+					fix += ": " + d.releaseFix(e, l.ID)
+				}
 			}
 		}
 		out = append(out, warning(CheckOldLock, subject, problem, fix))
@@ -212,12 +218,13 @@ func (d *doctor) checkLocks(e *exam) []CheckResult {
 	return out
 }
 
-// releaseFix is how to end a lock by its id.
+// releaseFix is how to end a lock by its id, unless the tool for another kind
+// releases it.
 func (d *doctor) releaseFix(e *exam, id string) string {
 	if !docaddress.IsID(id) {
 		return "no command can name it, so it is removed by deleting the ref refs/locks/" + shown(id) + " " + d.byGit(e)
 	}
-	return steps(append(d.obstacles(e, ""), command(d.vocab.LockRelease, "force-release the lock of "+id, arg(id)))...)
+	return d.onDocuments(e, steps(append(d.obstacles(e, ""), command(d.vocab.LockRelease, "force-release the lock of "+id, arg(id)))...))
 }
 
 // checkCheckouts reports each checkout that cannot be checked in as it is, and
@@ -225,6 +232,7 @@ func (d *doctor) releaseFix(e *exam, id string) string {
 func (d *doctor) checkCheckouts(e *exam) []CheckResult {
 	var out []CheckResult
 	for _, c := range e.checkouts {
+		elsewhere := c.rec.Kind != kindConfig && d.foreign(e)
 		file, age := d.checkoutFile(e, c.rec), d.stores.age(c.rec)
 		files := ""
 		switch {
@@ -237,6 +245,9 @@ func (d *doctor) checkCheckouts(e *exam) []CheckResult {
 			}
 		}
 		switch {
+		case c.stale && elsewhere:
+			out = append(out, warning(CheckStaleCheckout, e.checkoutSubject(c.rec),
+				"the checkout at "+file+" lost its lock, or another checkout took its place"+files, d.staleElsewhere(e)))
 		case c.stale:
 			out = append(out, warning(CheckStaleCheckout, e.checkoutSubject(c.rec),
 				"the checkout at "+file+" lost its lock, or another checkout took its place"+files, d.staleFix(e, c, file)))
@@ -251,24 +262,50 @@ func (d *doctor) checkCheckouts(e *exam) []CheckResult {
 			if c.lock != nil {
 				problem += "; the checkout still has its lock, " + heldBy(*c.lock)
 			}
+			end := command(d.vocab.Discard, "discard the checkout", arg(file))
+			if elsewhere {
+				end = "end it in " + d.vocab.toolFor(e.kind.Name) + ", whose checks give the exact commands"
+			}
 			subject := e.checkoutSubject(c.rec)
-			out = append(out, warning(CheckMissingCheckout, subject, problem, ifHeld(subject, file, d.missingAction(e, c, file))))
+			out = append(out, warning(CheckMissingCheckout, subject, problem, ifHeld(subject, file, d.missingAction(e, c, end))))
 		case d.isOld(age):
 			problem := "the checkout at " + file + " is " + duration.Format(age) + " old"
 			if c.lock != nil {
 				problem += ", with its lock " + heldBy(*c.lock)
 			}
-			out = append(out, warning(CheckOldCheckout, e.checkoutSubject(c.rec), problem+files, d.oldFix(e, c.rec, file)))
+			fix := d.oldFix(e, c.rec, file)
+			if elsewhere {
+				fix = d.oldElsewhere(e, c.rec)
+			}
+			out = append(out, warning(CheckOldCheckout, e.checkoutSubject(c.rec), problem+files, fix))
 		}
 	}
 	return out
 }
 
-// missingAction is what the holder of a checkout whose file is gone can do.
-func (d *doctor) missingAction(e *exam, c foundCheckout, file string) string {
-	action := e.checkout(d.stores, c.rec).restoreOr(c.left, command(d.vocab.Discard, "discard the checkout", arg(file)))
+// staleElsewhere is staleFix for a document checkout in a store of another kind,
+// whose tool alone can say how to keep the edit.
+func (d *doctor) staleElsewhere(e *exam) string {
+	return "its edit may exist nowhere else, so do not end it before that is settled: for how to keep the edit or end the checkout, run the checks of " +
+		d.vocab.toolFor(e.kind.Name)
+}
+
+// oldElsewhere is oldFix for a document checkout in a store of another kind.
+func (d *doctor) oldElsewhere(e *exam, rec record) string {
+	choices := "check it in or discard it"
+	if rec.Base == "" {
+		choices = "discard it"
+	}
+	return "report it to the user, since only the user decides whether to " + choices + "; only as the user then decides, act on it in " +
+		d.vocab.toolFor(e.kind.Name) + ", whose checks give the exact commands"
+}
+
+// missingAction is what the holder of a checkout whose file is gone can do. end
+// is how to end it.
+func (d *doctor) missingAction(e *exam, c foundCheckout, end string) string {
+	action := e.checkout(d.stores, c.rec).restoreOr(c.left, end)
 	if c.rec.StagedRow != "" {
-		action += ", which also drops the metadata staged in it"
+		action += "; ending it also drops the metadata staged in it"
 	}
 	return action
 }
@@ -306,12 +343,15 @@ func (d *doctor) oldFix(e *exam, rec record, file string) string {
 		edited = ""
 	}
 	checkin := steps(append(d.obstacles(e, edited), command(d.vocab.Checkin, "check it in", arg(file)))...)
+	if rec.Kind != kindConfig {
+		checkin = d.onDocuments(e, checkin)
+	}
 	switch rec.Kind {
 	case kindNew:
 		// No committed document has this checkout's name alone, so no other
 		// result says how to settle it. The name is the file in the checkout.
 		if d.newNameTaken(e, rec) {
-			checkin = "rename the file in the checkout to " + rec.ID + "-<new name>.md, since another file has its name, then " + checkin
+			checkin = "rename the file in the checkout to " + rec.ID + "-<new name>" + string(rec.ext()) + ", since another file has its name, then " + checkin
 		}
 	case kindDocument, kindUnregistered:
 		if f, ok := e.fileOf(rec); ok && e.sharesName(f) {
@@ -327,10 +367,10 @@ func (d *doctor) oldFix(e *exam, rec record, file string) string {
 // another file in its directory already has the name of the file in the checkout.
 func (d *doctor) newNameTaken(e *exam, rec record) bool {
 	base := filepath.Base(e.checkout(d.stores, rec).file())
-	c := docformat.Classify(base)
+	c := rec.ext().Classify(base)
 	name := c.Name
 	if c.Class != docformat.ClassDocument {
-		name = strings.TrimSuffix(base, ".md")
+		name = rec.ext().Stem(base)
 	}
 	return e.takenName(path.Dir(rec.Path), name, rec.ID)
 }
@@ -375,6 +415,22 @@ func (d *doctor) staleFix(e *exam, c foundCheckout, file string) string {
 		}
 		return steps(append(before, discard)...)
 	}
+	if rec.Kind != kindConfig && e.kind.Name == "" && e.configErr != nil {
+		unneeded := discard
+		if staged.note != "" {
+			unneeded += ", which also drops the metadata staged in it"
+		}
+		return "if the edit is not needed, " + unneeded + "; if it is, correct the store's config.cue, as its own result says, then run the checks again for how to keep it"
+	}
+	fix := d.staleEditFix(e, rec, staged, file, discard)
+	if rec.Kind != kindConfig {
+		return d.onDocuments(e, fix)
+	}
+	return fix
+}
+
+// staleEditFix is staleFix for a checkout whose files are whole.
+func (d *doctor) staleEditFix(e *exam, rec record, staged stagedMeta, file, discard string) string {
 	see := command(d.vocab.Diff, "compare it with its base", arg(file)) + " to see its edit"
 	if staged.note != "" {
 		see += ", and " + staged.note

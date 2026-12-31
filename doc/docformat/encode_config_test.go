@@ -10,7 +10,7 @@ import (
 )
 
 func TestEncodeConfigRoundTrips(t *testing.T) {
-	want, err := docformat.DecodeConfig([]byte(exampleConfig))
+	want, err := docformat.DecodeConfig(whole(exampleConfig))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,11 +43,11 @@ func TestEncodeConfigRoundTrips(t *testing.T) {
 
 func TestEncodeConfigMinimal(t *testing.T) {
 	for _, schema := range []docformat.Schema{nil, {}} {
-		b, err := docformat.EncodeConfig(docformat.Config{Name: "kb", SizeCap: docformat.DefaultSizeCap, Schema: schema})
+		b, err := docformat.EncodeConfig(docformat.Config{Name: "kb", Kind: document, SizeCap: docformat.DefaultSizeCap, Schema: schema})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := string(b), "name: \"kb\"\nfields: {}\n"; got != want {
+		if got, want := string(b), "format: \"docstore\"\nname:   \"kb\"\nkind: {\n\tname:      \"document\"\n\textension: \".md\"\n\tsyntax:    \"markdown\"\n}\nfields: {}\n"; got != want {
 			t.Errorf("EncodeConfig = %q, want %q", got, want)
 		}
 	}
@@ -55,21 +55,22 @@ func TestEncodeConfigMinimal(t *testing.T) {
 
 func TestEncodeConfigRefusesWhatDecodeRefuses(t *testing.T) {
 	field := func(f docformat.FieldSpec) docformat.Config {
-		return docformat.Config{Name: "kb", Schema: docformat.Schema{f}}
+		return docformat.Config{Name: "kb", Kind: document, Schema: docformat.Schema{f}}
 	}
 	for name, tc := range map[string]struct {
 		cfg  docformat.Config
 		want string
 	}{
-		"store name":    {docformat.Config{Name: "Not OK"}, "name"},
-		"driver":        {docformat.Config{Name: "kb", Driver: "ftp"}, "driver"},
+		"store name":    {docformat.Config{Name: "Not OK", Kind: document}, "name"},
+		"driver":        {docformat.Config{Name: "kb", Kind: document, Driver: "ftp"}, "driver"},
+		"no kind":       {docformat.Config{Name: "kb"}, "kind.name"},
 		"reserved name": {field(docformat.FieldSpec{Name: "title", Type: docformat.FieldText}), "reserved"},
 		"no type":       {field(docformat.FieldSpec{Name: "status"}), "type"},
 		"enum values":   {field(docformat.FieldSpec{Name: "status", Type: docformat.FieldEnum}), "values"},
-		"duplicate": {docformat.Config{Name: "kb", Schema: docformat.Schema{
+		"duplicate": {docformat.Config{Name: "kb", Kind: document, Schema: docformat.Schema{
 			{Name: "a", Type: docformat.FieldText}, {Name: "a", Type: docformat.FieldText},
 		}}, "more than once"},
-		"policy path": {docformat.Config{Name: "kb", Policies: docformat.Policies{
+		"policy path": {docformat.Config{Name: "kb", Kind: document, Policies: docformat.Policies{
 			Paths: map[string]docformat.Policy{"../x": docformat.PolicyReadonly},
 		}}, "directory path"},
 	} {
@@ -80,7 +81,7 @@ func TestEncodeConfigRefusesWhatDecodeRefuses(t *testing.T) {
 		}
 	}
 	for name, cfg := range map[string]docformat.Config{
-		"size cap": {Name: "kb", SizeCap: 1000},
+		"size cap": {Name: "kb", Kind: document, SizeCap: 1000},
 		"utf-8":    field(docformat.FieldSpec{Name: "status", Type: docformat.FieldEnum, Values: []string{"a\xff"}}),
 	} {
 		if b, err := docformat.EncodeConfig(cfg); err == nil {

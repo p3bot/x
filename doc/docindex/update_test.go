@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/p3bot/x/doc/docformat"
 )
 
 // dump renders everything the index holds, search terms and scores included,
@@ -23,7 +25,7 @@ func dump(t testing.TB, x *Index) string {
 			return err
 		}
 		for _, q := range []string{
-			`SELECT key, name, built FROM stores ORDER BY 1`,
+			`SELECT key, name, kind, extension, syntax, built FROM stores ORDER BY 1`,
 			`SELECT store, path, dir, name, address, id, title, modified, author FROM documents ORDER BY 1, 2`,
 			`SELECT d.store, d.path, f.title, f.name, f.path, f.body, f.fields FROM fts f
 			 LEFT JOIN documents d ON d.doc = f.rowid ORDER BY 1, 2`,
@@ -237,7 +239,7 @@ func TestStoreNameChangeRebuildsAndIsSearchable(t *testing.T) {
 	r := newRepo()
 	head := r.commit("", edit{idA + "-a.md": "text"})
 	x := built(t, alpha, head, r)
-	renamed := Store{Key: alpha.Key, Name: "zulu"}
+	renamed := Store{Key: alpha.Key, Name: "zulu", Kind: document}
 	update(t, x, renamed, head, r)
 	assertSearch(t, x, []string{alpha.Key}, "zulu", idA+"-a.md")
 	assertSearch(t, x, []string{alpha.Key}, "alpha")
@@ -265,7 +267,7 @@ func TestForgetAndRebuildAreIndependentPerStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]string{alpha.Key: "", bravo.Key: head} {
-		if got, err := x.Built(t.Context(), key); err != nil || got != want {
+		if got, err := x.Built(t.Context(), key); err != nil || got.Commit != want {
 			t.Errorf("Built(%s) = %q, %v, want %q", key, got, err, want)
 		}
 	}
@@ -393,5 +395,71 @@ func TestUpdatesMatchFreshBuilds(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestKindDecidesDocumentsAndTitles holds that the store's kind alone says which
+// files are documents and what they are titled.
+func TestKindDecidesDocumentsAndTitles(t *testing.T) {
+	t.Parallel()
+	files := edit{
+		idA + "-a.md":              "# Markdown\n",
+		idB + "-b.sh":              "# Shell\n",
+		idC + "-c":                 "# Bare\n",
+		"loose":                    "# Loose\n",
+		"README.md":                "# Readme\n",
+		"x/" + idA + "-att-lib.sh": "lib",
+	}
+	for name, tt := range map[string]struct {
+		kind docformat.StoreKind
+		want []string
+	}{
+		"markdown":        {document, []string{"README|Readme", "a|Markdown"}},
+		"plain":           {docformat.StoreKind{Name: "script", Extension: ".sh", Syntax: docformat.SyntaxPlain}, []string{"b|"}},
+		"plain, no dot":   {docformat.StoreKind{Name: "script", Syntax: docformat.SyntaxPlain}, []string{"c|", "loose|"}},
+		"markdown titles": {docformat.StoreKind{Name: "note", Syntax: docformat.SyntaxMarkdown}, []string{"c|Bare", "loose|Loose"}},
+	} {
+		r := newRepo()
+		head := r.commit("", files)
+		st := Store{Key: alpha.Key, Name: alpha.Name, Kind: tt.kind}
+		page, err := built(t, st, head, r).List(t.Context(), ListQuery{Stores: []string{st.Key}, Recursive: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range page.Items {
+			got = append(got, e.Document.Name+"|"+e.Document.Title)
+			if e.Store != st || e.Document.Store != st {
+				t.Errorf("%s: store %+v and %+v, want %+v", name, e.Store, e.Document.Store, st)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: documents = %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
+func TestChangedKindRebuildsWhole(t *testing.T) {
+	t.Parallel()
+	r := newRepo()
+	base := r.commit("", edit{idA + "-a.md": "# A", idB + "-b.txt": "# B"})
+	x := built(t, alpha, base, r)
+	for _, kind := range []docformat.StoreKind{
+		{Name: "document", Extension: ".txt", Syntax: docformat.SyntaxMarkdown},
+		{Name: "document", Extension: ".txt", Syntax: docformat.SyntaxPlain},
+		{Name: "other", Extension: ".txt", Syntax: docformat.SyntaxPlain},
+	} {
+		head := r.commit(base, edit{"unrelated.png": "x"})
+		st := Store{Key: alpha.Key, Name: alpha.Name, Kind: kind}
+		update(t, x, st, head, r)
+		if lastSince(r) != "" {
+			t.Errorf("kind %s: since = %q, want a full build", kind, lastSince(r))
+		}
+		assertFresh(t, x, st, head, r)
+		base = head
+	}
+	if err := x.Update(t.Context(), Store{Key: "k", Name: "n"}, base, r); err == nil {
+		t.Error("Update accepted a store with no kind")
 	}
 }

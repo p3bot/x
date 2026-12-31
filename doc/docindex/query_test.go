@@ -376,7 +376,7 @@ func TestListStoresInNameOrder(t *testing.T) {
 	t.Parallel()
 	x, r, head := listFixture(t)
 	// The key sorts after alpha's, the name before it.
-	early := Store{Key: "k-zz", Name: "aardvark"}
+	early := Store{Key: "k-zz", Name: "aardvark", Kind: document}
 	update(t, x, early, head, r)
 	stores := []string{alpha.Key, early.Key}
 
@@ -556,7 +556,7 @@ func TestTitle(t *testing.T) {
 		{"setext after an empty quote line", "> quote\n>\nReal title\n===", "Real title"},
 		{"setext after a quoted heading", "> ## two\nReal title\n===", "Real title"},
 	} {
-		if got := title(tt.body); got != tt.want {
+		if got := markdownTitle(tt.body); got != tt.want {
 			t.Errorf("%s: title(%q) = %q, want %q", tt.name, tt.body, got, tt.want)
 		}
 	}

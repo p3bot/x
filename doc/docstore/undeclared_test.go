@@ -84,12 +84,12 @@ func TestRemovedFieldsCanBeCleared(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, config.Path, "name: \"scratch\"\nfields: attachment: type: \"text\"\n")
+		writeFile(t, config.Path, declared+"name: \"scratch\"\nfields: attachment: type: \"text\"\n")
 		_, err = s.Checkin(t.Context(), config.Path)
 		if p := wantCode(t, err, "CONFIG_REJECTED", 2); !strings.Contains(p.Message, "fields.attachment: a reserved name") {
 			t.Errorf("message = %q", p.Message)
 		}
-		writeFile(t, config.Path, "name: \"scratch\"\nfields: {}\n")
+		writeFile(t, config.Path, declared+"name: \"scratch\"\nfields: {}\n")
 		checkIn(t, s, config.Path)
 		wantCodes(t, doctorOf(t, s), CheckUndeclaredField, CheckUndeclaredField, CheckUndeclaredField)
 		for _, field := range []string{"status", "summary", "tags"} {

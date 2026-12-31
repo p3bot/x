@@ -8,16 +8,20 @@ import (
 	"strconv"
 )
 
-// EncodeConfig encodes cfg as a config.cue that DecodeConfig reads back: name,
-// driver, size_cap, policy, then fields, with the schema in order and policy
-// paths sorted, so a config always encodes to the same bytes. A part left to
+// EncodeConfig encodes cfg as a config.cue that DecodeConfig reads back: format,
+// name, kind, driver, size_cap, policy, then fields, with the schema in order and
+// policy paths sorted, so a config always encodes to the same bytes. A part left to
 // its default is not written, and a zero SizeCap is the default. fields is
 // always written, as DecodeConfig requires it.
 //
 // A cfg that DecodeConfig would refuse is an error, the *DecodeError it
 // returns, or another error for what CUE cannot hold unaltered.
 func EncodeConfig(cfg Config) ([]byte, error) {
-	fields := []Field{{Name: "name", Value: StringValue(cfg.Name)}}
+	fields := []Field{
+		{Name: "format", Value: StringValue(ConfigFormat)},
+		{Name: "name", Value: StringValue(cfg.Name)},
+		{Name: "kind", Value: cfg.Kind.value()},
+	}
 	if cfg.Driver != "" {
 		fields = append(fields, Field{Name: "driver", Value: StringValue(string(cfg.Driver))})
 	}

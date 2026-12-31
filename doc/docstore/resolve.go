@@ -40,17 +40,23 @@ const (
 	AcceptExact
 	// AcceptNew is an exact address for a document that need not exist.
 	AcceptNew
+	// acceptLinked is AcceptExact for the target of a relation, which can be a
+	// document of any kind.
+	acceptLinked
 )
 
 // Document is a document at the head of its store.
 type Document struct {
 	Store Store
+	// Kind is the store's kind.
+	Kind docformat.StoreKind
 	// Address is the canonical address. It is zero for a file added outside
 	// docstore whose path cannot be written as one.
 	Address docaddress.Address
 	// ID is empty for an unregistered document.
-	ID    string
-	Name  string
+	ID   string
+	Name string
+	// Title is empty for a document with none, as every one in a plain store is.
 	Title string
 	// Path is the file, relative to .docstore/.
 	Path string
@@ -69,6 +75,8 @@ type Document struct {
 // Resolution is what an Input names.
 type Resolution struct {
 	Store Store
+	// Kind is the store's kind.
+	Kind docformat.StoreKind
 	// Address is the canonical address, as Document.Address.
 	Address docaddress.Address
 	// Document is nil for AcceptNew.
@@ -89,6 +97,10 @@ type Resolution struct {
 // AMBIGUOUS with their addresses, whatever the remote, and one that fits none
 // is NOT_FOUND. Either carries the Resolution's notices with fault.WithResult,
 // as does any other failure of a read that has some.
+//
+// The tool's own kind comes first: an address, an id, or an alias that names a
+// document of another kind is WRONG_KIND only when it names none of the tool's
+// own, and it never falls back to a fragment.
 func (s *Stores) Resolve(ctx context.Context, in Input, accept Accept) (Resolution, error) {
 	switch accept {
 	case AcceptFind, AcceptExact:
@@ -104,12 +116,18 @@ func (s *Stores) Resolve(ctx context.Context, in Input, accept Accept) (Resoluti
 		res.Notices = rd.notices
 		return res, carry(err, res, rd.notices)
 	case AcceptNew:
-		return s.resolveNew(ctx, in.Text)
+		rd := newReading()
+		res, err := s.resolveNew(ctx, rd, in.Text)
+		res.Notices = rd.notices
+		return res, carry(err, res, rd.notices)
+	case acceptLinked:
 	}
 	return Resolution{}, fmt.Errorf("docstore: unknown input kind %d", accept)
 }
 
-func (s *Stores) resolveNew(ctx context.Context, text string) (Resolution, error) {
+// resolveNew returns the exact address that text is, in a store of the tool's
+// own kind.
+func (s *Stores) resolveNew(ctx context.Context, rd *reading, text string) (Resolution, error) {
 	addr, err := s.parseAddress(text)
 	if err != nil {
 		return Resolution{}, err
@@ -125,7 +143,11 @@ func (s *Stores) resolveNew(ctx context.Context, text string) (Resolution, error
 	if err != nil {
 		return Resolution{}, err
 	}
-	return Resolution{Store: st, Address: address(st, addr.Path())}, nil
+	kind, err := s.ownStore(ctx, rd, st)
+	if err != nil {
+		return Resolution{}, err
+	}
+	return Resolution{Store: st, Kind: kind, Address: address(st, addr.Path())}, nil
 }
 
 // parseAddress parses text as an address at the head.
@@ -198,9 +220,11 @@ func (s *Stores) withDocumentFiles(ctx context.Context, rd *reading, in Input, a
 	if err != nil {
 		return err
 	}
-	cover := s.pick()
+	// An id or an alias can name a document of another kind, and is then refused as
+	// that, so the stores of every kind are searched.
+	cover := coverage{pick: s.pick(), rule: kindRead}
 	if q.kind == docaddress.KindAddress {
-		cover = s.pick(q.addr.Store())
+		cover.pick = s.pick(q.addr.Store())
 	}
 	return s.withIndex(ctx, rd, cover, func(ses *session) error {
 		var lacked lack
@@ -301,17 +325,20 @@ func (ses *session) settle(ctx context.Context, resolve func() (Resolution, erro
 }
 
 func (ses *session) resolve(ctx context.Context, q query) (Resolution, error) {
-	found, err := ses.exact(ctx, q)
+	own := ses.keysOf(true)
+	if q.accept == acceptLinked {
+		own = ses.keys()
+	}
+	found, fresh, err := ses.exact(ctx, q, own)
 	if err != nil {
 		return Resolution{}, err
 	}
-	if len(found) == 0 && q.kind == docaddress.KindID {
-		doc, err := ses.stores.newDocument(ses.covered, q.Text)
-		if err != nil {
+	if fresh {
+		return Resolution{Store: found[0].Store, Kind: found[0].Kind, Document: &found[0], New: true}, nil
+	}
+	if len(found) == 0 && q.accept != acceptLinked {
+		if err := ses.refuseOther(ctx, q); err != nil {
 			return Resolution{}, err
-		}
-		if doc != nil {
-			return Resolution{Store: doc.Store, Document: doc, New: true}, nil
 		}
 	}
 	byFragment := false
@@ -324,13 +351,13 @@ func (ses *session) resolve(ctx context.Context, q query) (Resolution, error) {
 	switch len(found) {
 	case 0:
 		message := fmt.Sprintf("no document matches %q", q.Text)
-		if q.accept == AcceptExact {
+		if q.accept != AcceptFind {
 			message = fmt.Sprintf("no document has the address, id, or alias %q", q.Text)
 		}
-		return Resolution{}, fault.CodeNotFound.New(message, ses.orSync(ses.stores.settings.Vocabulary.findFix(), ses.covered...))
+		return Resolution{}, fault.CodeNotFound.New(message, ses.orSync(ses.findFix(), ses.covered...))
 	case 1:
 		d := found[0]
-		return Resolution{Store: d.Store, Address: d.Address, Document: &d, ByFragment: byFragment}, nil
+		return Resolution{Store: d.Store, Kind: d.Kind, Address: d.Address, Document: &d, ByFragment: byFragment}, nil
 	}
 	return Resolution{}, ambiguous(q.Text, q.Remote, found)
 }
@@ -357,28 +384,72 @@ func (ses *session) orSync(fix string, stores ...Store) string {
 		strings.Join(syncs, "; ")
 }
 
-// exact returns the documents with q's address, or its id, or its alias.
-func (ses *session) exact(ctx context.Context, q query) ([]Document, error) {
-	if q.kind == docaddress.KindAddress {
-		return ses.documents(ses.index.ByAddress(ctx, ses.keys(), q.addr.Path()))
+// refuseOther is WRONG_KIND when q names a document in a covered store of another
+// kind exactly, or gives an address in one.
+func (ses *session) refuseOther(ctx context.Context, q query) error {
+	others := ses.keysOf(false)
+	if len(others) == 0 {
+		return nil
 	}
-	if q.kind == docaddress.KindID {
-		found, err := ses.documents(ses.index.ByID(ctx, ses.keys(), q.Text))
-		if err != nil || len(found) > 0 {
-			return found, err
-		}
+	docs, _, err := ses.exact(ctx, q, others)
+	if err != nil {
+		return err
 	}
-	return ses.documents(ses.index.ByAlias(ctx, ses.keys(), q.Text))
+	var found []OtherKind
+	for _, d := range docs {
+		found = append(found, OtherKind{Store: d.Store, Kind: d.Kind.Name, ID: d.ID})
+	}
+	if len(found) == 0 && q.kind == docaddress.KindAddress {
+		found = []OtherKind{{Store: ses.reg.byKey(others[0]), Kind: ses.kinds[others[0]].Name}}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return ses.stores.errWrongKind(found...)
 }
 
-// fragment returns the documents whose path best matches q. A path that no
+// findFix is Vocabulary.findFix, which finds nothing in a store of another kind.
+func (ses *session) findFix() string {
+	v := ses.stores.settings.Vocabulary
+	if len(ses.covered) == 1 && ses.stores.foreign(ses.kinds[ses.covered[0].Key]) {
+		return "find the document's address with " + v.toolFor(ses.kinds[ses.covered[0].Key].Name)
+	}
+	return v.findFix()
+}
+
+// exact returns the documents in the stores of keys with q's address, or its id,
+// or its alias. fresh reports the one that a checkout on this machine is creating
+// under the id.
+func (ses *session) exact(ctx context.Context, q query, keys []string) (found []Document, fresh bool, err error) {
+	if q.kind == docaddress.KindAddress {
+		found, err = ses.documents(ses.index.ByAddress(ctx, keys, q.addr.Path()))
+		return found, false, err
+	}
+	if q.kind == docaddress.KindID {
+		found, err = ses.documents(ses.index.ByID(ctx, keys, q.Text))
+		if err != nil || len(found) > 0 {
+			return found, false, err
+		}
+	}
+	found, err = ses.documents(ses.index.ByAlias(ctx, keys, q.Text))
+	if err != nil || len(found) > 0 || q.kind != docaddress.KindID {
+		return found, false, err
+	}
+	doc, err := ses.newDocument(keys, q.Text)
+	if err != nil || doc == nil {
+		return nil, false, err
+	}
+	return []Document{*doc}, true, nil
+}
+
+// fragment returns the documents of the tool's own kind whose path best matches q. A path that no
 // address can be written for is not a match, since nothing could then name it.
 func (ses *session) fragment(ctx context.Context, q query) ([]Document, error) {
 	text := q.Text
 	if q.kind == docaddress.KindAddress {
 		text = q.addr.Path()
 	}
-	candidates, err := ses.index.Candidates(ctx, ses.keys())
+	candidates, err := ses.index.Candidates(ctx, ses.keysOf(true))
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +466,7 @@ func (ses *session) fragment(ctx context.Context, q query) ([]Document, error) {
 	found := make([]Document, len(best))
 	for i, c := range best {
 		st := ses.reg.byKey(c.Store.Key)
-		found[i] = Document{Store: st, Address: address(st, c.Address), ID: c.ID, Name: c.Name}
+		found[i] = Document{Store: st, Kind: c.Store.Kind, Address: address(st, c.Address), ID: c.ID, Name: c.Name}
 	}
 	return found, nil
 }
@@ -415,7 +486,7 @@ func (ses *session) documents(found []docindex.Document, err error) ([]Document,
 func (ses *session) document(d docindex.Document) Document {
 	st := ses.reg.byKey(d.Store.Key)
 	return Document{
-		Store: st, Address: address(st, d.Address), ID: d.ID, Name: d.Name, Title: d.Title,
+		Store: st, Kind: d.Store.Kind, Address: address(st, d.Address), ID: d.ID, Name: d.Name, Title: d.Title,
 		Path: d.Path, Row: d.Row, RowError: d.RowError, Modified: d.Modified, Author: d.Author,
 	}
 }
@@ -506,7 +577,7 @@ func (s *Stores) ResolveIDPrefix(ctx context.Context, dir, prefix string) (Resol
 	}
 	rd := newReading()
 	var res Resolution
-	err = s.withIndex(ctx, rd, s.pick(addr.Store()), func(ses *session) error {
+	err = s.withIndex(ctx, rd, coverage{s.pick(addr.Store()), kindNamed}, func(ses *session) error {
 		found, err := ses.documents(ses.index.ByIDPrefix(ctx, ses.keys(), addr.Path(), prefix))
 		switch {
 		case errors.Is(err, docindex.ErrPrefixTooShort):
@@ -520,7 +591,7 @@ func (s *Stores) ResolveIDPrefix(ctx context.Context, dir, prefix string) (Resol
 		case len(found) > 1:
 			return ambiguous(prefix, "", found)
 		}
-		res = Resolution{Store: found[0].Store, Address: found[0].Address, Document: &found[0]}
+		res = Resolution{Store: found[0].Store, Kind: found[0].Kind, Address: found[0].Address, Document: &found[0]}
 		return nil
 	})
 	if err != nil {

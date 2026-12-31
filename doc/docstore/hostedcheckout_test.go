@@ -295,7 +295,7 @@ func TestHostedDefaultBranchRenamed(t *testing.T) {
 
 func TestHostedDocumentMovedToAReadOnlyDirectory(t *testing.T) {
 	t.Parallel()
-	config := "name: \"team\"\npolicy: paths: archive: \"readonly\"\nfields: {" + testFields + "}\n"
+	config := declared + "name: \"team\"\npolicy: paths: archive: \"readonly\"\nfields: {" + testFields + "}\n"
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, map[string]string{docformat.ConfigFile: config})
 	hostCommit(t, b, st, map[string]string{planFile: gone, "archive/" + idA + "-plan.md": planText})
 	_, err := s.Checkout(t.Context(), Input{Text: "team:notes/plan"})
@@ -421,7 +421,7 @@ func TestHostedSizeCapIsJudgedAtTheHead(t *testing.T) {
 func TestHostedDetailsReportTheDriver(t *testing.T) {
 	t.Parallel()
 	b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
-	for _, config := range []string{configWith("team", docformat.PolicyExclusive, ""), "name: 3\n"} {
+	for _, config := range []string{configWith("team", docformat.PolicyExclusive, ""), declared + "name: 3\n"} {
 		hostCommit(t, b, st, map[string]string{docformat.ConfigFile: config})
 		if out := syncAll(t, s, "team"); out[0].Err != nil {
 			t.Fatal(out[0].Err)

@@ -570,10 +570,10 @@ func TestDoctorFixesOfARefusedWrite(t *testing.T) {
 		commitDocs(t, s, st, map[string]string{rowPath(t, idB): "order: \"a0\"\nstatus: \"lost\"\n"})
 		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), CheckEqualOrderKeys).Fix, "correct the rest of its metadata", ", then run kb order")
 	})
-	t.Run("no config", func(t *testing.T) {
+	t.Run("invalid config", func(t *testing.T) {
 		s, st := doctorStore(t, docformat.PolicyExclusive)
 		equal(t, s, st)
-		commitDocs(t, s, st, map[string]string{"config.cue": gone})
+		commitDocs(t, s, st, map[string]string{"config.cue": declared + "later: 1\n"})
 		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), CheckEqualOrderKeys).Fix, "correct the store's config.cue", ", then run kb order")
 	})
 	t.Run("shared id and address", func(t *testing.T) {
@@ -619,9 +619,12 @@ func TestDoctorConfig(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		config, code, fix, readOnlyFix string
+		// judged reports that the kind can be read, and so the documents judged.
+		judged bool
 	}{
-		"missing": {gone, "STORE_CONFIG_MISSING", "ask the user to restore", "ask the user to restore"},
-		"invalid": {"name: 5\n", "STORE_CONFIG_INVALID", "run kb store config checkout scratch", "readonly false, then run the checks again and settle what stops a write, which they do not look for while the store is read-only here, then run kb store config checkout scratch"},
+		"missing": {gone, "STORE_CONFIG_MISSING", "ask the user to restore", "ask the user to restore", false},
+		"no kind": {"name: 5\n", "STORE_CONFIG_INVALID", "run kb store config checkout scratch", "run kb store config checkout scratch", false},
+		"invalid": {declared + "name: 5\n", "STORE_CONFIG_INVALID", "run kb store config checkout scratch", "readonly false, then run the checks again and settle what stops a write, which they do not look for while the store is read-only here, then run kb store config checkout scratch", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, st := doctorStore(t, docformat.PolicyExclusive)
@@ -631,7 +634,11 @@ func TestDoctorConfig(t *testing.T) {
 				rowPath(t, idA): "order: \"a0\"\nstatus: \"lost\"\nrelated: [\"" + idC + "\"]\n",
 			})
 			h := doctorOf(t, s)
-			wantCodes(t, h, tc.code, CheckOwnerlessFile, "SCHEMA_INVALID")
+			if tc.judged {
+				wantCodes(t, h, tc.code, CheckOwnerlessFile, "SCHEMA_INVALID")
+			} else {
+				wantCodes(t, h, tc.code)
+			}
 			wantHealth(t, h, false)
 			r := resultOf(t, h, tc.code)
 			wantHolds(t, "fix", r.Fix, tc.fix)
@@ -662,9 +669,12 @@ func TestDoctorAcrossStores(t *testing.T) {
 	wantHolds(t, "problem", r.Problem, idB, "far:y", "scratch:copies/other", "scratch:notes/other")
 	wantHolds(t, "fix", r.Fix, "ask the user which copy to keep", "kb delete far:y --force", "kb delete scratch:notes/other --force")
 
-	// A missing config does not hide the ids a store holds.
+	// An invalid config does not hide the ids a store holds.
+	commitDocs(t, s, far, map[string]string{"config.cue": declared + "later: 1\n"})
+	wantCodes(t, doctorOf(t, s), CheckInterruptedMove, "STORE_CONFIG_INVALID")
+	// Without a kind they are not known, and none is said to be absent.
 	commitDocs(t, s, far, map[string]string{"config.cue": gone})
-	wantCodes(t, doctorOf(t, s), CheckInterruptedMove, "STORE_CONFIG_MISSING")
+	wantCodes(t, doctorOf(t, s), CheckDuplicateID, CheckIncomplete, "STORE_CONFIG_MISSING")
 
 	hide(t, s, far)
 	before := snapshot(t, s.layout)
@@ -696,7 +706,7 @@ func TestDoctorFindsALostBlob(t *testing.T) {
 // withoutGit returns s as it is on a machine with no git.
 func withoutGit(t *testing.T, s *Stores) *Stores {
 	t.Helper()
-	out, err := New(Options{Layout: s.layout, Settings: s.settings, Host: "laptop", PID: 42, Now: s.now})
+	out, err := New(Options{Kind: testKind, Layout: s.layout, Settings: s.settings, Host: "laptop", PID: 42, Now: s.now})
 	if err != nil {
 		t.Fatal(err)
 	}

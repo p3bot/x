@@ -795,13 +795,21 @@ func TestReindexWithTheHostDown(t *testing.T) {
 func TestSyncToAnInvalidConfig(t *testing.T) {
 	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
-	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: "name: 3\n", planFile: "invalid\n"})
+	hostCommit(t, b, st, map[string]string{docformat.ConfigFile: declared + "name: 3\n", planFile: "invalid\n"})
 	if out := syncAll(t, s); out[0].Err != nil {
 		t.Fatal(out[0].Err)
 	}
 	if got := body(t, s, idA); got != "invalid\n" {
 		t.Errorf("body = %q", got)
 	}
+	// With no kind either, the clone follows the host and no read is served.
+	head := hostCommit(t, b, st, map[string]string{docformat.ConfigFile: "name: 3\n"})
+	wantCode(t, syncAll(t, s)[0].Err, "STORE_CONFIG_INVALID", 78)
+	if got := headOf(t, s, st); got != head {
+		t.Errorf("clone is at %s, want %s", got, head)
+	}
+	_, getErr := s.Get(t.Context(), Input{Text: idA})
+	wantCode(t, getErr, "STORE_CONFIG_INVALID", 78)
 	_, err := s.ReadConfig(t.Context(), "team")
 	if err != nil {
 		t.Fatal(err)
@@ -896,14 +904,14 @@ func TestStateOfVersionOneIsMovedOn(t *testing.T) {
 	if got := body(t, s, idA); got != "plan\n" {
 		t.Errorf("body = %q", got)
 	}
-	if v, err := s.stateVersion(t.Context()); err != nil || v != 5 {
+	if v, err := s.stateVersion(t.Context()); err != nil || v != 6 {
 		t.Errorf("state version = %d, %v", v, err)
 	}
 	old := b.open(t, s.layout, s.settings, nil)
 	old.migrations = nil
 	_, err := old.Get(t.Context(), Input{Text: idA})
 	p := wantCode(t, err, "UPGRADE_REQUIRED", 78)
-	if detail(p, "state_version") != "5" || detail(p, "supported_version") != "1" {
+	if detail(p, "state_version") != "6" || detail(p, "supported_version") != "1" {
 		t.Errorf("details = %v", p.Details)
 	}
 	if rec := lastSync(t, s, st); !rec.Synced.Equal(syncedAt) {

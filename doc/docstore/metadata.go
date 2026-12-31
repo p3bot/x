@@ -31,9 +31,10 @@ type Metadata struct {
 	ConfigErr   error
 	Attachments []AttachmentInfo
 	BackLinks   []BackLinks
-	// BackLinksErr is why BackLinks may lack the links from some stores, which it
-	// names, or nil when the list is complete.
-	BackLinksErr error
+	// LinksErr is why BackLinks may lack the links from some stores, which it
+	// names, and why a target in one of them could not be looked up, or nil when
+	// every store was read.
+	LinksErr error
 	// Live is the checkout editing the document on this machine, or nil.
 	Live *LiveCheckout
 	// LiveErr is why it could not be told whether Live has lost its lock, or nil.
@@ -52,6 +53,21 @@ type MetaField struct {
 	// removes it when that is the zero Value.
 	Staged      bool
 	StagedValue docformat.Value
+	// Links is the document of each id in Value, in its order, and StagedLinks that
+	// of each in StagedValue, for a field that the schema declares as a relation. An
+	// item that is not an id has none.
+	Links, StagedLinks []Link
+}
+
+// Link is the target of a relation. With no Address and no Err, its id is in no
+// store that was read. Beside a Metadata.LinksErr it can still be in a store that
+// the error names, whose index did not hold it when last built. When several documents have the id, it is the first of them by
+// store.
+type Link struct {
+	DocumentRef
+	// Err is why the target could not be looked up: the store that holds it, or
+	// that may, cannot be read. Only the ID is then set.
+	Err error
 }
 
 // AttachmentInfo describes an attachment.
@@ -64,10 +80,19 @@ type AttachmentInfo struct {
 	MediaType string
 }
 
-// DocumentRef names a document. Its Address is zero for a path that has none.
+// DocumentRef names a document of any kind, and never holds its text. Its Address
+// is zero for a path that has none.
 type DocumentRef struct {
 	Address docaddress.Address
 	ID      string
+	// Title is empty for a document with none.
+	Title string
+	// Kind is the name of its store's kind.
+	Kind string
+}
+
+func (d Document) ref() DocumentRef {
+	return DocumentRef{Address: d.Address, ID: d.ID, Title: d.Title, Kind: d.Kind.Name}
 }
 
 // BackLinks is the documents, of every registered store, that name a document
@@ -78,8 +103,8 @@ type BackLinks struct {
 }
 
 // MetaGet returns the metadata of the document that in names, with what its live
-// checkout on this machine has staged. It needs no valid config.cue, and a store
-// that cannot be read costs only the links from it.
+// checkout on this machine has staged. Of the store's config.cue it needs only the
+// kind, and another store that cannot be read costs only the links from and to it.
 func (s *Stores) MetaGet(ctx context.Context, in Input) (Metadata, error) {
 	rd := newReading()
 	out, err := s.metaGet(ctx, rd, in)
@@ -132,13 +157,19 @@ func (s *Stores) metaGet(ctx context.Context, rd *reading, in Input) (Metadata, 
 	if err != nil {
 		return Metadata{}, err
 	}
-	// The links come from other stores, whose locks are never taken under this
-	// one's. Nothing can name a document that has no id or was never committed.
-	if !out.New && out.Document.ID != "" {
-		out.BackLinks, out.BackLinksErr = s.backLinks(ctx, rd, out.Document.ID)
-		if err := out.BackLinksErr; err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+	// The links are to and from other stores, whose locks are never taken under
+	// this one's. Nothing can name a document that has no id or was never committed.
+	id := out.Document.ID
+	if out.New {
+		id = ""
+	}
+	var found linked
+	if targets := out.targets(staged); id != "" || len(targets) > 0 {
+		found, out.LinksErr = s.links(ctx, rd, id, targets)
+		if err := out.LinksErr; err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return Metadata{}, err
 		}
+		out.BackLinks = found.back
 	}
 	if rec != nil {
 		// The host is asked only now, as no lock is held across a round trip.
@@ -155,7 +186,48 @@ func (s *Stores) metaGet(ctx context.Context, rd *reading, in Input) (Metadata, 
 	if out.New {
 		out.Fields = slices.DeleteFunc(out.Fields, func(f MetaField) bool { return !f.Staged })
 	}
+	for i := range out.Fields {
+		if f := &out.Fields[i]; f.Type == docformat.FieldRelation {
+			f.Links, f.StagedLinks = found.of(f.Value), found.of(f.StagedValue)
+		}
+	}
 	return out, nil
+}
+
+// targets returns the ids that the relation fields hold or have staged.
+func (m *Metadata) targets(staged map[string]docformat.Value) []string {
+	var ids []string
+	for _, f := range m.Fields {
+		if f.Type == docformat.FieldRelation {
+			ids = append(append(ids, linkedIDs(f.Value)...), linkedIDs(staged[f.Name])...)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+func linkedIDs(v docformat.Value) []string {
+	var ids []string
+	for _, item := range v.Items() {
+		if id, _ := item.Text(); docaddress.IsID(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// linked is what one pass over the stores found of a document's links.
+type linked struct {
+	back    []BackLinks
+	targets map[string]Link
+}
+
+func (l linked) of(v docformat.Value) []Link {
+	var out []Link
+	for _, id := range linkedIDs(v) {
+		out = append(out, l.targets[id])
+	}
+	return out
 }
 
 // markStaged adds the staged values to the fields.
@@ -281,7 +353,7 @@ func (r repo) attachments(ctx context.Context, t tree, doc Document, spared map[
 	}
 	var out []AttachmentInfo
 	for _, key := range sortedKeys(files) {
-		name := docformat.Classify(key).Name
+		name := extOf(key).Classify(key).Name
 		info := AttachmentInfo{Name: name, MediaType: mediaType(name)}
 		if size, ok := sizes[files[key].blob]; ok {
 			info.Size = &size
@@ -291,52 +363,78 @@ func (r repo) attachments(ctx context.Context, t tree, doc Document, spared map[
 	return out, nil
 }
 
-// backLinks returns the documents of every registered store that name id in a
-// relation field, by field. Where a store's config.cue is missing or invalid, a
+// links returns the documents of every registered store that name id in a
+// relation field, by field, and those that have the ids of targets. id may be
+// empty for none. Where a store's config.cue is missing or invalid, a
 // list that holds the id counts as a relation.
 //
 // A store that cannot be read hides nothing of the others: the links are then
 // theirs, and the error names it. The caller holds no lock.
-func (s *Stores) backLinks(ctx context.Context, rd *reading, id string) (links []BackLinks, err error) {
+func (s *Stores) links(ctx context.Context, rd *reading, id string, targets []string) (links linked, err error) {
 	ses, err := s.openSession(ctx, rd, s.pick())
 	if err != nil {
-		return nil, err
+		return linked{}, err
 	}
 	defer func() { err = join(err, ses.close()) }()
 	var unread error
 	err = ses.recovering(ctx, func() (err error) {
-		links, unread, err = ses.backLinks(ctx, id)
+		links, unread, err = ses.links(ctx, id, targets)
 		return err
 	})
 	return links, join(join(err, unread), ses.notices(ctx))
 }
 
-// backLinks is Stores.backLinks in one session. unread is why each store that
-// could not be read was left out, and err is what stopped them all.
-func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks, unread, err error) {
+// links is Stores.links in one session. unread is why each store that could not be
+// read was left out, and err is what stopped them all.
+func (ses *session) links(ctx context.Context, id string, targets []string) (links linked, unread, err error) {
 	// stops reports an error that is not of one store: damage to the index, which
 	// a reset mends, or the end of ctx.
 	stops := func(err error) bool {
 		return (errors.Is(err, docindex.ErrCorrupt) && !ses.recovered) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))
 	}
 	var read []string
+	var failed []unreadStore
 	for _, st := range ses.covered {
-		err := ses.serve(ctx, st)
+		_, err := ses.admit(ctx, st, kindRead)
 		switch {
 		case err == nil:
 			read = append(read, st.Key)
 		case stops(err):
-			return nil, nil, err
+			return linked{}, nil, err
 		default:
 			unread = join(unread, err)
+			failed = append(failed, unreadStore{st, err})
 		}
 	}
-	if len(read) == 0 {
-		return nil, unread, nil
+	links.targets = make(map[string]Link, len(targets))
+	for _, target := range targets {
+		link := Link{DocumentRef: DocumentRef{ID: target}}
+		docs, err := ses.documents(ses.index.ByID(ctx, read, target))
+		if err != nil {
+			return linked{}, unread, err
+		}
+		if len(docs) > 0 {
+			link.DocumentRef = docs[0].ref()
+		} else {
+			for _, f := range failed {
+				holds, err := ses.mayHold(ctx, f.st, target)
+				if err != nil {
+					return linked{}, unread, err
+				}
+				if holds {
+					link.Err = f.err
+					break
+				}
+			}
+		}
+		links.targets[target] = link
+	}
+	if len(read) == 0 || id == "" {
+		return links, unread, nil
 	}
 	found, err := ses.index.BackLinks(ctx, read, id)
 	if err != nil {
-		return nil, unread, err
+		return linked{}, unread, err
 	}
 	type schemaRead struct {
 		schema docformat.Schema
@@ -352,7 +450,7 @@ func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks
 			known = schemaRead{schema: schema, failed: err != nil && !configUnusable(err)}
 			if known.failed {
 				if stops(err) {
-					return nil, nil, err
+					return linked{}, nil, err
 				}
 				unread = join(unread, fmt.Errorf("read the schema of store %s: %w", doc.Store.AddressName, err))
 			}
@@ -362,13 +460,46 @@ func (ses *session) backLinks(ctx context.Context, id string) (links []BackLinks
 			continue
 		}
 		if spec, _ := known.schema.Lookup(l.Field); known.schema == nil || spec.Type == docformat.FieldRelation {
-			byField[l.Field] = append(byField[l.Field], DocumentRef{Address: doc.Address, ID: doc.ID})
+			byField[l.Field] = append(byField[l.Field], doc.ref())
 		}
 	}
 	for _, field := range sortedKeys(byField) {
-		links = append(links, BackLinks{Field: field, Documents: byField[field]})
+		links.back = append(links.back, BackLinks{Field: field, Documents: byField[field]})
 	}
 	return links, unread, nil
+}
+
+// unreadStore is a store that a lookup of links left out, and why.
+type unreadStore struct {
+	st  Store
+	err error
+}
+
+// mayHold reports whether a store that cannot be read may hold document id. The
+// names in its tree tell, whatever its kind is, and without a tree what its index
+// last held. With neither, it may.
+func (ses *session) mayHold(ctx context.Context, st Store, id string) (bool, error) {
+	var t tree
+	r := ses.stores.repo(st)
+	err := ses.stores.withStore(ctx, st.Key, func() error {
+		head, err := r.head(ctx)
+		if err == nil {
+			t, err = r.tree(ctx, head)
+		}
+		return err
+	})
+	if err == nil {
+		return t.namesDocument(id), nil
+	}
+	if ctx.Err() != nil {
+		return false, err
+	}
+	built, err := ses.index.Built(ctx, st.Key)
+	if err != nil || built.Commit == "" {
+		return true, err
+	}
+	docs, err := ses.index.ByID(ctx, []string{st.Key}, id)
+	return len(docs) > 0, err
 }
 
 // schema returns a covered store's schema at the commit the session reads it at.
@@ -588,7 +719,7 @@ func (s *Stores) fieldItems(ctx context.Context, rd *reading, w fieldWrite, spec
 			switch {
 			case item != "" && removes(item):
 			case spec.Type == docformat.FieldRelation:
-				doc, err := s.reference(ctx, rd, Input{Text: item})
+				doc, err := s.reference(ctx, rd, Input{Text: item}, acceptLinked)
 				if err != nil {
 					return nil, err
 				}
@@ -891,7 +1022,7 @@ func (s *Stores) commitWrite(ctx context.Context, rd *reading, tgt target, w row
 	// reads is the document's row at a head, with what the edit reads there.
 	reads := func(at site) ([]treeFile, error) {
 		files, err := at.tree.row(doc.ID)
-		body, held := at.tree.document(doc.ID, doc.Path)
+		body, held := at.tree.document(at.cfg.Kind.Extension, doc.ID, doc.Path)
 		if err != nil || !held || w.reads == nil {
 			return files, err
 		}
@@ -923,7 +1054,7 @@ func (s *Stores) commitWrite(ctx context.Context, rd *reading, tgt target, w row
 		return err
 	}
 	plan := func(ctx context.Context, at site) (writePlan, error) {
-		body, held := at.tree.document(doc.ID, doc.Path)
+		body, held := at.tree.document(at.cfg.Kind.Extension, doc.ID, doc.Path)
 		if !held {
 			return writePlan{}, s.errGone(label)
 		}

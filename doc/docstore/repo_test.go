@@ -140,7 +140,7 @@ func TestLostConfigIsNotAMissingOne(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "bad", "")
-	commitDocs(t, s, st, map[string]string{"config.cue": "name: \"bad\"\nfields: {}\n// edited\n"})
+	commitDocs(t, s, st, map[string]string{"config.cue": declared + "name: \"bad\"\nfields: {}\n// edited\n"})
 	dir := s.layout.repoDir(st.Key)
 	loseObject(t, dir, "main:.docstore/config.cue")
 	_, err := s.ReadConfig(t.Context(), "bad")
@@ -200,7 +200,7 @@ func TestReadErrorsThatAreNotTheRepositorys(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || fault.Payload(err).Code == "STORE_UNREADABLE" {
 		t.Errorf("head of a cancelled context = %v", err)
 	}
-	noGit, err := New(Options{Layout: s.layout})
+	noGit, err := New(Options{Kind: testKind, Layout: s.layout})
 	if err != nil {
 		t.Fatal(err)
 	}

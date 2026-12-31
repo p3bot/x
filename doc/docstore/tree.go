@@ -73,17 +73,17 @@ func (r repo) entries(ctx context.Context, commit string) ([]treeFile, error) {
 	return entries, nil
 }
 
-// indexedFiles returns the files that an index build reads at head, the documents
-// and the rows, and config.cue. The index does not read that, but a reader of the
+// indexedFiles returns the files that an index build reads at head, the documents,
+// which have the extension ext, and the rows, and config.cue. The index does not read that, but a reader of the
 // commit the index was built at does, and then finds it in the clone.
-func indexedFiles(ctx context.Context, r repo, head string) ([]treeFile, error) {
+func indexedFiles(ctx context.Context, r repo, ext docformat.Extension, head string) ([]treeFile, error) {
 	t, err := r.tree(ctx, head)
 	if err != nil {
 		return nil, err
 	}
 	var files []treeFile
 	for p, f := range t {
-		switch c := docformat.Classify(p); c.Class {
+		switch c := ext.Classify(p); c.Class {
 		case docformat.ClassDocument, docformat.ClassUnregistered:
 			files = append(files, f)
 		case docformat.ClassNotContent:
@@ -177,12 +177,13 @@ func (t tree) described(doc Document) (need, want []treeFile, err error) {
 	return need, slices.Collect(maps.Values(t.attachments(doc))), nil
 }
 
-// document returns the file of document id. A copy made outside docstore can
+// document returns the file of document id, in a store whose documents have the
+// extension ext. A copy made outside docstore can
 // repeat an id: the file at prefer then wins, and after it the first by path.
-func (t tree) document(id, prefer string) (treeFile, bool) {
+func (t tree) document(ext docformat.Extension, id, prefer string) (treeFile, bool) {
 	var found treeFile
 	for p, f := range t {
-		c := docformat.Classify(p)
+		c := ext.Classify(p)
 		if c.Class != docformat.ClassDocument || c.ID != id {
 			continue
 		}
@@ -196,10 +197,22 @@ func (t tree) document(id, prefer string) (treeFile, bool) {
 	return found, found.path != ""
 }
 
+// namesDocument reports whether a file in the tree has the id and is not named as
+// an attachment, which is all that can be told of a document while the store's
+// kind is not known.
+func (t tree) namesDocument(id string) bool {
+	for p := range t {
+		if idOf(p) == id && !isAttachment(p) {
+			return true
+		}
+	}
+	return false
+}
+
 // holdsID reports whether a file or a row in the tree has the id.
 func (t tree) holdsID(id string) bool {
 	for p := range t {
-		if c := docformat.Classify(p); c.ID == id || (c.Class == docformat.ClassNotContent && path.Base(p) == id+".cue") {
+		if idOf(p) == id || (strings.HasPrefix(p, docformat.MetaDir+"/") && path.Base(p) == id+".cue") {
 			return true
 		}
 	}
@@ -208,14 +221,14 @@ func (t tree) holdsID(id string) bool {
 
 // named returns the document in dir, other than the file at self or document
 // id, that has the name.
-func (t tree) named(dir, name, id, self string) (treeFile, bool) {
+func (t tree) named(ext docformat.Extension, dir, name, id, self string) (treeFile, bool) {
 	for p, f := range t {
 		if path.Dir(p) != dir || p == self {
 			continue
 		}
-		c := docformat.Classify(p)
+		c := ext.Classify(p)
 		if (c.Class == docformat.ClassDocument && c.Name == name && c.ID != id) ||
-			(c.Class == docformat.ClassUnregistered && path.Base(p) == name+".md") {
+			(c.Class == docformat.ClassUnregistered && ext.Stem(path.Base(p)) == name) {
 			return f, true
 		}
 	}
@@ -239,11 +252,11 @@ func (t tree) files(rec record) fileSet {
 		body = t[docformat.ConfigFile]
 	case kindUnregistered:
 		var ok bool
-		if body, ok = t.document(rec.ID, ""); !ok {
+		if body, ok = t.document(rec.ext(), rec.ID, ""); !ok {
 			body = t[rec.Path]
 		}
 	case kindDocument, kindNew:
-		body, _ = t.document(rec.ID, rec.Path)
+		body, _ = t.document(rec.ext(), rec.ID, rec.Path)
 	}
 	if body.path == "" {
 		return fileSet{}
@@ -253,7 +266,7 @@ func (t tree) files(rec record) fileSet {
 		return set
 	}
 	for p, f := range t {
-		c := docformat.Classify(p)
+		c := rec.ext().Classify(p)
 		if c.Class != docformat.ClassAttachment || c.ID != rec.ID {
 			continue
 		}
@@ -410,7 +423,7 @@ func (s *Stores) firstRow(ctx context.Context, st Store, rec record, head string
 	row[docformat.FieldCreated] = docformat.StringValue(created.Format(time.RFC3339))
 	touch(row, s.now())
 	if _, staged := row[docformat.FieldOrder]; !staged {
-		keys, err := r.orderKeys(ctx, t, dir, rec.ID)
+		keys, err := r.orderKeys(ctx, t, rec.ext(), dir, rec.ID)
 		if err != nil {
 			return nil, err
 		}

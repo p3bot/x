@@ -115,7 +115,7 @@ func TestMissingCheckoutWithStagedMetadata(t *testing.T) {
 		if err := os.Remove(co.Path); err != nil {
 			t.Fatal(err)
 		}
-		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), CheckMissingCheckout).Fix, "run kb discard "+co.Path+", which also drops the metadata staged in it")
+		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), CheckMissingCheckout).Fix, "run kb discard "+co.Path+"; ending it also drops the metadata staged in it")
 		forceRelease(t, s, st, idA)
 		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), CheckStaleCheckout).Fix, "status is \"accepted\"", "report it to the user", "run kb discard "+co.Path)
 	})

@@ -107,8 +107,9 @@ type SyncOutcome struct {
 	// zero for a local store.
 	LastSync time.Time
 	// Err is nil when the store's clone is at its host's head, or was moved past
-	// it meanwhile, and holds every document, row, and config.cue there. A local
-	// store has nothing to sync, and never fails.
+	// it meanwhile, and holds every document, row, and config.cue there. A store
+	// whose kind cannot be read there is synced, and Err says why its documents are
+	// not served. A local store has nothing to sync, and never fails.
 	Err error
 }
 

@@ -57,6 +57,8 @@ const (
 type Config struct {
 	// Name is the store's canonical name.
 	Name string
+	// Kind is what the store holds. It never changes once a store has one.
+	Kind StoreKind
 	// Driver is the lock driver the config names, or empty.
 	Driver Driver
 	// SizeCap is the attachment size cap in bytes.
@@ -128,6 +130,9 @@ func (s Schema) Lookup(name string) (FieldSpec, bool) {
 // key, field type, or policy value is a problem, never ignored, so a machine
 // older than a config refuses to act on a rule it cannot read. Every failure
 // is a *DecodeError.
+//
+// Its format must be ConfigFormat, and it must declare a whole kind. Neither has
+// a default.
 func DecodeConfig(src []byte) (Config, error) {
 	fields, err := parseData(ConfigFile, src)
 	if err != nil {
@@ -135,9 +140,17 @@ func DecodeConfig(src []byte) (Config, error) {
 	}
 	var ps problems
 	cfg := Config{SizeCap: DefaultSizeCap}
-	var haveName, haveFields bool
+	var haveFormat, haveName, haveKind, haveFields bool
 	for _, f := range fields {
 		switch f.Name {
+		case "format":
+			haveFormat = true
+			if s, ok := f.Value.Text(); !ok || s != ConfigFormat {
+				ps.add("format", "want %q, got %s", ConfigFormat, f.Value)
+			}
+		case "kind":
+			haveKind = true
+			cfg.Kind = decodeStoreKind(&ps, f.Value)
 		case "name":
 			haveName = true
 			cfg.Name = decodeStoreName(&ps, f.Value)
@@ -154,8 +167,14 @@ func DecodeConfig(src []byte) (Config, error) {
 			ps.add(joinPath("", f.Name), "unknown key")
 		}
 	}
+	if !haveFormat {
+		ps.add("format", "required")
+	}
 	if !haveName {
 		ps.add("name", "required")
+	}
+	if !haveKind {
+		ps.add("kind", "required")
 	}
 	if !haveFields {
 		ps.add("fields", "required")

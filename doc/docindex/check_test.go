@@ -66,7 +66,7 @@ func TestCheckReadsWhatTheLogHolds(t *testing.T) {
 	if err := Check(t.Context(), path); err != nil {
 		t.Error(err)
 	}
-	if got, err := x.Built(t.Context(), alpha.Key); err != nil || got != head {
+	if got, err := x.Built(t.Context(), alpha.Key); err != nil || got.Commit != head {
 		t.Errorf("Built = %q, %v", got, err)
 	}
 }

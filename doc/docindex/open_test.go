@@ -74,7 +74,7 @@ func TestOpenCreatesAnEmptyIndex(t *testing.T) {
 			}
 		}
 		x := openIndex(t, path)
-		if got, err := x.Built(t.Context(), alpha.Key); err != nil || got != "" {
+		if got, err := x.Built(t.Context(), alpha.Key); err != nil || got != (Build{}) {
 			t.Errorf("%s: Built = %q, %v", name, got, err)
 		}
 	}
@@ -98,7 +98,7 @@ func TestOpenRecreatesAnOlderSchema(t *testing.T) {
 	path, want := closedIndex(t, r, head)
 	exec(t, path, `PRAGMA user_version=0`, `CREATE TABLE left_over (a)`)
 	x := openIndex(t, path)
-	if got, err := x.Built(t.Context(), alpha.Key); err != nil || got != "" {
+	if got, err := x.Built(t.Context(), alpha.Key); err != nil || got != (Build{}) {
 		t.Fatalf("Built = %q, %v", got, err)
 	}
 	update(t, x, alpha, head, r)

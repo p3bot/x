@@ -198,7 +198,7 @@ func TestIndexUpdateFetchesWhatChanged(t *testing.T) {
 		t.Errorf("the clone holds the superseded version: %v, %v", left, err)
 	}
 
-	config := "name: \"team\"\nfields: {}\n// edited\n"
+	config := declared + "name: \"team\"\nfields: {}\n// edited\n"
 	b.commit(t, s, st, map[string]string{planFile: "fourth\n", docformat.ConfigFile: config})
 	listAll(t, s)
 	fetches.want(t, "a changed document and config", b.blobs(t, s, st, planFile, docformat.ConfigFile))
@@ -241,7 +241,7 @@ func TestMetaGetFetchesAttachmentsOnce(t *testing.T) {
 	fetches := recordFetches(s, nil)
 	for range 2 {
 		want := []string{"a.txt 1 text/plain", "b.txt 2 text/plain", "c.txt 3 text/plain", "d.txt 2 text/plain"}
-		if m := metaGet(t, s, idA); !slices.Equal(attachmentLines(m.Attachments), want) || m.BackLinksErr != nil {
+		if m := metaGet(t, s, idA); !slices.Equal(attachmentLines(m.Attachments), want) || m.LinksErr != nil {
 			t.Errorf("metadata = %+v", m)
 		}
 	}
@@ -258,7 +258,7 @@ func TestConfigReadsFetchTheConfig(t *testing.T) {
 			return errors.Join(err, d.ConfigErr)
 		},
 	} {
-		b, s, st := hostedStore(t, map[string]string{"a.md": "a", docformat.ConfigFile: "name: \"team\"\nfields: {}\n// edited\n"})
+		b, s, st := hostedStore(t, map[string]string{"a.md": "a", docformat.ConfigFile: declared + "name: \"team\"\nfields: {}\n// edited\n"})
 		fetches := recordFetches(s, nil)
 		for range 2 {
 			if err := read(s); err != nil {
@@ -298,11 +298,10 @@ func TestHeadWithoutAStore(t *testing.T) {
 			}
 			fetches := recordFetches(s, nil)
 			b.commit(t, s, st, map[string]string{planFile: gone, docformat.ConfigFile: gone})
-			if page := listAll(t, s); page.Total != 0 {
-				t.Errorf("List = %+v", page)
-			}
-			_, err := s.Get(t.Context(), Input{Text: idA})
-			wantCode(t, err, "NOT_FOUND", 3)
+			_, err := s.List(t.Context(), ListRequest{})
+			wantCode(t, err, "STORE_CONFIG_MISSING", 78)
+			_, err = s.Get(t.Context(), Input{Text: idA})
+			wantCode(t, err, "STORE_CONFIG_MISSING", 78)
 			_, err = s.ReadConfig(t.Context(), "team")
 			wantCode(t, err, "STORE_CONFIG_MISSING", 78)
 			fetches.want(t, "a head with no store")
@@ -445,8 +444,8 @@ func TestBlobsLostFromACloneAfterIndexing(t *testing.T) {
 		"metadata": {func(s *Stores) error { _, err := s.MetaGet(t.Context(), Input{Text: idA}); return err },
 			[]string{docformat.ConfigFile, rowPath(t, idA), att + "a.txt", att + "b.txt", att + "c.txt"}},
 		"back-links": {func(s *Stores) error {
-			links, err := s.backLinks(t.Context(), nil, idA)
-			if len(links) != 1 || links[0].Field != "related" {
+			links, err := s.links(t.Context(), nil, idA, nil)
+			if len(links.back) != 1 || links.back[0].Field != "related" {
 				t.Errorf("back-links = %+v", links)
 			}
 			return err

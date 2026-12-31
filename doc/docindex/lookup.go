@@ -19,8 +19,9 @@ type Document struct {
 	// Address is the path part of store:path. It is not unique.
 	Address string
 	// ID is empty for an unregistered document.
-	ID    string
-	Name  string
+	ID   string
+	Name string
+	// Title is empty for a document with none, as every one in a plain store is.
 	Title string
 	// Row is nil when the document has no row or its row does not decode.
 	Row docformat.Row
@@ -130,10 +131,10 @@ func (x *Index) Candidates(ctx context.Context, stores []string) (_ []Candidate,
 	var out []Candidate
 	err = x.read(ctx, func(tx *sql.Tx) error {
 		out, err = collect(ctx, tx, func(rows *sql.Rows) (c Candidate, err error) {
-			err = rows.Scan(&c.Store.Key, &c.Store.Name, &c.Address, &c.Name, &c.ID)
+			err = rows.Scan(append(c.Store.columns(), &c.Address, &c.Name, &c.ID)...)
 			return c, err
 		}, `
-SELECT s.key, s.name, d.address, d.name, d.id
+SELECT `+storeColumns+`, d.address, d.name, d.id
 FROM documents d JOIN stores s ON s.key = d.store
 WHERE d.store IN (SELECT value FROM json_each(?))
 ORDER BY s.name, s.key, d.address, d.path`, covered)
@@ -254,8 +255,8 @@ func documents(ctx context.Context, tx *sql.Tx, ids []int64) ([]Document, error)
 		var data []byte
 		var rowErr sql.NullString
 		d := &f.d
-		err = rows.Scan(&f.doc, &d.Store.Key, &d.Store.Name, &d.Path, &d.Address, &d.ID, &d.Name, &d.Title,
-			&modified, &d.Author, &data, &rowErr)
+		err = rows.Scan(append(append([]any{&f.doc}, d.Store.columns()...), &d.Path, &d.Address, &d.ID, &d.Name, &d.Title,
+			&modified, &d.Author, &data, &rowErr)...)
 		if err != nil {
 			return f, err
 		}
@@ -272,7 +273,7 @@ func documents(ctx context.Context, tx *sql.Tx, ids []int64) ([]Document, error)
 		}
 		return f, nil
 	}, `
-SELECT d.doc, s.key, s.name, d.path, d.address, d.id, d.name, d.title, d.modified, d.author, r.data, r.error
+SELECT d.doc, `+storeColumns+`, d.path, d.address, d.id, d.name, d.title, d.modified, d.author, r.data, r.error
 FROM documents d
 JOIN stores s ON s.key = d.store
 LEFT JOIN rows r ON r.store = d.store AND r.id = d.id

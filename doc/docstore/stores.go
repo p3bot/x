@@ -33,6 +33,8 @@ type CreatedStore struct {
 	Store Store
 	// Path is its repository.
 	Path string
+	// Kind is the store's kind, which is the tool's own.
+	Kind docformat.StoreKind
 	// Commit is the commit that added its config.cue, and nothing else.
 	Commit string
 	Cost   githost.Cost
@@ -45,7 +47,7 @@ type CreatedStore struct {
 // it. A failure leaves neither, unless it came after the store was registered,
 // which leaves both and carries the CreatedStore with fault.WithResult.
 func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore, err error) {
-	config, err := newConfig(n.Name, n.Alias, n.Schema)
+	config, err := s.newConfig(n.Name, n.Alias, n.Schema)
 	if err != nil {
 		return CreatedStore{}, err
 	}
@@ -87,7 +89,7 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 	if err != nil && !reg.has(st.Key) {
 		return CreatedStore{}, err
 	}
-	created := CreatedStore{Store: reg.byKey(st.Key), Path: r.dir, Commit: commit, Cost: cost, Visibility: githost.VisibilityPrivate}
+	created := CreatedStore{Store: reg.byKey(st.Key), Path: r.dir, Kind: s.kind.StoreKind, Commit: commit, Cost: cost, Visibility: githost.VisibilityPrivate}
 	if err != nil {
 		err = landed(fmt.Sprintf("store %s is created", created.Store.AddressName), err, fixSaved)
 		return created, fault.WithResult(err, created)
@@ -97,14 +99,14 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 
 // newConfig is the config.cue of a new store, once its name, alias, and schema
 // are checked.
-func newConfig(name, alias string, schema docformat.Schema) ([]byte, error) {
+func (s *Stores) newConfig(name, alias string, schema docformat.Schema) ([]byte, error) {
 	if err := checkStoreName("store name", name); err != nil {
 		return nil, err
 	}
 	if err := checkNewAlias(alias); err != nil {
 		return nil, err
 	}
-	config, err := docformat.EncodeConfig(docformat.Config{Name: name, Schema: schema})
+	config, err := docformat.EncodeConfig(docformat.Config{Name: name, Kind: s.kind.StoreKind, Schema: schema})
 	if err != nil {
 		return nil, invalidArgument("the field schema is not valid: "+err.Error(), "correct the schema").WithCause(err)
 	}
@@ -227,7 +229,7 @@ func (s *Stores) forget(ctx context.Context, store string) (_ ForgottenStore, er
 			err = join(err, s.release(lock))
 		}
 	}()
-	if err := s.refuseCheckouts(st); err != nil {
+	if err := s.refuseCheckouts(ctx, st); err != nil {
 		return ForgottenStore{}, err
 	}
 	// Opened before the registry changes, so an index that cannot be opened
@@ -275,7 +277,8 @@ func (s *Stores) removeStore(ctx context.Context, ses *session, key string, lock
 	return lock, err
 }
 
-// ListStores returns the registered stores, by name. It syncs none.
+// ListStores returns the registered stores of every kind, by name. It syncs none,
+// and a store whose kind cannot be read is listed with the reason.
 func (s *Stores) ListStores(ctx context.Context) ([]StoreStatus, error) {
 	reg, err := s.loadRegistry(ctx)
 	if err != nil {
@@ -285,6 +288,9 @@ func (s *Stores) ListStores(ctx context.Context) ([]StoreStatus, error) {
 	for i, st := range reg.stores {
 		if out[i], err = s.status(reg, st); err != nil {
 			return nil, err
+		}
+		if out[i].Kind, out[i].KindErr = s.kindNow(ctx, st); ctx.Err() != nil {
+			return nil, context.Cause(ctx)
 		}
 	}
 	return out, nil
@@ -298,6 +304,10 @@ type StoreStatus struct {
 	SyncTTL  time.Duration
 	// LastSync is zero for a store never synced, which a local store never is.
 	LastSync time.Time
+	// Kind is the store's kind at the head it is read at, or the zero kind when
+	// KindErr says why it cannot be read.
+	Kind    docformat.StoreKind
+	KindErr error
 }
 
 func (s *Stores) status(reg registry, st Store) (StoreStatus, error) {
@@ -353,6 +363,9 @@ func (s *Stores) details(ctx context.Context, store string) (StoreDetails, error
 		return fail(err)
 	}
 	status, statusErr := s.status(reg, file.Store)
+	if status.KindErr = err; err == nil {
+		status.Kind, status.KindErr = s.decodeKind(file.Store, file.Source)
+	}
 	if statusErr != nil {
 		return fail(join(err, statusErr))
 	}
@@ -468,7 +481,8 @@ func (s *Stores) built(ctx context.Context, st Store) (_ string, err error) {
 		return "", err
 	}
 	defer func() { err = join(err, ses.close()) }()
-	return ses.index.Built(ctx, st.Key)
+	build, err := ses.index.Built(ctx, st.Key)
+	return build.Commit, err
 }
 
 // SetAlias sets or replaces a store's alias on this machine and returns the

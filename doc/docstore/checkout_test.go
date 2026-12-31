@@ -39,7 +39,7 @@ func checkIn(t *testing.T, s *Stores, path string) CheckedIn {
 }
 
 func configWith(name string, policy docformat.Policy, extra string) string {
-	return "name: \"" + name + "\"\npolicy: default: \"" + string(policy) + "\"\nfields: {" + extra + "}\n"
+	return declared + "name: \"" + name + "\"\npolicy: default: \"" + string(policy) + "\"\nfields: {" + extra + "}\n"
 }
 
 // headOf returns the store's content branch in its repository on this machine,
@@ -378,6 +378,7 @@ func dieAt(t *testing.T, s *Stores, n int, op func(*Stores) error) (dead bool) {
 	var mu sync.Mutex
 	runs := 0
 	dying, err := New(Options{
+		Kind:   testKind,
 		Layout: s.layout, Settings: s.settings, Git: gitcli.ProcessEnv(), Host: "laptop",
 		Trace: func(githost.Event) {
 			mu.Lock()
@@ -628,8 +629,10 @@ func TestRefusedCheckoutsLeaveNothing(t *testing.T) {
 				if got := stateOf(t, s, st); len(got) > 0 || !slices.Equal(locksOf(t, s, st), before) {
 					t.Errorf("left %v and locks %v", got, locksOf(t, s, st))
 				}
-				if got := body(t, s, "plan"); got != "plan" {
-					t.Errorf("a read is served %q", got)
+				if got, err := s.Get(t.Context(), Input{Text: "plan"}); tc.config == gone {
+					wantCode(t, err, tc.code, tc.exit)
+				} else if err != nil || string(got.Body) != "plan" {
+					t.Errorf("a read is served %q, %v", got.Body, err)
 				}
 				if !tc.lock {
 					_, err = s.Create(t.Context(), "scratch:other")
@@ -656,7 +659,7 @@ func TestCheckoutNeedsAHostOnlyForALock(t *testing.T) {
 		s.host = ""
 		st := b.init(t, s, "scratch", "")
 		commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan", "open/" + idB + "-plan.md": "plan",
-			"config.cue": "name: \"scratch\"\npolicy: paths: open: \"optimistic\"\nfields: {}\n"})
+			"config.cue": declared + "name: \"scratch\"\npolicy: paths: open: \"optimistic\"\nfields: {}\n"})
 		if _, err := s.Checkout(t.Context(), Input{Text: idA}); err == nil || !strings.Contains(err.Error(), "host name") {
 			t.Errorf("error = %v, want the missing host reported", err)
 		}

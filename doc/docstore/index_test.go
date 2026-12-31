@@ -67,8 +67,8 @@ func TestAnIndexOfAnOlderSchemaIsRebuiltByARead(t *testing.T) {
 		if got := metaGet(t, s, idA).Document.Row; !reflect.DeepEqual(got, want) {
 			t.Errorf("row = %v, want %v", got, want)
 		}
-		if v, err := s.stateVersion(t.Context()); err != nil || v != 5 {
-			t.Errorf("state version = %d, %v; want 5", v, err)
+		if v, err := s.stateVersion(t.Context()); err != nil || v != 6 {
+			t.Errorf("state version = %d, %v; want 6", v, err)
 		}
 	})
 }
@@ -80,7 +80,7 @@ func TestRecoveryStopsAtANewerState(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		b.init(t, s, "one", "")
-		err := s.withIndex(t.Context(), nil, s.pick(), func(*session) error {
+		err := s.withIndex(t.Context(), nil, coverage{pick: s.pick()}, func(*session) error {
 			writeNewerState(t, s)
 			return docindex.ErrCorrupt
 		})
@@ -97,7 +97,7 @@ func TestSecondCorruptionIsReturned(t *testing.T) {
 		s := b.stores(t)
 		b.init(t, s, "one", "")
 		runs := 0
-		err := s.withIndex(t.Context(), nil, s.pick(), func(*session) error {
+		err := s.withIndex(t.Context(), nil, coverage{pick: s.pick()}, func(*session) error {
 			runs++
 			return docindex.ErrCorrupt
 		})
@@ -207,7 +207,7 @@ func TestGetFollowsAMovedIndex(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = s.withIndex(t.Context(), nil, s.pick(), func(ses *session) error {
+		err = s.withIndex(t.Context(), nil, coverage{pick: s.pick()}, func(ses *session) error {
 			was := ses.heads[st.Key]
 			now := b.commit(t, s, st, map[string]string{idA + "-plan.md": gone, idA + "-renamed.md": "new"})
 			if got := body(t, other, idA); got != "new" {
@@ -244,7 +244,7 @@ func TestAFailedLookupFollowsAMovedIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		stale := fault.CodeNotFound.New("stale", "none")
-		err = s.withIndex(t.Context(), nil, s.pick(), func(ses *session) error {
+		err = s.withIndex(t.Context(), nil, coverage{pick: s.pick()}, func(ses *session) error {
 			runs := 0
 			res, lock, err := ses.settle(t.Context(), func() (Resolution, error) {
 				if runs++; runs > 1 {
@@ -327,7 +327,7 @@ func TestForgottenStoreUnderAnOpenOperation(t *testing.T) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
 		b.commit(t, s, st, map[string]string{idA + "-plan.md": "plan"})
-		err := s.withIndex(t.Context(), nil, s.pick(), func(ses *session) error {
+		err := s.withIndex(t.Context(), nil, coverage{pick: s.pick()}, func(ses *session) error {
 			if _, err := s.Forget(t.Context(), "scratch"); err != nil {
 				t.Fatal(err)
 			}
@@ -377,7 +377,7 @@ func TestTraceReachesEveryGitRun(t *testing.T) {
 	s := newStores(t)
 	var mu sync.Mutex
 	names := map[string]bool{}
-	s, err := New(Options{Layout: s.layout, Settings: s.settings, Git: gitcli.ProcessEnv(), Trace: func(e githost.Event) {
+	s, err := New(Options{Kind: testKind, Layout: s.layout, Settings: s.settings, Git: gitcli.ProcessEnv(), Trace: func(e githost.Event) {
 		mu.Lock()
 		defer mu.Unlock()
 		names[e.Name] = true

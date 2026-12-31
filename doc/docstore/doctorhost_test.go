@@ -264,7 +264,7 @@ func TestDoctorFixesOfACheckinJudgeWhereItWrites(t *testing.T) {
 			co := checkOut(t, s, idB)
 			writeFile(t, co.Path, "other\nmine\n")
 			commitTo(t, hostDir(t, s, st), map[string]string{
-				configPath:                "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: " + dir + ": \"readonly\"}\nfields: {" + testFields + "}\n",
+				configPath:                declared + "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: " + dir + ": \"readonly\"}\nfields: {" + testFields + "}\n",
 				".docstore/notes/" + file: gone, ".docstore/ideas/" + file: "other\n", ".docstore/" + rowPath(t, idB): gone,
 			})
 			if _, err := s.Sync(t.Context()); err != nil {
@@ -446,9 +446,9 @@ func TestDoctorOfAPublicStore(t *testing.T) {
 		config string
 		warned bool
 	}{
-		"exclusive by default": {"name: \"team\"\nfields: {}\n", true},
-		"an exclusive path":    {"name: \"team\"\npolicy: {default: \"optimistic\", paths: {secret: \"exclusive\"}}\nfields: {}\n", true},
-		"optimistic":           {"name: \"team\"\npolicy: default: \"optimistic\"\nfields: {}\n", false},
+		"exclusive by default": {declared + "name: \"team\"\nfields: {}\n", true},
+		"an exclusive path":    {declared + "name: \"team\"\npolicy: {default: \"optimistic\", paths: {secret: \"exclusive\"}}\nfields: {}\n", true},
+		"optimistic":           {declared + "name: \"team\"\npolicy: default: \"optimistic\"\nfields: {}\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newHostedBackend(t)

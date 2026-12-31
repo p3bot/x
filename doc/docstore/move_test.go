@@ -268,7 +268,7 @@ func TestPolicyOfAMove(t *testing.T) {
 	t.Parallel()
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.movable(t)
-		commitDocs(t, s, st, map[string]string{"config.cue": "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: {frozen: \"readonly\", busy: \"exclusive\"}}\nfields: {" + testFields + "}\n"})
+		commitDocs(t, s, st, map[string]string{"config.cue": declared + "name: \"scratch\"\npolicy: {default: \"optimistic\", paths: {frozen: \"readonly\", busy: \"exclusive\"}}\nfields: {" + testFields + "}\n"})
 		noTransactions(t, s)
 		_, err := s.Move(t.Context(), Input{Text: idA}, "scratch:frozen/plan", nil)
 		if p := wantCode(t, err, "READONLY", 4); !strings.Contains(p.Message, "scratch:frozen/plan") {

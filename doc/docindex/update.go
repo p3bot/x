@@ -23,19 +23,29 @@ type Store struct {
 	// Name is the store's canonical name. It is searchable and orders stores,
 	// and a change of it rebuilds the partition.
 	Name string
+	// Kind is the kind that the store's config.cue declares at the commit the
+	// partition is built at. It decides which files are documents and what their
+	// titles are, so a change of it rebuilds the partition.
+	Kind docformat.StoreKind
 }
 
-// Built returns the commit the store's partition was built from, or "" when the
-// store is not indexed.
-func (x *Index) Built(ctx context.Context, key string) (_ string, err error) {
+// Build is what a store's partition was built from.
+type Build struct {
+	Store Store
+	// Commit is empty when the store is not indexed.
+	Commit string
+}
+
+// Built returns what the store's partition was built from, or the zero Build when
+// the store is not indexed.
+func (x *Index) Built(ctx context.Context, key string) (_ Build, err error) {
 	defer annotate(&err, "read built-from commit of "+key)
-	p, err := x.partition(ctx, key)
-	return p.built, err
+	return x.build(ctx, key)
 }
 
 // Update brings the store's partition to head, reading only what changed since
 // its built-from commit. It builds in full when there is no such commit, the
-// store's name differs from the one recorded, or the source reports
+// store's name or kind differs from the one recorded, or the source reports
 // ErrNotAncestor. Every source read finishes before the write lock is taken,
 // and the partition changes in one transaction, so a failure keeps the previous
 // build. When updates of one store race, the index ends at the head of the one
@@ -46,20 +56,20 @@ func (x *Index) Update(ctx context.Context, store Store, head string, src Source
 		return err
 	}
 	for {
-		was, err := x.partition(ctx, store.Key)
+		was, err := x.build(ctx, store.Key)
 		if err != nil {
 			return err
 		}
-		since := was.built
-		if was.name != store.Name {
+		since := was.Commit
+		if was.Store != store {
 			since = ""
 		}
 		if since == head {
 			return nil
 		}
-		b, err := readBatch(ctx, src, store.Key, since, head)
+		b, err := readBatch(ctx, src, store, since, head)
 		if errors.Is(err, ErrNotAncestor) && since != "" {
-			b, err = readBatch(ctx, src, store.Key, "", head)
+			b, err = readBatch(ctx, src, store, "", head)
 		}
 		if err != nil {
 			return err
@@ -81,11 +91,11 @@ func (x *Index) Rebuild(ctx context.Context, store Store, head string, src Sourc
 	if err := checkBuild(store, head); err != nil {
 		return err
 	}
-	b, err := readBatch(ctx, src, store.Key, "", head)
+	b, err := readBatch(ctx, src, store, "", head)
 	if err != nil {
 		return err
 	}
-	return x.apply(ctx, store, head, b, partition{})
+	return x.apply(ctx, store, head, b, Build{})
 }
 
 // Forget deletes the store's partition. An unknown key is not an error. An
@@ -101,25 +111,34 @@ func checkBuild(store Store, head string) error {
 	if store.Key == "" || store.Name == "" || head == "" {
 		return fmt.Errorf("store key %q, name %q, and head %q must all be set", store.Key, store.Name, head)
 	}
+	if err := store.Kind.Check(); err != nil {
+		return fmt.Errorf("store %s: %w", store.Key, err)
+	}
 	return nil
 }
 
-type partition struct{ name, built string }
-
 var errMoved = errors.New("partition moved during the update")
 
-func (x *Index) partition(ctx context.Context, key string) (partition, error) {
-	return readPartition(ctx, x.db, key)
+func (x *Index) build(ctx context.Context, key string) (Build, error) {
+	return readBuild(ctx, x.db, key)
 }
 
-// readPartition returns the zero partition for a store that is not indexed.
-func readPartition(ctx context.Context, q queryer, key string) (partition, error) {
-	var p partition
-	err := q.QueryRowContext(ctx, `SELECT name, built FROM stores WHERE key = ?`, key).Scan(&p.name, &p.built)
+// readBuild returns the zero Build for a store that is not indexed.
+func readBuild(ctx context.Context, q queryer, key string) (Build, error) {
+	var b Build
+	err := q.QueryRowContext(ctx, `SELECT `+storeColumns+`, s.built FROM stores s WHERE s.key = ?`, key).
+		Scan(append(b.Store.columns(), &b.Commit)...)
 	if errors.Is(err, sql.ErrNoRows) {
-		return partition{}, nil
+		return Build{}, nil
 	}
-	return p, err
+	return b, err
+}
+
+// storeColumns selects a Store from the stores table s, for columns to scan.
+const storeColumns = `s.key, s.name, s.kind, s.extension, s.syntax`
+
+func (s *Store) columns() []any {
+	return []any{&s.Key, &s.Name, &s.Kind.Name, &s.Kind.Extension, &s.Kind.Syntax}
 }
 
 // stamp is the commit behind a change, and the change's place in the stream,
@@ -158,17 +177,17 @@ type batch struct {
 	blobs   map[string][]byte
 }
 
-func readBatch(ctx context.Context, src Source, key, since, head string) (batch, error) {
+func readBatch(ctx context.Context, src Source, store Store, since, head string) (batch, error) {
 	b := batch{full: since == "", since: since, files: map[string]file{}, related: map[string]stamp{}}
 	seq := 0
-	for c, err := range src.Changes(ctx, key, since, head) {
+	for c, err := range src.Changes(ctx, store.Key, since, head) {
 		if err != nil {
 			return batch{}, fmt.Errorf("read changes: %w", err)
 		}
 		if c.Path == "" || (!c.Removed && c.Blob == "") {
 			return batch{}, fmt.Errorf("read changes: a write of %q has no path or no blob", c.Path)
 		}
-		f, ok := classify(c.Path)
+		f, ok := classify(store.Kind.Extension, c.Path)
 		if !ok {
 			continue
 		}
@@ -192,7 +211,7 @@ func readBatch(ctx context.Context, src Source, key, since, head string) (batch,
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	blobs, err := src.Blobs(ctx, key, ids)
+	blobs, err := src.Blobs(ctx, store.Key, ids)
 	if err != nil {
 		return batch{}, fmt.Errorf("read blobs: %w", err)
 	}
@@ -205,15 +224,15 @@ func readBatch(ctx context.Context, src Source, key, since, head string) (batch,
 	return b, nil
 }
 
-// classify reports what the index holds for p, and false for a path it does
-// not index. A row is only one at the path docformat.RowPath gives its id.
-func classify(p string) (file, bool) {
-	c := docformat.Classify(p)
+// classify reports what the index holds for p in a store whose documents have
+// the extension ext, and false for a path it does not index. A row is only one at the path docformat.RowPath gives its id.
+func classify(ext docformat.Extension, p string) (file, bool) {
+	c := ext.Classify(p)
 	switch c.Class {
 	case docformat.ClassDocument:
 		return file{kind: kindDocument, id: c.ID, name: c.Name}, true
 	case docformat.ClassUnregistered:
-		return file{kind: kindDocument, name: strings.TrimSuffix(path.Base(p), ".md")}, true
+		return file{kind: kindDocument, name: ext.Stem(path.Base(p))}, true
 	case docformat.ClassAttachment:
 		return file{kind: kindAttachment, id: c.ID, name: c.Name}, true
 	case docformat.ClassNotContent:
@@ -226,16 +245,16 @@ func classify(p string) (file, bool) {
 	return file{}, false
 }
 
-// apply writes b in one transaction. was is the partition b was read against;
+// apply writes b in one transaction. was is the build b was read against;
 // a full build replaces whatever is there.
-func (x *Index) apply(ctx context.Context, store Store, head string, b batch, was partition) error {
+func (x *Index) apply(ctx context.Context, store Store, head string, b batch, was Build) error {
 	return write(ctx, x.db, func(tx *sql.Tx) error {
 		if b.full {
 			if err := clearPartition(ctx, tx, store.Key); err != nil {
 				return err
 			}
 		} else {
-			now, err := readPartition(ctx, tx, store.Key)
+			now, err := readBuild(ctx, tx, store.Key)
 			if err != nil {
 				return err
 			}
@@ -262,8 +281,9 @@ func (x *Index) apply(ctx context.Context, store Store, head string, b batch, wa
 			}
 		}
 		_, err := tx.ExecContext(ctx, `
-INSERT INTO stores (key, name, built) VALUES (?, ?, ?)
-ON CONFLICT (key) DO UPDATE SET name = excluded.name, built = excluded.built`, store.Key, store.Name, head)
+INSERT INTO stores (key, name, kind, extension, syntax, built) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (key) DO UPDATE SET built = excluded.built`,
+			store.Key, store.Name, store.Kind.Name, store.Kind.Extension, store.Kind.Syntax, head)
 		return err
 	})
 }
@@ -353,7 +373,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (store, path) DO UPDATE SET
     title = excluded.title, modified = excluded.modified, author = excluded.author
 RETURNING doc`,
-		a.store.Key, p, dir, f.name, address, f.id, title(string(body)),
+		a.store.Key, p, dir, f.name, address, f.id, title(a.store.Kind.Syntax, string(body)),
 		storedTime(f.stamp.time), f.stamp.author).Scan(&doc)
 	if err != nil {
 		return err
