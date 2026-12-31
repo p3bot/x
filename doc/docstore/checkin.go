@@ -85,7 +85,7 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 	var e *edit
 	var finished *Rebase
 	read := func() error {
-		return s.withStore(ctx, co.st.Key, func() (err error) {
+		return s.withStore(ctx, co.st, func() (err error) {
 			if finished, err = s.finishRebase(ctx, co); err != nil || finished != nil {
 				return err
 			}
@@ -157,7 +157,7 @@ func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn,
 
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	indexErr := join(c.w.unsettled, s.refreshIndex(ctx, co.st.Key))
+	indexErr := join(c.w.unsettled, s.refreshIndex(ctx, co.st))
 	// The commit made here has the tree of the one the host stored.
 	left, matched, conflicts, err := s.endCheckin(ctx, e, c.commit)
 	if left {
@@ -217,7 +217,7 @@ func (s *Stores) thenSettle(co *checkout, matched bool, err error) error {
 // removal then failed.
 func (s *Stores) endCheckin(ctx context.Context, e *edit, commit string) (left, matched bool, conflicts []FieldConflict, err error) {
 	co := e.co
-	err = s.withStore(ctx, co.st.Key, func() error {
+	err = s.withStore(ctx, co.st, func() error {
 		rec, err := s.readRecord(co.st.Key, co.rec.name())
 		if errors.Is(err, fs.ErrNotExist) {
 			// Another command ended it, and a later change with it.
@@ -305,15 +305,15 @@ func (s *Stores) errChangedSince(co *checkout, commit string, conflicts []FieldC
 // record makes the next read sync. A hosted store whose head's content cannot be
 // fetched is left to the next read, which brings its index up or serves the
 // commit it was built at, so that the write is not reported as one to repeat.
-func (s *Stores) refreshIndex(ctx context.Context, key string) error {
+func (s *Stores) refreshIndex(ctx context.Context, st Store) error {
 	cover := func(reg registry) ([]Store, error) {
-		if !reg.has(key) {
-			return nil, errForgotten(key)
+		if !reg.has(st.Key) {
+			return nil, errForgotten(st.Key)
 		}
-		return []Store{reg.byKey(key)}, nil
+		return []Store{reg.byKey(st.Key)}, nil
 	}
 	rd := newReading()
-	rd.tried[key] = true
+	rd.tried[st.repoKey] = true
 	err := s.withIndex(ctx, rd, coverage{cover, kindAny}, func(*session) error { return nil })
 	if _, failed := errors.AsType[*fetchError](err); failed {
 		return nil
@@ -351,7 +351,7 @@ type committer struct {
 // already holds all that the edit changes.
 func (c *committer) run(ctx context.Context) error {
 	s, co := c.stores, c.co
-	if co.settings.ReadOnly {
+	if co.settings.readOnly() {
 		return s.errReadOnlyMachine(co.st)
 	}
 	reg, err := s.loadRegistry(ctx)
@@ -392,18 +392,16 @@ func (c *committer) attempt(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	lockIDs := 0
+	var locks map[string]int
 	if co.rec.Kind == kindConfig {
-		held, err := c.w.locks.List(ctx)
-		if err != nil {
+		if locks, err = c.w.locks.Count(ctx); err != nil {
 			return false, hostFailure(co.st, err)
 		}
-		lockIDs = len(held)
 	}
 
 	var commit string
 	err = s.fetching(ctx, nil, func() (l lack, err error) {
-		err = s.withStore(ctx, co.st.Key, func() error {
+		err = s.withStore(ctx, co.st, func() error {
 			if err := s.unmoved(co); err != nil {
 				return err
 			}
@@ -412,7 +410,7 @@ func (c *committer) attempt(ctx context.Context) (bool, error) {
 				return err
 			}
 			if co.rec.Kind == kindConfig {
-				commit, err = c.buildConfig(ctx, head, lockIDs)
+				commit, err = c.buildConfig(ctx, head, locks)
 			} else {
 				commit, err = c.buildDocument(ctx, head)
 			}
@@ -496,7 +494,7 @@ func (c *committer) rebasing(now fileSet) (rebases, fromNothing bool) {
 }
 
 // buildDocument checks the edit against head and returns a commit of it. The
-// caller holds the store's lock.
+// caller holds the repository's lock.
 func (c *committer) buildDocument(ctx context.Context, head string) (string, error) {
 	s, co, rec := c.stores, c.co, c.co.rec
 	cfg, err := s.documentConfig(ctx, co.st, head)
@@ -690,8 +688,8 @@ func describeViolations(violations []docformat.Violation) string {
 }
 
 // buildConfig is buildDocument for a config checkout. locks is how many locks
-// the repository holds.
-func (c *committer) buildConfig(ctx context.Context, head string, locks int) (string, error) {
+// each store in the repository holds, by its own name.
+func (c *committer) buildConfig(ctx context.Context, head string, locks map[string]int) (string, error) {
 	s, co := c.stores, c.co
 	current, err := s.config(ctx, co.st, head)
 	if err != nil {
@@ -723,12 +721,53 @@ func (c *committer) buildConfig(ctx context.Context, head string, locks int) (st
 	if err != nil {
 		was = docformat.Config{}
 	}
-	if driverFor(co.st.Backend, was.Driver) != driverFor(co.st.Backend, next.Driver) && locks > 0 {
-		return "", fault.CodeConflict.New(
-			fmt.Sprintf("the driver of store %s cannot change while the store has locks, and it has %d", co.st.AddressName, locks),
-			"keep the driver as it is, or check in or discard every checkout of the store on every machine first")
+	if driverFor(co.st.Backend, was.Driver) != driverFor(co.st.Backend, next.Driver) && len(locks) > 0 {
+		return "", s.errDriverLocked(ctx, co.st, locks)
 	}
 	return c.w.commit(ctx, head, c.changes(), "store config checkin "+co.st.Name)
+}
+
+// errDriverLocked refuses a change of the driver that every lock in the repository
+// of st is held through. locks is as for buildConfig. Its fix never offers to
+// release a lock, whose holder may still be editing. The caller holds the
+// repository's lock.
+func (s *Stores) errDriverLocked(ctx context.Context, st Store, locks map[string]int) error {
+	reg, err := s.readRegistry()
+	if err != nil {
+		return err
+	}
+	peers := reg.inRepo(st.repoKey)
+	var holders, stores, tools []string
+	for _, name := range sortedKeys(locks) {
+		held := "1 lock"
+		if locks[name] > 1 {
+			held = fmt.Sprintf("%d locks", locks[name])
+		}
+		store, tool := "store "+shown(name), "the tool for its kind"
+		if i := slices.IndexFunc(peers, func(p Store) bool { return p.Name == name }); i >= 0 {
+			store = "store " + peers[i].AddressName
+			if kind, err := s.kindHeld(ctx, peers[i]); err == nil {
+				tool = ""
+				if s.foreign(kind) {
+					tool = s.settings.Vocabulary.toolFor(kind.Name)
+				}
+			}
+			holders = append(holders, store+" holds "+held)
+		} else {
+			holders = append(holders, store+", which is not registered here, holds "+held)
+		}
+		stores = append(stores, store)
+		if tool != "" {
+			tools = append(tools, "for "+store+", in "+tool)
+		}
+	}
+	fix := "keep the driver as it is, or first have every checkout of " + strings.Join(stores, " and of ") +
+		" checked in or discarded on every machine"
+	if len(tools) > 0 {
+		fix += " (" + strings.Join(tools, "; ") + ")"
+	}
+	return fault.CodeConflict.New(
+		fmt.Sprintf("the driver of store %s cannot change while its repository holds a lock of any store: %s", st.AddressName, strings.Join(holders, ", and ")), fix)
 }
 
 // errKindChanged refuses a config that gives a store of kind was the kind next, or

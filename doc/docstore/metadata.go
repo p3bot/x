@@ -481,7 +481,7 @@ type unreadStore struct {
 func (ses *session) mayHold(ctx context.Context, st Store, id string) (bool, error) {
 	var t tree
 	r := ses.stores.repo(st)
-	err := ses.stores.withStore(ctx, st.Key, func() error {
+	err := ses.stores.withStore(ctx, st, func() error {
 		head, err := r.head(ctx)
 		if err == nil {
 			t, err = r.tree(ctx, head)
@@ -508,7 +508,7 @@ func (ses *session) schema(ctx context.Context, st Store) (docformat.Schema, err
 	s, commit := ses.stores, ses.heads[st.Key]
 	var schema docformat.Schema
 	err := s.fetching(ctx, ses.rd, func() (lacked lack, err error) {
-		err = s.withStore(ctx, st.Key, func() (err error) {
+		err = s.withStore(ctx, st, func() (err error) {
 			lacked, err = s.lacking(ctx, st, func() ([]treeFile, error) { return s.repo(st).file(ctx, commit, docformat.ConfigFile) })
 			if err == nil && lacked.none() {
 				schema, err = s.schemaAt(ctx, st, commit)
@@ -926,7 +926,7 @@ func (s *Stores) stageWrite(ctx context.Context, rd *reading, tgt target, w rowW
 		return s.rowInPlace(st, at.tree, rec.ID, documentLabel(tgt.doc), "run the command again")
 	}
 	// held brings the host's head into the clone, and runs read under the
-	// store's lock at it, once a hosted store's clone holds the row at the
+	// repository's lock at it, once a hosted store's clone holds the row at the
 	// record's row base and what more reads gives.
 	held := func(more func() ([]treeFile, error), read func(rec *record) error) error {
 		brought, err := s.bringHead(ctx, rd, st)
@@ -934,7 +934,7 @@ func (s *Stores) stageWrite(ctx context.Context, rd *reading, tgt target, w rowW
 			return err
 		}
 		return s.fetching(ctx, nil, func() (l lack, err error) {
-			err = s.withStore(ctx, st.Key, func() error {
+			err = s.withStore(ctx, st, func() error {
 				rec, err := current()
 				if err != nil || again {
 					return err
@@ -1118,7 +1118,7 @@ func (s *Stores) initialRow(ctx context.Context, st Store, head string, fields [
 		return stagedState{}, nil
 	}
 	var at site
-	err := s.withStore(ctx, st.Key, func() (err error) {
+	err := s.withStore(ctx, st, func() (err error) {
 		at, err = s.siteAt(ctx, st, head)
 		return err
 	})

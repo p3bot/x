@@ -11,12 +11,12 @@ Go module `github.com/p3bot/x`: library packages imported by the p3bot CLIs. Lib
 | `skill/` | Package `skill` (install, list, and uninstall of a CLI's agent skill, with coded errors) and package `skill/catalog` (agent catalog and detection) |
 | `git/gitcli` | Isolated git runs, the version check (git 2.31 or later, else `GIT_UNAVAILABLE`), and reads of the user's global config: commit identity, and the http proxy and CA settings that runs ignore |
 | `git/githost` | Driver contract; in-memory, local, and GitHub API drivers; read-back, retry, cost record, repository id and current address, branch push rule, blobless clone, fetch by id; `Env` for token, proxy, and CA bundle; code `CLONE_UNWRITABLE`, for a clone or fetch that git could not write on this machine |
-| `git/gitlock` | The lock record protocol: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED` |
+| `git/gitlock` | The lock record protocol, over refs `refs/locks/<namespace>/<id>`: acquire, resume, release, force-release, read, list, takeover, and the fenced transaction; codes `LOCKED`, `LOCK_BUSY`, `FENCED` |
 | `doc/orderkey` | Fractional order keys lifted from tk |
 | `doc/docaddress` | Name, id, and address grammars |
 | `doc/docformat` | Ids, filenames, rows, and `config.cue` with the store's kind, in CUE |
 | `doc/docindex` | The SQLite FTS5 read model |
-| `doc/docstore` | The stores on one machine: `Layout` and state version, registry, local and GitHub stores, sync, index upkeep, resolution, reads, checkouts, one-shot writes, locks, and `Doctor`, the health checks |
+| `doc/docstore` | The stores on one machine: `Layout` and state version, registry, local and GitHub stores, sync, index upkeep, resolution, reads, checkouts, one-shot writes, locks, each store's settings on this machine, and `Doctor`, the health checks |
 | `doc/internal/access` | Whether this user can write a path, asked without writing |
 | `internal/gittest` | Test support for `git/` and `doc/`: hermetic git environment, bare-repo fixtures, a local githost driver fixture, the githost driver contract suite, and the fake GitHub host, which a test can rename, transfer, or give another id |
 | `.golangci.yml` | golangci-lint v2 config |
@@ -127,7 +127,7 @@ Any other directory, including every other `internal/` directory, is held to the
 
 ## Document Store Rules
 
-These rules are for `doc/docstore` unless they name another package. A hosted store is one in a GitHub repository, held here as a blobless clone; a local store's repository is its own host.
+These rules are for `doc/docstore` unless they name another package. A hosted store is one in a GitHub repository, held here as a blobless clone; a local store's repository is its own host. "The repository's lock" is the lock file of the repository that holds the store.
 
 ### Kinds
 
@@ -142,16 +142,28 @@ These rules are for `doc/docstore` unless they name another package. A hosted st
 - A fix that `Doctor` words with a command on a document goes through `onDocuments`, which sends it to the tool for another kind, or first has a mismatch settled. A lock or a checkout of another kind is ended in its own tool
 - `Doctor` has no view of a store whose kind cannot be read, so its documents are unknown, never absent
 
+### Repositories and stores
+
+- There is one default Layout, `docstore`, that every tool shares. No error or fix may assume that the running tool is the only one that uses the state
+- What is kept on a machine belongs to one of two things, and is recorded once. A repository (`repoKey`) has its backend, address, and host id, the clone, the lock file, and the sync record with this machine's last write. A store (`Store.Key`) has its name, alias, directory, and settings, its checkouts, its files copied out for reading, and its partition of the index. The two keys have different types, so that a path or a lock of one is never made from the key of the other
+- The registry holds repositories, each with its stores inside. A local repository has one store, and there is at most one entry for a hosted repository. `Store.Backend` and `Store.Repo` are copies made by `newRegistry`, so change them only with `relocated`
+- A repository now holds one store, as no command registers a second. Code must still be right for several, which `addTwin` makes in a test
+- `Forget` removes what belongs to the store. The repository's entry, clone, and sync record go only with its last registered store.
+- `ReplaceClone` is the repair of a hosted clone that is damaged or gone, and no fix has a store forgotten for that. It keeps the registry entries, settings, aliases, and checkouts, and swaps the new clone in under the repository's lock only once it holds what every checkout there was made from: its commits, files, and rows, which a checkin reads without asking `lacking`. Where the host no longer holds one, it refuses with `CHECKED_OUT` and changes nothing. A discard must therefore work with no readable clone
+- A store's settings on this machine are in its registry entry and hold for every tool. They come before `Settings`, which are one tool's for the whole machine, and `Options.OverrideSyncTTL` comes before both and is never saved. Read them with `registry.settings`, which gives none for a store that is not registered
+- A lock on the host is `refs/locks/<store>/<id>`, with the store's own name and never its alias. `gitlock` takes that name as its `Namespace`, and shows a store no lock but its own. Only a config checkin that changes the driver looks at the locks of the whole repository, with `Locks.Count`, and its fix never says to release one
+
 ### State and locks
 
-- State has one format version, the number of steps in `stateMigrations` plus one. A change to the registry, a state record, or docindex's `SchemaVersion` adds a step in the same release; a test pins the state and schema versions together
-- Take locks in the order Layout, then store: code holding a store's lock releases it before taking the Layout lock, and neither is held across a host round trip
+- State has one format version, the number of steps in `stateMigrations` plus one. No version file is version 1. A change to the registry, a state record, or docindex's `SchemaVersion` adds a step in the same release; a test pins the state and schema versions together
+- Take locks in the order Layout, then repository: code holding a repository's lock releases it before taking the Layout lock, and neither is held across a host round trip
+- One lock guards a repository's clone and sync record and the state of every store in it, so code holding it for one store never takes it for another: the second wait would never end. `lockStore` fails once the store is forgotten, and `withRepo` only once the whole repository is
 - On Linux and macOS, never open an index file outside SQLite, not even to probe it: closing any handle drops the locks SQLite holds for the whole process
 
 ### Checkouts and checkins
 
-- A claim, a checkout record, or a checkout's files change only under the store's lock. A record holds the fencing token as soon as the lock is taken and the base commit last, and is removed last, so a process that dies at any step leaves a checkout that `Discard` ends
-- A checkin ends its checkout only when the files are still those it read, compared and removed in one hold of the store's lock. Otherwise it keeps the checkout, without its lock, for another checkin
+- A claim, a checkout record, or a checkout's files change only under the repository's lock. A record holds the fencing token as soon as the lock is taken and the base commit last, and is removed last, so a process that dies at any step leaves a checkout that `Discard` ends
+- A checkin ends its checkout only when the files are still those it read, compared and removed in one hold of the repository's lock. Otherwise it keeps the checkout, without its lock, for another checkin
 - What a checkout record has staged is one `stagedState`: the row base, the staged row, and the names of its fields, always copied and saved whole. Results name the fields from the record and never recompute them, since that reads a row that a checkout that died while starting, or a hosted clone, can lack
 - A staged row is compared with the row at its `RowBase` only. Whatever moves `RowBase` merges the staged row onto the new one in the same save of the record, or a later checkin would revert the head
 - A rebase stages its results and records them before it changes a checkout file; the next checkin, diff, or attach finishes one left pending
@@ -164,7 +176,7 @@ These rules are for `doc/docstore` unless they name another package. A hosted st
 - The policy, the schema, and every check of a write come from that head, never from the clone's older one
 - A read or write of a document's metadata first asks `rowInPlace` of the head, before it compares anything: a row at another path than `docformat.RowPath` would read as no metadata, and a write would start a second row. Never ask it of a checkout's `RowBase`, which can be older than the move that corrects the row
 - A hosted store's write sends its commit from the clone and then settles the clone's branch with `settleWrite`; a local store's commit is already in its host, so its write only moves the branch. No write syncs after it lands
-- Only `syncClone` and `settleWrite` move a hosted clone's branch, each by compare-and-swap under the store's lock from what it read before its first request to the host; a fetch never moves it. A sync that loses the swap leaves the branch and the sync time
+- Besides `ReplaceClone`, which puts another clone in its place, only `syncClone` and `settleWrite` move a hosted clone's branch, each by compare-and-swap under the repository's lock from what it read before its first request to the host; a fetch never moves it. A sync that loses the swap leaves the branch and the sync time
 - `InitHosted` refuses all it can before its push. A failure after the push says that the store exists, and its fix is to register it, never to run the init again
 
 ### Host requests and notices
@@ -173,26 +185,26 @@ These rules are for `doc/docstore` unless they name another package. A hosted st
 - A write makes one `reading` and passes it to every lookup it makes and to whatever writes after a head read; a `nil` reading makes a new one, whose first ref update reads the repository again. A host the reading found unreachable is asked nothing more: a write to that host's store refuses at once, and another store is served from its clone. The result carries the reading's notices, as a read's does
 - A discard, and a lock release whose search synced nothing, read no head, so they look the node id up once
 - A metadata change reads the head once more than a move does: it prepares its edit at one head and plans it at the next, or a request overtaken by another writer would be dropped as already done
-- A read syncs each hosted store it covers whose last sync is as old as its TTL, or whose branch lacks this machine's own write, waiting at most `githost.RequestTimeout` for the host's head, and asks a host that could not be reached (`UPSTREAM_ERROR`) nothing more in that read. When that sync, or the fetch of the head's content, fails, it serves the clone, or the commit the index was built at, with a `Notice` in its result, which rides on its error with `fault.WithResult` too
-- This machine's own write stays in the store's sync record until a sync that started after it finds the host without it, or the store's index is built at a commit that holds it, since that is the commit a read falls back to
+- A sync is of a repository, so an operation asks its host once however many of its stores it covers. A read syncs each hosted repository whose last sync is as old as the least TTL of the stores it covers there, or whose clone's branch lacks this machine's own write, waiting at most `githost.RequestTimeout` for the host's head, and asks a host that could not be reached (`UPSTREAM_ERROR`) nothing more in that read. When that sync, or the fetch of the head's content, fails, it serves the clone, or the commit each store's index was built at, with a `Notice` for each store in its result, which rides on its error with `fault.WithResult` too
+- This machine's own write stays in the repository's sync record until a sync that started after it finds the host without it, or the index of every registered store of the repository is built at a commit that holds it, since each store's reads fall back to the commit of its own index. A store never indexed has no such commit, and is not waited for
 - A lookup that finds no document, no attachment of one, or no directory to list, builds its fix through `orSync`, which gives the age of the last sync and the sync command of each hosted store it looked in that the read served from its clone because no sync was due. A listing of a path that names a document has no such hint, since its fix is to read the document. A lookup never syncs on a miss: the TTL alone bounds how stale a read may be
 
 ### Blobs a clone lacks
 
 - WARNING: give no git command an object that a hosted clone may lack, not even to ask whether it is there: git then fetches it, with no credential, and the tests do not show that. Ask with `lacking` or `heldCommits`, and build a commit with `write-tree --missing-ok`, so that a move or a delete fetches none of the files it moves or removes
 - A hosted clone always holds the blob of `config.cue` at its branch, so whatever moves the branch fetches that blob first. A create with metadata, and `kindNow`, read it without asking `lacking`, so they depend on this
-- Any other read of content first gives `lacking` the files it will read, under the store's lock: an index build all that it indexes, and each read after it its own, since a clone can lose what the index was built from
+- Any other read of content first gives `lacking` the files it will read, under the repository's lock: an index build all that it indexes, and each read after it its own, since a clone can lose what the index was built from
 - When a hosted store's clone lacks some, the read returns them to `fetching`, which fetches them in one batch with no lock held and runs the read again. That starts from the head, which can have moved, but for the schema of a back-link, which is read at the commit of the link
 - `Doctor` instead asks `repo.lacking` with no lock, `config.cue` at the host's head included, because it reads one fixed commit and only adds objects
 - `blob`, `blobSizes`, `objects`, and `source.Blobs` never fetch, so a read that skips the `lacking` step is `STORE_UNREADABLE` in the tests
-- A blob that the host does not hold either is `STORE_UNREADABLE` with its own fix: sync the store, which follows a branch rewritten on the host; where the branch still names the blob, have the user restore it there; and only when neither helps, forget and register the store
+- A blob that the host does not hold either is `STORE_UNREADABLE` with its own fix: sync the store, which follows a branch rewritten on the host; where the branch still names the blob, have the user restore it there; and only when neither helps, replace the clone with `ReplaceClone`
 
 ### Repository identity
 
-- A hosted store's identity is its host's repository id (`githost.RepoInfo.ID`, GitHub's numeric `id`, never `node_id`), recorded in its registry entry; its address is only where the repository was last found. The registry holds at most one hosted entry per id, and `byRepo` matches an entry by id, else by address. An entry with no id takes the id of the next `RepoInfo` reply for it
-- Another id at a store's address is `REPO_REPLACED`, from `hostHead`, before any ref is read. A sync then fetches nothing and moves no branch, a read serves the clone or the index's commit with a `Notice` whose cause has that code, and every write, checkout, and checkin refuses with it. Its fix is to ask the user where the repository is now and register that address
-- The same id under another owner or name is a move, and the operation goes on. `adoptRepo` moves the entry's address under the Layout lock once the host has replied, then `followEntry` sets the clone's `remote.origin.url` under the store's lock, and every sync sets it again when it differs from the entry
-- A move is reported as a `Notice` with `MovedFrom`, or `SyncOutcome.MovedFrom`, by reads, syncs, one-shot writes, a `Register` that finds the entry by id, and a checkout or checkin that succeeds. An attach, and a checkout that fails, record it without reporting it
+- A hosted repository's identity is its host's id of it (`githost.RepoInfo.ID`, GitHub's numeric `id`, never `node_id`), recorded in its registry entry; its address is only where it was last found. The registry holds at most one entry per id and per address, and `byRepo` matches an entry by id, else by address. An entry with no id takes the id of the next `RepoInfo` reply for it
+- Another id at a repository's address is `REPO_REPLACED`, from `hostHead`, before any ref is read. A sync then fetches nothing and moves no branch, a read serves the clone or the index's commit with a `Notice` whose cause has that code, and every write, checkout, and checkin refuses with it. Its fix is to ask the user where the repository is now and register that address
+- The same id under another owner or name is a move, and the operation goes on. `adoptRepo` moves the entry's address under the Layout lock once the host has replied, then `followEntry` sets the clone's `remote.origin.url` under the repository's lock, and every sync sets it again when it differs from the entry
+- A move is recorded once, for every store of the repository. It is reported as a `Notice` with `MovedFrom`, for the store whose sync found it, or in the `SyncOutcome.MovedFrom` of each store named, by reads, syncs, one-shot writes, a `Register` that finds the entry by id, and a checkout or checkin that succeeds. An attach, and a checkout that fails, record it without reporting it
 - No sync or write fetches through GitHub's redirect from the old address, though a write that finds the move sends the rest of its requests there and reports the store as it found it. `Doctor`, which changes nothing, fetches a moved repository through the clone's old origin and that redirect
 - `Register` of an address no entry holds asks the host first: an entry with that id is moved there and returned as `Existing`, with no clone, and with a `Notice` with `MovedFrom` when its address changed. `InitHosted` refuses a repository whose id an entry holds with `CONFLICT`
 - `Doctor` reports `REPO_MOVED` and `REPO_REPLACED` and records neither
@@ -201,6 +213,7 @@ These rules are for `doc/docstore` unless they name another package. A hosted st
 
 - An error of `doc/docstore` or a package below it gains a detail through `amend`, and another fix through `withFix`, which copy the coded error. Wrapping it would lose them. Only a coded error has details, so `kept` first gives a failure with no code `UNKNOWN`
 - A command in a fix comes from a template of the caller's `Vocabulary`, flags included, and its arguments are `gitlock.Literal` or `gitlock.Placeholder`. Anything that is not constant text of this module is a `Literal`, which quotes it for a POSIX shell, since names in a store are committed by others
+- `UPGRADE_REQUIRED` has the running tool upgraded, and says that another tool may have written the state
 - A failure to take a lock, record the state version, or open, reset, or write the index goes through `stateErr`, by way of `indexErr` for the index. It is `STATE_UNWRITABLE` by the judgement of the path that `Doctor` uses, or when the failure is itself a refusal by the operating system (permission, or a read-only filesystem), since a sandbox can refuse a write to a path that is judged writable. The text or the SQLite code of the failure never decides it
 - A failure to read the state version goes through `judgedStateErr`, the judgement alone, since a version file that alone is refused needs to be made readable
 - A failure to write under the agent root goes through `agentErr`, which makes it `AGENT_ROOT_UNWRITABLE` as `stateErr` does for the state directory, with the fix that `Doctor` gives. `orOtherRoot` adds setting another agent root to that fix, only where no checkout exists yet, since another root would not hold it
@@ -211,9 +224,10 @@ These rules are for `doc/docstore` unless they name another package. A hosted st
 ### Doctor
 
 - `Doctor` only reads: it takes no lock, migrates nothing, and opens the index only through `docindex.Check`. It judges content from each store's head, never from the index
-- For a hosted store that head is the host's current head, and the one thing doctor adds is the git objects for that commit, fetched by id with no ref update and no lock, since objects are addressed by content. On the host it writes only the write probe's unreferenced blob, for each hosted store that is not read-only on this machine
-- A host that cannot be reached or limits the rate is asked nothing more in the run, and each store it stops has one result for it. A check that cannot run is a `CHECK_INCOMPLETE` result unless its cause is already a result, so a run with no results means healthy
-- It reports a directory in the stores directory that no registry entry names, unless the registry cannot be read. It lists the directory before it reads the registry again, since an init adds the repository first. The directory may be the only copy of a local store, so its fix leaves deleting it to the user
+- For a hosted store that head is the host's current head, and the one thing doctor adds is the git objects for that commit, fetched by id with no ref update and no lock, since objects are addressed by content. On the host it writes only the write probe's unreferenced blob, once for each hosted repository with a store that is not read-only on this machine
+- A host that cannot be reached or limits the rate is asked nothing more in the run, and each repository it stops has one result for it. A check that cannot run is a `CHECK_INCOMPLETE` result unless its cause is already a result, so a run with no results means healthy
+- It reads and checks a repository once for all its stores: its clone, its paths, and its host. A problem of the repository is one result, given with the first store it concerns, by `repoExam.first`
+- It reports a directory in the repositories directory that no registry entry names, unless the registry cannot be read. It lists the directory before it reads the registry again, since an init adds the repository first. The directory may be the only copy of a local store, so its fix leaves deleting it to the user
 - A fix names a command only when it would work: what the store refuses the write for comes first in the fix, from `obstacles`. For a store that is read-only on this machine, whose write checks do not run, the fix has the checks run again before the command
 - A code that no command fails with is a `Check...` string constant, not a `fault` code
 - `undeclared` decides which fields of a row the schema does not declare, both for `MetaUnset`, which clears them, and for `Doctor`, whose `UNDECLARED_FIELD` names that command

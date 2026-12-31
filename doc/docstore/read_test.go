@@ -150,7 +150,8 @@ func hosted(t *testing.T, s *Stores, name, owner string, files map[string]string
 	dir, _ := gittest.BareWithTree(t, files)
 	st := Store{
 		Key: name + "-" + idC, Name: name, Backend: BackendGitHub,
-		Repo: Repo{Host: "github.com", Owner: owner, Name: "kb"},
+		Repo:    Repo{Host: "github.com", Owner: owner, Name: "kb"},
+		repoKey: repoKey(name + "-" + idB),
 	}
 	reg, err := s.updateRegistry(t.Context(), func(reg registry) (registry, error) {
 		return reg.with(st), nil
@@ -161,7 +162,7 @@ func hosted(t *testing.T, s *Stores, name, owner string, files map[string]string
 	if err := os.MkdirAll(s.layout.reposDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(dir, s.layout.repoDir(st.Key)); err != nil {
+	if err := os.Rename(dir, s.layout.repoDir(st.repoKey)); err != nil {
 		t.Fatal(err)
 	}
 	return reg.byKey(st.Key)

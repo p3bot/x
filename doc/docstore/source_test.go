@@ -12,10 +12,10 @@ import (
 	"github.com/p3bot/x/internal/gittest"
 )
 
-func changesOf(t *testing.T, s *Stores, key, since, head string) (string, error) {
+func changesOf(t *testing.T, s *Stores, st Store, since, head string) (string, error) {
 	t.Helper()
 	var out []string
-	for c, err := range (source{s.repo(Store{Key: key})}).Changes(t.Context(), key, since, head) {
+	for c, err := range (source{s.repo(st)}).Changes(t.Context(), st.Key, since, head) {
 		if err != nil {
 			return "", err
 		}
@@ -35,7 +35,7 @@ func TestChanges(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	run := func(args ...string) string { return gittest.Run(t, dir, args...) }
 	first := run("rev-parse", "main")
 
@@ -56,7 +56,7 @@ func TestChanges(t *testing.T) {
 		{second, outside, ""},
 		{last, last, ""},
 	} {
-		if got, err := changesOf(t, s, st.Key, tc.since, tc.head); err != nil || got != tc.want {
+		if got, err := changesOf(t, s, st, tc.since, tc.head); err != nil || got != tc.want {
 			t.Errorf("changes from %.7s to %.7s = %q, %v; want %q", tc.since, tc.head, got, err, tc.want)
 		}
 	}
@@ -66,11 +66,11 @@ func TestChanges(t *testing.T) {
 		"missing":       strings.Repeat("1", 40),
 		"not an id":     "--all",
 	} {
-		if got, err := changesOf(t, s, st.Key, since, merge); !errors.Is(err, docindex.ErrNotAncestor) {
+		if got, err := changesOf(t, s, st, since, merge); !errors.Is(err, docindex.ErrNotAncestor) {
 			t.Errorf("%s: changes = %q, %v; want ErrNotAncestor", name, got, err)
 		}
 	}
-	if _, err := changesOf(t, s, st.Key, "", strings.Repeat("1", 40)); err == nil || errors.Is(err, docindex.ErrNotAncestor) {
+	if _, err := changesOf(t, s, st, "", strings.Repeat("1", 40)); err == nil || errors.Is(err, docindex.ErrNotAncestor) {
 		t.Errorf("a missing head = %v, want a plain failure", err)
 	}
 }
@@ -100,7 +100,7 @@ func TestOnlyRegularFilesAreContent(t *testing.T) {
 	if got := body(t, s, "scratch:a"); got != "a" {
 		t.Fatalf("body = %q", got)
 	}
-	gittest.RunInput(t, s.layout.repoDir(st.Key), fmt.Sprintf(`commit refs/heads/main
+	gittest.RunInput(t, s.layout.repoDir(st.repoKey), fmt.Sprintf(`commit refs/heads/main
 committer Web Editor <web@example.com> 1800000000 +1000
 data 0
 from refs/heads/main^0
@@ -146,7 +146,7 @@ func TestUnusableCommitDates(t *testing.T) {
 			commitDocs(t, s, initStore(t, s, "other", ""), map[string]string{"near.md": "shared words"})
 			st := initStore(t, s, "scratch", "")
 			commitDocs(t, s, st, map[string]string{"far.md": "shared words"})
-			dir := s.layout.repoDir(st.Key)
+			dir := s.layout.repoDir(st.repoKey)
 			var lines []string
 			for line := range strings.Lines(gittest.Run(t, dir, "cat-file", "commit", "main") + "\n") {
 				if !strings.HasPrefix(line, "committer ") {
@@ -182,7 +182,7 @@ func TestHeadIgnoresAnEnclosingRepository(t *testing.T) {
 	st := initStore(t, s, "scratch", "")
 	gittest.Run(t, s.layout.Data, "init", "--quiet", "--initial-branch=main")
 	gittest.Run(t, s.layout.Data, "commit", "--quiet", "--allow-empty", "-m", "enclosing")
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}

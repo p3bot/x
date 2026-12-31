@@ -219,7 +219,7 @@ func (s *Stores) start(ctx context.Context, rd *reading, st Store, rec record, b
 		return Checkout{}, errForgotten(st.Key)
 	}
 	b := &starter{stores: s, rd: rd, checkout: s.checkout(reg, st, rec), meta: meta}
-	if b.settings.ReadOnly {
+	if b.settings.readOnly() {
 		return Checkout{}, s.errReadOnlyMachine(st)
 	}
 	if _, b.locks, err = s.hostOf(ctx, rd, st); err != nil {
@@ -275,7 +275,7 @@ func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
 		return startPlan{}, err
 	}
 	plan.head = at.head
-	err = s.withStore(ctx, b.st.Key, func() error {
+	err = s.withStore(ctx, b.st, func() error {
 		r := s.repo(b.st)
 		t, err := r.tree(ctx, plan.head)
 		if err != nil {
@@ -320,7 +320,7 @@ func (b *starter) plan(ctx context.Context) (plan startPlan, err error) {
 	if err != nil || b.meta == nil {
 		return plan, err
 	}
-	// Outside the store's lock: a relation's target is resolved like a read.
+	// Outside the repository's lock: a relation's target is resolved like a read.
 	if b.rec.stagedState, err = s.initialRow(ctx, b.st, plan.head, b.meta); err != nil {
 		return plan, err
 	}
@@ -381,7 +381,7 @@ func (b *starter) claim(ctx context.Context) error {
 	var stale *record
 	for {
 		var blocker *record
-		err := s.withStore(ctx, b.st.Key, func() (err error) {
+		err := s.withStore(ctx, b.st, func() (err error) {
 			blocker, err = s.tryClaim(b.checkout, stale)
 			return err
 		})
@@ -424,7 +424,7 @@ func (b *starter) lock(ctx context.Context, reg registry) error {
 	if err != nil {
 		return err
 	}
-	return s.withStore(ctx, b.st.Key, func() error {
+	return s.withStore(ctx, b.st, func() error {
 		return s.save(b.checkout, func(rec *record) { rec.Token = hold.Token() })
 	})
 }
@@ -454,7 +454,7 @@ func (s *Stores) withHolderPath(ctx context.Context, locks *gitlock.Locks, st St
 func (b *starter) copy(ctx context.Context, plan startPlan, body []byte) error {
 	s := b.stores
 	return s.fetching(ctx, nil, func() (l lack, err error) {
-		err = s.withStore(ctx, b.st.Key, func() error {
+		err = s.withStore(ctx, b.st, func() error {
 			contents := map[string][]byte{bodyKey: body}
 			if b.rec.Kind != kindNew {
 				l, err = s.lacking(ctx, b.st, func() ([]treeFile, error) {
@@ -656,7 +656,7 @@ func (s *Stores) lostClaim(key string, rec record) (bool, error) {
 }
 
 // refuseCheckouts is CHECKED_OUT, naming the oldest, when the store has any
-// checkout. The caller holds the store's lock.
+// checkout. The caller holds the lock of the store's repository.
 func (s *Stores) refuseCheckouts(ctx context.Context, st Store) error {
 	recs, err := s.records(st.Key)
 	if err != nil || len(recs) == 0 {
@@ -728,6 +728,10 @@ func (s *Stores) releaseLock(ctx context.Context, rd *reading, co *checkout) (Lo
 		return LockNone, githost.Cost{}, nil
 	}
 	_, locks, err := s.hostOf(ctx, rd, co.st)
+	if co.st.hosted() && hasCode(err, CodeStoreUnreadable) {
+		// A clone can wait for this discard to be replaced, and only one driver exists.
+		_, locks, err = s.hostFor(ctx, rd, co.st, "")
+	}
 	if err != nil {
 		return "", githost.Cost{}, err
 	}
@@ -768,7 +772,7 @@ func (s *Stores) kept(co *checkout, settled bool, err error) error {
 	}
 	rec := co.rec
 	if settled {
-		// Read without the store's lock: it reports what is left, and decides
+		// Read without the repository's lock: it reports what is left, and decides
 		// nothing.
 		var readErr error
 		if rec, readErr = s.readRecord(co.st.Key, co.rec.name()); errors.Is(readErr, fs.ErrNotExist) {

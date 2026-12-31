@@ -38,7 +38,7 @@ type Rebase struct {
 
 // rebase combines the edit with what the head changed since base, moves the
 // checkout to that head, and returns why nothing was committed: REBASED or
-// CONFLICTED. The caller holds the store's lock.
+// CONFLICTED. The caller holds the repository's lock.
 //
 // Every result is computed and staged, and the record says what is to be done,
 // before any file of the checkout changes. A rebase that dies before that is run
@@ -157,7 +157,7 @@ func (s *Stores) rebase(ctx context.Context, c *committer, head string, now, bas
 
 // finishRebase applies the rebase that a process died in, and returns it, or nil
 // when the checkout has none pending. A rebase beside an error is as applyRebase
-// returns it. The caller holds the store's lock.
+// returns it. The caller holds the repository's lock.
 func (s *Stores) finishRebase(ctx context.Context, co *checkout) (*Rebase, error) {
 	rec, err := s.readRecord(co.st.Key, co.rec.name())
 	switch {
@@ -179,7 +179,7 @@ func (s *Stores) finishRebase(ctx context.Context, co *checkout) (*Rebase, error
 // its record to the new base. Every step can be repeated. A file that is neither
 // as the rebase found it nor as it leaves it was edited since, so it is kept,
 // and the rebased version is copied out for reading. The caller holds the
-// store's lock.
+// repository's lock.
 //
 // A rebase returned beside an error is one that the record already holds, and
 // only what follows failed. No later call finds its conflicts again, so the

@@ -110,8 +110,9 @@ func chmod(t *testing.T, p string, mode os.FileMode) {
 	restrict(t, p, mode)
 }
 
-func readOnlyHere(s *Stores) {
-	s.settings.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}}
+func readOnlyHere(t *testing.T, s *Stores) {
+	t.Helper()
+	setReadOnly(t, s, "scratch", true)
 }
 
 // doctorStore is a store whose documents are sound, at the top and in notes.
@@ -458,7 +459,7 @@ func TestDoctorOfAnUnregisteredStore(t *testing.T) {
 	if r.Level != LevelWarning || r.Subject != "" {
 		t.Errorf("result = %+v", r)
 	}
-	wantHolds(t, "problem", r.Problem, s.layout.repoDir(st.Key), "may be the only copy of a local store")
+	wantHolds(t, "problem", r.Problem, s.layout.repoDir(st.repoKey), "may be the only copy of a local store")
 	wantHolds(t, "fix", r.Fix, "run the checks again", "ask the user to restore", file, "run kb store register <repo>", "keep the directory")
 	if strings.Contains(r.Fix, "delete") {
 		t.Errorf("fix = %q, want no delete", r.Fix)
@@ -472,7 +473,7 @@ func TestDoctorOfAnUnregisteredStore(t *testing.T) {
 func TestDoctorOfARepositoryDirectoryWithAnotherName(t *testing.T) {
 	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	if err := os.Rename(dir, dir+".old"); err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +485,7 @@ func TestDoctorOfARepositoryDirectoryWithAnotherName(t *testing.T) {
 func TestDoctorOfAnUnregisteredStoreBehindASymlink(t *testing.T) {
 	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
-	dir, elsewhere := s.layout.repoDir(st.Key), filepath.Join(t.TempDir(), "repo")
+	dir, elsewhere := s.layout.repoDir(st.repoKey), filepath.Join(t.TempDir(), "repo")
 	if err := errors.Join(os.Rename(dir, elsewhere), os.Symlink(elsewhere, dir)); err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +558,7 @@ func TestDoctorFixesOfARefusedWrite(t *testing.T) {
 	t.Run("read-only machine", func(t *testing.T) {
 		s, st := doctorStore(t, docformat.PolicyExclusive)
 		equal(t, s, st)
-		readOnlyHere(s)
+		readOnlyHere(t, s)
 		wantInOrder(t, resultOf(t, doctorOf(t, s), CheckEqualOrderKeys).Fix, "run kb config set stores.scratch.readonly false, then run the checks again", "then run kb order")
 	})
 	t.Run("readonly policy", func(t *testing.T) {
@@ -645,7 +646,7 @@ func TestDoctorConfig(t *testing.T) {
 			if r.Level != LevelError || r.Subject != "scratch" {
 				t.Errorf("result = %+v", r)
 			}
-			readOnlyHere(s)
+			readOnlyHere(t, s)
 			h = doctorOf(t, s)
 			wantHealth(t, h, true)
 			r = resultOf(t, h, tc.code)
@@ -696,10 +697,10 @@ func TestDoctorFindsALostBlob(t *testing.T) {
 	t.Parallel()
 	for _, file := range []string{planFile, rowPath(t, idA)} {
 		s, st := doctorStore(t, docformat.PolicyExclusive)
-		loseObject(t, s.layout.repoDir(st.Key), "main:.docstore/"+file)
+		loseObject(t, s.layout.repoDir(st.repoKey), "main:.docstore/"+file)
 		h := doctorOf(t, s)
 		wantCodes(t, h, "STORE_UNREADABLE")
-		wantHolds(t, "fix", resultOf(t, h, "STORE_UNREADABLE").Fix, s.layout.repoDir(st.Key))
+		wantHolds(t, "fix", resultOf(t, h, "STORE_UNREADABLE").Fix, s.layout.repoDir(st.repoKey))
 	}
 }
 
@@ -734,7 +735,7 @@ func TestDoctorIdentity(t *testing.T) {
 	s, _ := doctorStore(t, docformat.PolicyExclusive)
 	far := initStore(t, s, "far", "")
 	s.settings.Identity = gitcli.Identity{}
-	s.settings.Stores = map[string]StoreSettings{"far": {Identity: testIdentity}}
+	saveSettings(t, s, "far", func(set *StoreSettings) { set.Identity = testIdentity })
 	h := doctorOf(t, s)
 	wantCodes(t, h, "CONFIG_INVALID")
 	wantHealth(t, h, false)
@@ -743,12 +744,11 @@ func TestDoctorIdentity(t *testing.T) {
 	if r.Subject != "scratch" {
 		t.Errorf("subject = %q", r.Subject)
 	}
-	readOnlyHere(s)
+	readOnlyHere(t, s)
 	if _, err := s.Forget(t.Context(), far.Name); err != nil {
 		t.Fatal(err)
 	}
 	wantCodes(t, doctorOf(t, s))
-	s.settings.Stores = nil
 	if _, err := s.Forget(t.Context(), "scratch"); err != nil {
 		t.Fatal(err)
 	}
@@ -879,8 +879,8 @@ func TestDoctorStatePaths(t *testing.T) {
 			return l(s).layoutLock()
 		}},
 		"store lock": {change: func(t *testing.T, s *Stores, st Store) string {
-			chmod(t, l(s).storeLock(st.Key), 0o400)
-			return l(s).storeLock(st.Key)
+			chmod(t, l(s).repoLock(st.repoKey), 0o400)
+			return l(s).repoLock(st.repoKey)
 		}},
 		"index": {change: func(t *testing.T, s *Stores, _ Store) string {
 			chmod(t, l(s).indexFile(), 0o400)
@@ -901,7 +901,7 @@ func TestDoctorStatePaths(t *testing.T) {
 			return ""
 		}},
 		"locks directory without a lock": {change: func(t *testing.T, s *Stores, st Store) string {
-			if err := os.Remove(l(s).storeLock(st.Key)); err != nil {
+			if err := os.Remove(l(s).repoLock(st.repoKey)); err != nil {
 				t.Fatal(err)
 			}
 			chmod(t, l(s).locksDir(), 0o500)
@@ -913,7 +913,7 @@ func TestDoctorStatePaths(t *testing.T) {
 			if _, err := s.Forget(t.Context(), "other"); err != nil {
 				t.Fatal(err)
 			}
-			chmod(t, l(s).storeLock(other.Key), 0o400)
+			chmod(t, l(s).repoLock(other.repoKey), 0o400)
 			return ""
 		}},
 		"checkouts": {agent: true, change: func(t *testing.T, s *Stores, _ Store) string {
@@ -974,7 +974,8 @@ func storeDirs(t *testing.T, s *Stores, st Store) map[string]string {
 	t.Helper()
 	l := s.layout
 	dirs := map[string]string{
-		"objects": filepath.Join(l.repoDir(st.Key), "objects"), "refs": filepath.Join(l.repoDir(st.Key), "refs"),
+		"objects": filepath.Join(l.repoDir(st.repoKey), "objects"), "refs": filepath.Join(l.repoDir(st.repoKey), "refs"),
+		"locks":   filepath.Join(l.repoDir(st.repoKey), "refs", "locks", st.Name),
 		"records": l.recordsDir(st.Key), "claims": l.claimsDir(st.Key),
 		"staged rebase": l.stagedDir(st.Key, "x"), "scratch": filepath.Join(l.scratchDir(st.Key), "x"),
 		"checkouts": filepath.Join(l.copiesRoot(), st.Key), "checkout": filepath.Join(l.copiesRoot(), st.Key, idA, "x"),
@@ -1004,7 +1005,7 @@ func TestDoctorStoreDirectories(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := dirs[name]
 			chmod(t, dir, 0o500)
-			s.settings.Stores = nil
+			setReadOnly(t, s, "scratch", false)
 			before := snapshot(t, s.layout)
 			h := doctorOf(t, s)
 			wantUnchanged(t, s, before)
@@ -1022,7 +1023,7 @@ func TestDoctorStoreDirectories(t *testing.T) {
 			}
 
 			// A store that is only read here still needs where reads are copied to.
-			readOnlyHere(s)
+			readOnlyHere(t, s)
 			if name == "reads" {
 				wantCodes(t, doctorOf(t, s), code)
 			} else {
@@ -1074,7 +1075,7 @@ func TestDoctorDirectoryThatCannotBeListed(t *testing.T) {
 func TestDoctorMissingRepositoryIsNotUnwritable(t *testing.T) {
 	t.Parallel()
 	s, st := doctorStore(t, docformat.PolicyExclusive)
-	if err := os.RemoveAll(s.layout.repoDir(st.Key)); err != nil {
+	if err := os.RemoveAll(s.layout.repoDir(st.repoKey)); err != nil {
 		t.Fatal(err)
 	}
 	chmod(t, s.layout.reposDir(), 0o500)
@@ -1109,7 +1110,7 @@ func TestDoctorOldLocks(t *testing.T) {
 		s, st := b.aged(t, docformat.PolicyExclusive)
 		lockElsewhere(t, s, st, idA)
 		dir := hostDir(t, s, st)
-		seconds, err := strconv.ParseInt(gittest.Run(t, dir, "log", "-1", "--format=%ct", "refs/locks/"+idA), 10, 64)
+		seconds, err := strconv.ParseInt(gittest.Run(t, dir, "log", "-1", "--format=%ct", lockRef(st, idA)), 10, 64)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1144,7 +1145,7 @@ func TestDoctorOldLocks(t *testing.T) {
 		forceRelease(t, s, st, idC)
 
 		commit := gittest.RunInput(t, dir, "garbage", "commit-tree", gittest.RunInput(t, dir, "", "mktree"))
-		gittest.Run(t, dir, "update-ref", "refs/locks/"+idA, commit)
+		gittest.Run(t, dir, "update-ref", lockRef(st, idA), commit)
 		wantHolds(t, "problem", resultOf(t, doctorOf(t, s), CheckOldLock).Problem, "not valid JSON")
 
 		s.settings.LockAgeWarning = new(time.Duration(0))
@@ -1178,7 +1179,7 @@ func TestDoctorDefaultLockAge(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s, st := b.doctorStore(t, docformat.PolicyExclusive)
 		lockElsewhere(t, s, st, idB)
-		seconds, err := strconv.ParseInt(gittest.Run(t, hostDir(t, s, st), "log", "-1", "--format=%ct", "refs/locks/"+idB), 10, 64)
+		seconds, err := strconv.ParseInt(gittest.Run(t, hostDir(t, s, st), "log", "-1", "--format=%ct", lockRef(st, idB)), 10, 64)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1301,7 +1302,7 @@ func TestDoctorDoesNotAskAnotherRepositoryForLocks(t *testing.T) {
 	checkOut(t, s, "plan")
 	later(s)
 	hide(t, s, st)
-	if err := os.Mkdir(s.layout.repoDir(st.Key), 0o700); err != nil {
+	if err := os.Mkdir(s.layout.repoDir(st.repoKey), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	gittest.Run(t, s.layout.Data, "init", "--quiet")
@@ -1429,14 +1430,14 @@ func TestDoctorQuotesCommittedText(t *testing.T) {
 
 	t.Run("lock holder", func(t *testing.T) {
 		s, st := aged(t, docformat.PolicyExclusive)
-		dir := s.layout.repoDir(st.Key)
+		dir := s.layout.repoDir(st.repoKey)
 		hold := func(holder, host string) {
 			message, err := json.Marshal(map[string]any{"v": 1, "kind": "checkout", "holder": holder, "host": host, "pid": 7})
 			if err != nil {
 				t.Fatal(err)
 			}
 			commit := gittest.RunInput(t, dir, string(message), "commit-tree", gittest.RunInput(t, dir, "", "mktree"))
-			gittest.Run(t, dir, "update-ref", "refs/locks/"+idA, commit)
+			gittest.Run(t, dir, "update-ref", lockRef(st, idA), commit)
 		}
 		later(s)
 		hold("Bob\nx\u2028y", "desk\u202etop")
@@ -1448,7 +1449,7 @@ func TestDoctorQuotesCommittedText(t *testing.T) {
 		s, st := aged(t, docformat.PolicyExclusive)
 		lockElsewhere(t, s, st, "a\u202eb")
 		later(s)
-		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), CheckOldLock).Fix, `refs/locks/"a\u202eb" `)
+		wantHolds(t, "fix", resultOf(t, doctorOf(t, s), CheckOldLock).Fix, `refs/locks/scratch/"a\u202eb" `)
 	})
 	t.Run("accepted value", func(t *testing.T) {
 		s, st := doctorStore(t, docformat.PolicyExclusive)
@@ -1548,7 +1549,7 @@ func TestDoctorOfADamagedSyncRecord(t *testing.T) {
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "web", "")
-	file := s.layout.syncFile(st.Key)
+	file := s.layout.syncFile(st.repoKey)
 	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1568,7 +1569,7 @@ func TestDoctorLockThatNoCommandCanName(t *testing.T) {
 	lockElsewhere(t, s, st, "odd")
 	later(s)
 	r := resultOf(t, doctorOf(t, s), CheckOldLock)
-	wantHolds(t, "fix", r.Fix, "deleting the ref refs/locks/odd with git")
+	wantHolds(t, "fix", r.Fix, "deleting the ref refs/locks/scratch/odd with git")
 	if strings.Contains(r.Fix, "kb ") {
 		t.Errorf("fix = %q", r.Fix)
 	}
@@ -1783,7 +1784,7 @@ func TestDoctorFixesWithACheckout(t *testing.T) {
 		fix := resultOf(t, doctorOf(t, s), "STORE_CONFIG_INVALID").Fix
 		wantHolds(t, "fix", fix, co.Path+condition+"correct that copy, then run kb checkin "+co.Path+otherwise)
 		noFix(t, fix, "config checkout")
-		readOnlyHere(s)
+		readOnlyHere(t, s)
 		wantInOrder(t, resultOf(t, doctorOf(t, s), "STORE_CONFIG_INVALID").Fix, "readonly false, then run the checks again", "then scratch:config.cue has a checkout")
 	})
 	t.Run("stale with no successor", func(t *testing.T) {
@@ -1924,7 +1925,7 @@ func TestDoctorSharedNameAndOrderFixes(t *testing.T) {
 	t.Run("read-only machine", func(t *testing.T) {
 		s, st := doctorStore(t, docformat.PolicyExclusive)
 		commitDocs(t, s, st, map[string]string{"notes/" + idC + "-plan.md": "x", rowPath(t, idC): "order: \"a5\"\n"})
-		readOnlyHere(s)
+		readOnlyHere(t, s)
 		fix := resultOf(t, doctorOf(t, s), "NAME_TAKEN").Fix
 		if strings.Index(fix, "readonly false") > strings.Index(fix, "kb move") {
 			t.Errorf("fix = %q, want the read-only step before the move", fix)
@@ -2093,7 +2094,7 @@ func TestDoctorAliases(t *testing.T) {
 		if len(h.Machine) != 1 || h.Machine[0].Subject != "" {
 			t.Fatalf("health = %+v", h)
 		}
-		wantHolds(t, "fix", h.Machine[0].Fix, "far:x in ", "scratch:notes/plan in ", s.layout.repoDir(far.Key), s.layout.repoDir(st.Key))
+		wantHolds(t, "fix", h.Machine[0].Fix, "far:x in ", "scratch:notes/plan in ", s.layout.repoDir(far.repoKey), s.layout.repoDir(st.repoKey))
 	})
 	for name, holders := range map[string][]string{
 		"an id held by one":            {idA},

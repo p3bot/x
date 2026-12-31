@@ -91,11 +91,11 @@ var (
 	CodeUnhealthy = fault.MustDomain("UNHEALTHY", fault.ExitFailure)
 )
 
-const upgradeFix = "upgrade this tool to the version that last ran on this machine, or a later one"
+const upgradeFix = "upgrade this tool to its latest version, since a tool that shares its stores on this machine may already be newer"
 
 func errUpgradeState(state, supported int) *fault.Error {
 	return CodeUpgradeRequired.New(
-		fmt.Sprintf("this machine's document store state has format version %d, and this tool supports up to %d", state, supported),
+		fmt.Sprintf("this machine's document store state, which its tools share, has format version %d, and this tool supports up to %d; a newer version of this tool or of another one wrote it", state, supported),
 		upgradeFix,
 	).WithDetails(
 		[2]string{"state_version", strconv.Itoa(state)},
@@ -104,7 +104,7 @@ func errUpgradeState(state, supported int) *fault.Error {
 }
 
 func errUpgradeIndex(cause error) *fault.Error {
-	return CodeUpgradeRequired.New("a newer version of this tool wrote this machine's document index", upgradeFix).WithCause(cause)
+	return CodeUpgradeRequired.New("a newer version of this tool, or of another one that shares it, wrote this machine's document index", upgradeFix).WithCause(cause)
 }
 
 // inSandbox follows a request for write access to a path, since the user's own

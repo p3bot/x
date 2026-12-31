@@ -29,7 +29,7 @@ var kbVocabulary = Vocabulary{
 	Get: words("kb get"), Search: words("kb search"), List: words("kb list"), Checkouts: words("kb checkout"),
 	Checkin: words("kb checkin"), Discard: words("kb discard"), ConfigCheckout: words("kb store config checkout"),
 	StoreInit: gitlock.Template{Words: []string{"kb", "store", "init"}, Flags: []string{"--local"}}, StoreInitHosted: words("kb store init"), StoreRegister: words("kb store register"),
-	StoreForget: words("kb store forget"), StoreAlias: words("kb store alias"), StoreList: words("kb store list"), ConfigSet: words("kb config set"),
+	StoreForget: words("kb store forget"), StoreAlias: words("kb store alias"), StoreList: words("kb store list"), ReplaceClone: words("kb store reclone"), ConfigSet: words("kb config set"),
 	Diff: words("kb diff"), LockRelease: gitlock.Template{Words: []string{"kb", "lock", "release"}, Flags: []string{"--force"}},
 	Checkout: words("kb checkout"), MetaGet: words("kb meta get"), MetaSet: words("kb meta set"), MetaUnset: words("kb meta unset"), MetaRemove: words("kb meta remove"), Reindex: words("kb reindex"), Order: gitlock.Template{Words: []string{"kb", "order"}, Flags: []string{"<position>"}},
 	OrderLast: gitlock.Template{Words: []string{"kb", "order"}, Flags: []string{"--last"}}, OrderAfter: words("kb order --after"),
@@ -165,22 +165,6 @@ func TestInitLocalNameClashFix(t *testing.T) {
 	}
 }
 
-func TestInitLocalOfAReadOnlyName(t *testing.T) {
-	t.Parallel()
-	s := newStores(t)
-	s.settings.Vocabulary = kbVocabulary
-	s.settings.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}, "short": {ReadOnly: true}}
-	for _, n := range []NewLocalStore{{Name: "scratch"}, {Name: "other", Alias: "short"}} {
-		_, err := s.InitLocal(t.Context(), n)
-		if p := wantCode(t, err, "READONLY", 4); !strings.Contains(p.Fix, "ask the user") {
-			t.Errorf("fix = %q", p.Fix)
-		}
-	}
-	if dirs := repoDirs(t, s); len(dirs) != 0 || len(registered(t, s)) != 0 {
-		t.Errorf("a refused init left %v", dirs)
-	}
-}
-
 // constantReader is a random source that repeats itself.
 type constantReader struct{}
 
@@ -204,7 +188,7 @@ func TestInitWithARepeatingRandomSource(t *testing.T) {
 	}
 
 	// The registry holds the key even when its repository is gone.
-	if err := os.RemoveAll(s.layout.repoDir(st.Key)); err != nil {
+	if err := os.RemoveAll(s.layout.repoDir(st.repoKey)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.InitLocal(context.Background(), NewLocalStore{Name: "scratch", Alias: "other"}); err == nil {
@@ -219,16 +203,16 @@ func TestDiscardRepoKeepsARegisteredStore(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
-	orphan, err := s.makeRepoDir(registry{}, "orphan")
+	orphan, err := s.makeRepoDir(registry{}, Store{Name: "orphan"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{st.Key, orphan} {
+	for _, key := range []repoKey{st.repoKey, orphan.repoKey} {
 		if err := s.discardRepo(key); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !exists(t, s.layout.repoDir(st.Key)) || exists(t, s.layout.repoDir(orphan)) {
+	if !exists(t, s.layout.repoDir(st.repoKey)) || exists(t, s.layout.repoDir(orphan.repoKey)) {
 		t.Errorf("repositories = %v, want only the registered store's", repoDirs(t, s))
 	}
 }
@@ -256,11 +240,6 @@ func TestIdentity(t *testing.T) {
 	}{
 		{Settings{}, "Global <global@example.com>"},
 		{Settings{Identity: gitcli.Identity{Name: "Machine"}}, "Machine <global@example.com>"},
-		{Settings{
-			Identity: gitcli.Identity{Name: "Machine", Email: "machine@example.com"},
-			Stores:   map[string]StoreSettings{"scratch": {Identity: gitcli.Identity{Email: "store@example.com"}}},
-		}, "Machine <store@example.com>"},
-		{Settings{Stores: map[string]StoreSettings{"other": {Identity: testIdentity}}}, "Global <global@example.com>"},
 	} {
 		if got, _, err := author(tc.set, "scratch"); err != nil || got != tc.want {
 			t.Errorf("author = %q, %v; want %q", got, err, tc.want)
@@ -272,7 +251,7 @@ func TestIdentity(t *testing.T) {
 		set      Settings
 		fix, not string
 	}{
-		{Settings{Vocabulary: kbVocabulary}, "run kb config set author.email <email>, or the same with stores.scratch.author keys", "author.name"},
+		{Settings{Vocabulary: kbVocabulary}, "run kb config set author.email <email>", "stores."},
 		{Settings{Vocabulary: kbVocabulary, Identity: gitcli.Identity{Name: "a <b>", Email: "x@example.com"}}, "author.name", "\x00"},
 		{Settings{}, "user.email", "run "},
 	} {
@@ -352,7 +331,7 @@ func TestInitThatLosesItsNameLeavesNoRepository(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	s.settings.Vocabulary = kbVocabulary
-	winner := Store{Key: "scratch-" + idA, Name: "scratch", Backend: BackendLocal}
+	winner := Store{Key: "scratch-" + idA, Name: "scratch", Backend: BackendLocal, repoKey: "scratch-" + idB}
 	var once sync.Once
 	var hookErr error
 	s = openTraced(t, s.layout, s.settings, func(e githost.Event) {
@@ -552,7 +531,7 @@ func TestDetails(t *testing.T) {
 	ttl, machine := time.Hour, time.Minute
 	s.settings.SyncTTL = &machine
 	s.settings.Vocabulary = kbVocabulary
-	s.settings.Stores = map[string]StoreSettings{"s": {SyncTTL: &ttl}, "scratch": {ReadOnly: true, SyncTTL: &machine}}
+	saveSettings(t, s, "s", func(set *StoreSettings) { set.SyncTTL, set.ReadOnly = &ttl, new(true) })
 
 	got, err := s.Details(t.Context(), "s")
 	if err != nil {
@@ -639,7 +618,7 @@ func TestConfigReadsExcludeForget(t *testing.T) {
 		t.Errorf("Details = %+v, %v", got, err)
 	}
 
-	lock, err := other.lockStore(t.Context(), st.Key)
+	lock, err := other.lockStore(t.Context(), st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,7 +629,7 @@ func TestConfigReadsExcludeForget(t *testing.T) {
 	}()
 	select {
 	case err := <-done:
-		t.Errorf("ReadConfig finished without the store's lock: %v", err)
+		t.Errorf("ReadConfig finished without the repository's lock: %v", err)
 		done <- err
 	case <-time.After(100 * time.Millisecond):
 	}
@@ -695,23 +674,6 @@ func TestDefaultSyncTTL(t *testing.T) {
 	}
 }
 
-// Settings under a shared name belong to the store that the name addresses.
-func TestSettingsOfASharedName(t *testing.T) {
-	t.Parallel()
-	plain := Store{Key: "p-" + idA, Name: "p", Backend: BackendLocal}
-	aliased := Store{Key: "p-" + idB, Name: "p", Alias: "q", Backend: BackendLocal}
-	set := Settings{Stores: map[string]StoreSettings{"p": {ReadOnly: true}}}
-	reg := newRegistry([]Store{plain, aliased})
-	if !set.store(reg, plain).ReadOnly || set.store(reg, aliased).ReadOnly {
-		t.Error("read-only under the name must apply to the unaliased store only")
-	}
-	plain.Alias = "r"
-	reg = newRegistry([]Store{plain, aliased})
-	if !set.store(reg, plain).ReadOnly || !set.store(reg, aliased).ReadOnly {
-		t.Error("read-only under a name that addresses neither store must apply to both")
-	}
-}
-
 func TestForget(t *testing.T) {
 	t.Parallel()
 	for name, corrupt := range map[string]func(*testing.T, *Stores){
@@ -733,10 +695,10 @@ func TestForget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := (ForgottenStore{Store: st, Path: s.layout.repoDir(st.Key), OnlyCopy: true}); got != want {
+			if want := (ForgottenStore{Store: st, Path: s.layout.repoDir(st.repoKey), OnlyCopy: true}); got != want {
 				t.Errorf("Forget = %+v, want %+v", got, want)
 			}
-			for _, p := range []string{s.layout.repoDir(st.Key), s.layout.readsDir(st.Key), s.layout.recordsDir(st.Key)} {
+			for _, p := range []string{s.layout.repoDir(st.repoKey), s.layout.readsDir(st.Key), s.layout.recordsDir(st.Key)} {
 				if exists(t, p) {
 					t.Errorf("%s is still there", p)
 				}
@@ -744,7 +706,7 @@ func TestForget(t *testing.T) {
 			if left := registered(t, s); len(left) != 0 {
 				t.Errorf("registered = %v", left)
 			}
-			if !exists(t, s.layout.storeLock(st.Key)) {
+			if !exists(t, s.layout.repoLock(st.repoKey)) {
 				t.Error("the lock file was deleted")
 			}
 			_, err = s.Forget(t.Context(), "scratch")
@@ -777,7 +739,7 @@ func TestForgetRefusesACheckout(t *testing.T) {
 	}
 }
 
-// A newer binary can take over the Layout once forget gives up the store's lock
+// A newer binary can take over the Layout once forget gives up the repository's lock
 // to replace a damaged index.
 func TestForgetStopsAtANewerState(t *testing.T) {
 	t.Parallel()
@@ -796,28 +758,28 @@ func TestForgetStopsAtANewerState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ses.close() }()
-	lock, err := s.lockStore(t.Context(), st.Key)
+	lock, err := s.lockStore(t.Context(), st)
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeNewerState(t, s)
-	lock, err = s.removeStore(t.Context(), ses, st.Key, lock)
-	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "7" || detail(p, "supported_version") != "6" {
+	lock, err = s.removeStore(t.Context(), ses, st, true, lock)
+	if p := wantCode(t, err, "UPGRADE_REQUIRED", 78); detail(p, "state_version") != "2" || detail(p, "supported_version") != "1" {
 		t.Errorf("details = %v", p.Details)
 	}
 	if lock != nil {
 		t.Error("removeStore returned a lock it gave up")
 	}
-	for _, p := range []string{s.layout.repoDir(st.Key), record, s.layout.indexFile()} {
+	for _, p := range []string{s.layout.repoDir(st.repoKey), record, s.layout.indexFile()} {
 		if !exists(t, p) {
 			t.Errorf("%s was removed", p)
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	again, err := filelock.Acquire(ctx, s.layout.storeLock(st.Key))
+	again, err := filelock.Acquire(ctx, s.layout.repoLock(st.repoKey))
 	if err != nil {
-		t.Fatalf("the store's lock is still held: %v", err)
+		t.Fatalf("the repository's lock is still held: %v", err)
 	}
 	if err := again.Release(); err != nil {
 		t.Error(err)
@@ -888,12 +850,12 @@ func TestForgetFinishesAfterAnUnsyncedRegistry(t *testing.T) {
 	unsyncedConfig(t, s)
 
 	got, err := s.Forget(t.Context(), "scratch")
-	want := ForgottenStore{Store: st, Path: s.layout.repoDir(st.Key), OnlyCopy: true}
+	want := ForgottenStore{Store: st, Path: s.layout.repoDir(st.repoKey), OnlyCopy: true}
 	wantResult(t, err, want)
 	if got != want {
 		t.Errorf("Forget = %+v, want %+v", got, want)
 	}
-	for _, p := range []string{s.layout.repoDir(st.Key), s.layout.readsDir(st.Key), s.layout.recordsDir(st.Key)} {
+	for _, p := range []string{s.layout.repoDir(st.repoKey), s.layout.readsDir(st.Key), s.layout.recordsDir(st.Key)} {
 		if exists(t, p) {
 			t.Errorf("%s is still there", p)
 		}
@@ -921,7 +883,7 @@ func TestForgetThatCannotWriteTheRegistryRemovesNothing(t *testing.T) {
 	if v, _, ok := fault.Result(err); ok {
 		t.Errorf("the error carries %+v", v)
 	}
-	if len(registered(t, s)) != 1 || !exists(t, s.layout.repoDir(st.Key)) {
+	if len(registered(t, s)) != 1 || !exists(t, s.layout.repoDir(st.repoKey)) {
 		t.Error("the store was not kept")
 	}
 }
@@ -964,7 +926,7 @@ func TestForgetReportsAFailedRelease(t *testing.T) {
 			if v, _, ok := fault.Result(err); !ok || v != any(got) || got.Store != st {
 				t.Errorf("result = %+v, %v; returned %+v", v, ok, got)
 			}
-			if exists(t, s.layout.repoDir(st.Key)) || len(registered(t, s)) != 0 {
+			if exists(t, s.layout.repoDir(st.repoKey)) || len(registered(t, s)) != 0 {
 				t.Error("the store was not removed")
 			}
 			if releases != tc.releases {
@@ -1009,14 +971,21 @@ func TestRegistryFile(t *testing.T) {
 	s := openStores(t, testLayout(t), Settings{})
 	key := "kb-" + idA
 	valid := `// A user's comment.
-stores: {
-	"` + key + `": {name: "kb", alias: "k", backend: "github", repo: {host: "github.com", owner: "p3bot", name: "kb"}}
+repositories: {
+	"kb-` + idB + `": {
+		backend: "github"
+		repo: {host: "github.com", owner: "p3bot", name: "kb"}
+		stores: "` + key + `": {
+			name: "kb", alias: "k", directory: ".docstore"
+			settings: {readonly: false, sync_ttl: "1h30m", author: email: "ann@example.com"}
+		}
+	}
 }
 `
 	writeFile(t, s.layout.registryFile(), valid)
 	want := Store{
 		Key: key, Name: "kb", Alias: "k", Backend: BackendGitHub, AddressName: "kb",
-		Repo: Repo{Host: "github.com", Owner: "p3bot", Name: "kb"},
+		Repo: Repo{Host: "github.com", Owner: "p3bot", Name: "kb"}, repoKey: "kb-" + idB,
 	}
 	if got := registered(t, s); !slices.Equal(got, []Store{want}) {
 		t.Fatalf("registered = %+v, want %+v", got, want)
@@ -1029,25 +998,66 @@ stores: {
 		t.Errorf("after a rewrite, registered = %+v, want %+v", got, want)
 	}
 
-	local := func(id, name, extra string) string {
-		return `"` + name + "-" + id + `": {name: "` + name + `", backend: "local"` + extra + "}\n"
+	set, err := s.ReadSettings(t.Context(), "kk")
+	if err != nil || set.ReadOnly == nil || *set.ReadOnly || set.SyncTTL == nil || *set.SyncTTL != 90*time.Minute ||
+		set.Identity != (gitcli.Identity{Email: "ann@example.com"}) {
+		t.Errorf("after a rewrite, settings = %+v, %v", set, err)
+	}
+
+	// store is a store in its own repository, and repo one that holds stores.
+	store := func(id, name, extra string) string {
+		return `"` + name + "-" + id + `": {name: "` + name + `", directory: ".docstore"` + extra + "}\n"
+	}
+	repo := func(id, fields string, stores ...string) string {
+		return `"r-` + id + `": {` + fields + ", stores: {" + strings.Join(stores, "") + "}}\n"
+	}
+	const isLocal = `backend: "local"`
+	file := func(repos ...string) string { return "repositories: {" + strings.Join(repos, "") + "}" }
+	local := func(id, name, extra string) string { return repo(id, isLocal, store(id, name, extra)) }
+	isHosted := `backend: "github", repo: {host: "h", owner: "o", name: "n"}`
+	for name, src := range map[string]string{
+		"one local store":             file(local(idA, "a", "")),
+		"a hosted repository of two":  file(repo(idA, isHosted, store(idA, "a", ""), store(idB, "b", ""))),
+		"a local and a hosted one":    file(local(idA, "a", ""), repo(idB, isHosted, store(idB, "b", ""))),
+		"settings with nothing in it": file(local(idA, "a", ", settings: {author: {}}")),
+	} {
+		writeFile(t, s.layout.registryFile(), src)
+		if _, err := s.loadRegistry(t.Context()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 	for name, src := range map[string]string{
-		"syntax":            `stores: {`,
-		"no stores":         ``,
-		"unknown top field": "stores: {}\nversion: 1",
-		"expression":        `stores: {} & {}`,
-		"unknown field":     "stores: {" + local(idA, "a", `, mode: "x"`) + "}",
-		"bad backend":       strings.Replace(valid, `"github"`, `"svn"`, 1),
-		"hosted, no repo":   `stores: {"a-` + idA + `": {name: "a", backend: "github"}}`,
-		"local with a repo": "stores: {" + local(idA, "a", `, repo: {host: "h", owner: "o", name: "n"}`) + "}",
-		"bad name":          "stores: {" + local(idA, "A", "") + "}",
-		"key escapes":       `stores: {"../../x": {name: "a", backend: "local"}}`,
-		"key without id":    `stores: {"a-b": {name: "a", backend: "local"}}`,
-		"name twice":        "stores: {" + local(idA, "a", "") + local(idB, "a", "") + "}",
-		"alias twice":       "stores: {" + local(idA, "a", `, alias: "x"`) + local(idB, "b", `, alias: "x"`) + "}",
-		"alias is a name":   "stores: {" + local(idA, "a", `, alias: "b"`) + local(idB, "b", "") + "}",
-		"not a string":      "stores: {" + local(idA, "a", `, alias: 3`) + "}",
+		"syntax":                     `repositories: {`,
+		"no repositories":            ``,
+		"the former registry":        `stores: {}`,
+		"unknown top field":          "repositories: {}\nversion: 1",
+		"expression":                 `repositories: {} & {}`,
+		"unknown field":              file(local(idA, "a", `, mode: "x"`)),
+		"unknown repository field":   file(repo(idA, isLocal+`, mode: "x"`, store(idA, "a", ""))),
+		"bad backend":                strings.Replace(valid, `"github"`, `"svn"`, 1),
+		"hosted, no repo":            file(repo(idA, `backend: "github"`, store(idA, "a", ""))),
+		"local with a repo":          file(repo(idA, isLocal+`, repo: {host: "h", owner: "o", name: "n"}`, store(idA, "a", ""))),
+		"local with two stores":      file(repo(idA, isLocal, store(idA, "a", ""), store(idB, "b", ""))),
+		"no stores":                  file(repo(idA, isHosted)),
+		"one repository twice":       file(repo(idA, isHosted, store(idA, "a", "")), repo(idB, isHosted, store(idB, "b", ""))),
+		"a store in two":             file(local(idA, "a", ""), repo(idB, isLocal, store(idA, "a", ""))),
+		"bad name":                   file(local(idA, "A", "")),
+		"key escapes":                file(repo(idA, isLocal, `"../../x": {name: "a", directory: ".docstore"}`)),
+		"key without id":             file(repo(idA, isLocal, `"a-b": {name: "a", directory: ".docstore"}`)),
+		"repository key escapes":     `repositories: {"../../x": {` + isLocal + ", stores: {" + store(idA, "a", "") + "}}}",
+		"repository key without id":  `repositories: {"a-b": {` + isLocal + ", stores: {" + store(idA, "a", "") + "}}}",
+		"repository key of an id":    `repositories: {"` + idA + `": {` + isLocal + ", stores: {" + store(idA, "a", "") + "}}}",
+		"no directory":               file(repo(idA, isLocal, `"a-`+idA+`": {name: "a"}`)),
+		"another directory":          file(repo(idA, isLocal, `"a-`+idA+`": {name: "a", directory: "docs"}`)),
+		"name twice":                 file(local(idA, "a", ""), local(idB, "a", "")),
+		"alias twice":                file(local(idA, "a", `, alias: "x"`), local(idB, "b", `, alias: "x"`)),
+		"alias is a name":            file(local(idA, "a", `, alias: "b"`), local(idB, "b", "")),
+		"not a string":               file(local(idA, "a", `, alias: 3`)),
+		"read-only is text":          file(local(idA, "a", `, settings: {readonly: "true"}`)),
+		"unknown setting":            file(local(idA, "a", `, settings: {mode: "x"}`)),
+		"unknown author field":       file(local(idA, "a", `, settings: {author: {id: "x"}}`)),
+		"sync age is no duration":    file(local(idA, "a", `, settings: {sync_ttl: "soon"}`)),
+		"author that git would drop": file(local(idA, "a", `, settings: {author: {name: "a <b>"}}`)),
 	} {
 		writeFile(t, s.layout.registryFile(), src)
 		_, err := s.ListStores(t.Context())

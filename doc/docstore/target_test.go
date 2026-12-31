@@ -32,7 +32,7 @@ func TestRefusedWritesCarryTheDocument(t *testing.T) {
 		}
 		for name, spoil := range map[string]func(*testing.T, *Stores, Store){
 			"a machine read-only store": func(_ *testing.T, s *Stores, _ Store) {
-				s.settings.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}}
+				setReadOnly(t, s, "scratch", true)
 			},
 			"an unreadable lock": func(_ *testing.T, s *Stores, _ Store) {
 				s.hook(hooks{readLock: func() error { return errors.New("unreachable") }})

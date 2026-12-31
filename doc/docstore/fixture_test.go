@@ -255,3 +255,16 @@ func body(t *testing.T, s *Stores, input string) string {
 	}
 	return string(got.Body)
 }
+
+// saveSettings changes the settings of a store on this machine.
+func saveSettings(t *testing.T, s *Stores, store string, change func(*StoreSettings)) {
+	t.Helper()
+	if _, err := s.ChangeSettings(t.Context(), store, change); err != nil {
+		t.Fatalf("ChangeSettings(%s): %v", store, err)
+	}
+}
+
+func setReadOnly(t *testing.T, s *Stores, store string, on bool) {
+	t.Helper()
+	saveSettings(t, s, store, func(set *StoreSettings) { set.ReadOnly = &on })
+}

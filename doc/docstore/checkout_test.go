@@ -46,7 +46,7 @@ func configWith(name string, policy docformat.Policy, extra string) string {
 // which is the clone of a hosted store.
 func headOf(t *testing.T, s *Stores, st Store) string {
 	t.Helper()
-	return gittest.Run(t, s.layout.repoDir(st.Key), "rev-parse", "HEAD")
+	return gittest.Run(t, s.layout.repoDir(st.repoKey), "rev-parse", "HEAD")
 }
 
 // tipOf returns the store's content branch on its host.
@@ -66,14 +66,27 @@ func committed(t *testing.T, s *Stores, st Store, path string) string {
 	return out
 }
 
+// lockRef is the ref of a store's lock.
+func lockRef(st Store, id string) string { return "refs/locks/" + st.Name + "/" + id }
+
+// locksOf lists the ids of a store's locks, and fails for a lock of any other
+// form, which no command would see.
 func locksOf(t *testing.T, s *Stores, st Store) []string {
 	t.Helper()
-	return strings.Fields(gittest.Run(t, hostDir(t, s, st), "for-each-ref", "--format=%(refname:lstrip=2)", "refs/locks"))
+	refs := strings.Fields(gittest.Run(t, hostDir(t, s, st), "for-each-ref", "--format=%(refname)", "refs/locks"))
+	for i, ref := range refs {
+		id, ok := strings.CutPrefix(ref, lockRef(st, ""))
+		if !ok {
+			t.Errorf("%s is no lock of store %s", ref, st.Name)
+		}
+		refs[i] = id
+	}
+	return refs
 }
 
 func forceRelease(t *testing.T, s *Stores, st Store, id string) {
 	t.Helper()
-	gittest.Run(t, hostDir(t, s, st), "update-ref", "-d", "refs/locks/"+id)
+	gittest.Run(t, hostDir(t, s, st), "update-ref", "-d", lockRef(st, id))
 }
 
 // stateOf lists what a store's checkouts keep: records, claims, and copies.
@@ -306,7 +319,7 @@ func TestLockHolder(t *testing.T) {
 		st := b.init(t, s, "scratch", "")
 		commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan"})
 		co := checkOut(t, s, "plan")
-		got := gittest.Run(t, hostDir(t, s, st), "log", "-1", "--format=%an %B", "refs/locks/"+idA)
+		got := gittest.Run(t, hostDir(t, s, st), "log", "-1", "--format=%an %B", lockRef(st, idA))
 		for _, want := range []string{"Ann Author ", `"holder":"Ann Author"`, `"host":"laptop"`, `"pid":42`, `"kind":"checkout"`} {
 			if !strings.Contains(got, want) {
 				t.Errorf("lock = %s, want %s in it", got, want)
@@ -592,18 +605,18 @@ func TestRefusedCheckoutsLeaveNothing(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		valid := configWith("scratch", docformat.PolicyExclusive, "")
 		for name, tc := range map[string]struct {
-			config   string
-			settings func(*Settings)
-			lock     bool
-			code     string
-			exit     int
-			fix      string
+			config string
+			change func(*testing.T, *Stores)
+			lock   bool
+			code   string
+			exit   int
+			fix    string
 		}{
 			"readonly policy":  {configWith("scratch", docformat.PolicyReadonly, ""), nil, false, "READONLY", 4, "ask the user to change the policy"},
-			"readonly machine": {valid, func(s *Settings) { s.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}} }, false, "READONLY", 4, "kb config set stores.scratch.readonly false"},
+			"readonly machine": {valid, func(t *testing.T, s *Stores) { readOnlyHere(t, s) }, false, "READONLY", 4, "kb config set stores.scratch.readonly false"},
 			"missing config":   {gone, nil, false, "STORE_CONFIG_MISSING", 78, "restore"},
 			"newer config":     {valid + "later: true\n", nil, false, "STORE_CONFIG_INVALID", 78, "kb store config checkout scratch"},
-			"no identity":      {valid, func(s *Settings) { s.Identity = gitcli.Identity{} }, false, "CONFIG_INVALID", 78, "author.name"},
+			"no identity":      {valid, func(_ *testing.T, s *Stores) { s.settings.Identity = gitcli.Identity{} }, false, "CONFIG_INVALID", 78, "author.name"},
 			"locked elsewhere": {valid, nil, true, "LOCKED", 5, "kb lock release scratch:plan --force"},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -614,8 +627,8 @@ func TestRefusedCheckoutsLeaveNothing(t *testing.T) {
 				if tc.lock {
 					lockElsewhere(t, s, st, idA)
 				}
-				if tc.settings != nil {
-					tc.settings(&s.settings)
+				if tc.change != nil {
+					tc.change(t, s)
 				}
 				before := locksOf(t, s, st)
 				_, err := s.Checkout(t.Context(), Input{Text: "plan"})
@@ -649,7 +662,7 @@ func lockElsewhere(t *testing.T, s *Stores, st Store, id string) {
 	dir := hostDir(t, s, st)
 	tree := gittest.RunInput(t, dir, "", "mktree")
 	commit := gittest.RunInput(t, dir, `{"v":1,"kind":"checkout","holder":"Bob","host":"desktop","pid":7}`, "commit-tree", tree)
-	gittest.Run(t, dir, "update-ref", "refs/locks/"+id, commit)
+	gittest.Run(t, dir, "update-ref", lockRef(st, id), commit)
 }
 
 func TestCheckoutNeedsAHostOnlyForALock(t *testing.T) {
@@ -934,7 +947,7 @@ func TestListCheckoutsBesideAStoreThatCannotBeRead(t *testing.T) {
 		if two.hosted() {
 			b.host.repo(two.Repo.Owner).Hide()
 			code, exit = "NOT_FOUND", 3
-		} else if err := os.Remove(filepath.Join(s.layout.repoDir(two.Key), "HEAD")); err != nil {
+		} else if err := os.Remove(filepath.Join(s.layout.repoDir(two.repoKey), "HEAD")); err != nil {
 			t.Fatal(err)
 		}
 		list, err := s.ListCheckouts(t.Context())

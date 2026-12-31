@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/p3bot/x/clikit/fault"
+	"github.com/p3bot/x/doc/docformat"
 	"github.com/p3bot/x/internal/gittest"
 )
 
@@ -29,14 +30,14 @@ func entryOf(t *testing.T, s *Stores, key string) Store {
 	return reg.byKey(key)
 }
 
-// wantOrigin asserts that the clone of the store key fetches from repo.
-func wantOrigin(t *testing.T, s *Stores, key string, repo Repo) {
+// wantOrigin asserts that the clone of st fetches from repo.
+func wantOrigin(t *testing.T, s *Stores, st Store, repo Repo) {
 	t.Helper()
 	urls, err := s.gitHub.URLs(repo.Owner, repo.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := gittest.Run(t, s.layout.repoDir(key), "config", "--get", "remote.origin.url"); got != urls[0] {
+	if got := gittest.Run(t, s.layout.repoDir(st.repoKey), "config", "--get", "remote.origin.url"); got != urls[0] {
 		t.Errorf("origin = %s, want %s", got, urls[0])
 	}
 }
@@ -44,7 +45,7 @@ func wantOrigin(t *testing.T, s *Stores, key string, repo Repo) {
 // cloneState is the refs and objects of a store's clone.
 func cloneState(t *testing.T, s *Stores, st Store) string {
 	t.Helper()
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	return gittest.Run(t, dir, "for-each-ref", "--format=%(refname) %(objectname)") + "\n" +
 		gittest.Run(t, dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
 }
@@ -69,7 +70,7 @@ func TestReadFollowsAMovedRepository(t *testing.T) {
 	if e := entryOf(t, s, st.Key); e.Repo != moved {
 		t.Errorf("entry = %+v, want %+v", e.Repo, moved)
 	}
-	wantOrigin(t, s, st.Key, moved)
+	wantOrigin(t, s, st, moved)
 
 	// Another repository takes the old address, and the store follows its own.
 	b.host.add(t, "team", "repo", map[string]string{configPath: declared + "name: \"team\"\nfields: {}\n"})
@@ -111,7 +112,7 @@ func TestWriteReportsAMove(t *testing.T) {
 	if len(out.Notices) != 1 || out.Notices[0].MovedFrom != st.Repo || out.Notices[0].Store.Repo != movedRepo(st) {
 		t.Errorf("notices = %+v, want the move", out.Notices)
 	}
-	wantOrigin(t, s, st.Key, movedRepo(st))
+	wantOrigin(t, s, st, movedRepo(st))
 }
 
 // A process that died between moving the entry and the clone's origin leaves
@@ -119,11 +120,11 @@ func TestWriteReportsAMove(t *testing.T) {
 func TestSyncPointsTheOriginAtTheEntry(t *testing.T) {
 	t.Parallel()
 	_, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
-	gittest.Run(t, s.layout.repoDir(st.Key), "config", "remote.origin.url", "https://example.invalid/elsewhere.git")
+	gittest.Run(t, s.layout.repoDir(st.repoKey), "config", "remote.origin.url", "https://example.invalid/elsewhere.git")
 	if out := syncAll(t, s); len(out) != 1 || out[0].Err != nil {
 		t.Fatalf("Sync = %+v", out)
 	}
-	wantOrigin(t, s, st.Key, st.Repo)
+	wantOrigin(t, s, st, st.Repo)
 }
 
 func TestReplacedRepository(t *testing.T) {
@@ -180,7 +181,7 @@ func TestRegisterTheNewAddressOfAMovedStore(t *testing.T) {
 	dirs := repoDirs(t, s)
 	got := register(t, s, "github.com/people/notes", "")
 	moved := movedRepo(st)
-	if !got.Existing || got.Store.Key != st.Key || got.Store.Repo != moved || got.Path != s.layout.repoDir(st.Key) {
+	if !got.Existing || got.Store.Key != st.Key || got.Store.Repo != moved || got.Path != s.layout.repoDir(st.repoKey) {
 		t.Errorf("Register = %+v, want store %s at %s as existing", got, st.Key, moved)
 	}
 	if len(got.Notices) != 1 || got.Notices[0].MovedFrom != st.Repo || got.Notices[0].Store.Repo != moved {
@@ -192,7 +193,7 @@ func TestRegisterTheNewAddressOfAMovedStore(t *testing.T) {
 	if e := entryOf(t, s, st.Key); e.Repo != moved {
 		t.Errorf("entry = %+v, want %+v", e.Repo, moved)
 	}
-	wantOrigin(t, s, st.Key, moved)
+	wantOrigin(t, s, st, moved)
 	if after := repoDirs(t, s); strings.Join(after, " ") != strings.Join(dirs, " ") {
 		t.Errorf("repositories = %v, want %v", after, dirs)
 	}
@@ -220,7 +221,7 @@ func TestRegisterOfARepositoryRegisteredMeanwhileByID(t *testing.T) {
 	t.Parallel()
 	fake, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	other := Store{Key: "team-" + idA, Name: "team", Backend: BackendGitHub,
-		Repo: Repo{Host: gitHubHost, Owner: "before", Name: "rename", ID: fake.ID()}}
+		Repo: Repo{Host: gitHubHost, Owner: "before", Name: "rename", ID: fake.ID()}, repoKey: "team-" + idA}
 	var once sync.Once
 	s.hook(hooks{fetch: func(_ []string, call func() error) error {
 		once.Do(func() {
@@ -240,18 +241,17 @@ func TestRegisterOfARepositoryRegisteredMeanwhileByID(t *testing.T) {
 	}
 }
 
-func TestRegistryOfVersionTwoGainsTheIDAtTheNextSync(t *testing.T) {
+func TestAnEntryWithNoIDGainsItAtTheNextSync(t *testing.T) {
 	t.Parallel()
 	_, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 	_, err := s.updateRegistry(t.Context(), func(reg registry) (registry, error) {
-		old := reg.byKey(st.Key)
-		old.Repo.ID = ""
-		return reg.without(st.Key).with(old), nil
+		old := st.Repo
+		old.ID = ""
+		return reg.relocated(st.repoKey, old), nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, s.layout.versionFile(), "2\n")
 	src, err := os.ReadFile(s.layout.registryFile())
 	if err != nil || strings.Contains(string(src), "id:") {
 		t.Fatalf("registry = %s, %v; want no id", src, err)
@@ -260,9 +260,6 @@ func TestRegistryOfVersionTwoGainsTheIDAtTheNextSync(t *testing.T) {
 	// Inside the TTL a read does not ask the host, so the entry keeps no id.
 	if got := body(t, s, idA); got != "plan\n" {
 		t.Errorf("body = %q", got)
-	}
-	if v, err := s.stateVersion(t.Context()); err != nil || v != 6 {
-		t.Errorf("state version = %d, %v; want 6", v, err)
 	}
 	if e := entryOf(t, s, st.Key); e.Repo.ID != "" {
 		t.Errorf("entry = %+v before a sync", e.Repo)
@@ -279,17 +276,24 @@ func TestRegistryOfVersionTwoGainsTheIDAtTheNextSync(t *testing.T) {
 
 func TestRegistryWithTwoEntriesOfOneRepository(t *testing.T) {
 	t.Parallel()
-	reg := newRegistry([]Store{
-		{Key: "team-" + idA, Name: "team", Backend: BackendGitHub, Repo: Repo{Host: gitHubHost, Owner: "o", Name: "a", ID: "7"}},
-		{Key: "crew-" + idA, Name: "crew", Backend: BackendGitHub, Repo: Repo{Host: gitHubHost, Owner: "o", Name: "b", ID: "7"}},
-	})
-	entries := map[string]registryEntry{}
-	for _, st := range reg.stores {
-		entries[st.Key] = registryEntry{Name: st.Name, Backend: string(st.Backend),
-			Repo: &registryRepo{Host: st.Repo.Host, Owner: st.Repo.Owner, Name: st.Repo.Name, ID: st.Repo.ID}}
+	entry := func(name string, repo registryRepo) registryRepository {
+		return registryRepository{Key: name + "-" + idA, Backend: "github", Repo: &repo,
+			Stores: []registryStore{{Key: name + "-" + idB, Name: name, Directory: docformat.StoreDir}}}
 	}
-	if _, err := registryOf(entries); err == nil || !strings.Contains(err.Error(), "one repository") {
-		t.Errorf("registryOf = %v, want two entries of one repository refused", err)
+	team := registryRepo{Host: gitHubHost, Owner: "o", Name: "a", ID: "7"}
+	for name, tc := range map[string]struct {
+		other   registryRepo
+		refused bool
+	}{
+		"same id":                  {registryRepo{Host: gitHubHost, Owner: "o", Name: "b", ID: "7"}, true},
+		"same address":             {registryRepo{Host: gitHubHost, Owner: "O", Name: "A"}, true},
+		"another":                  {registryRepo{Host: gitHubHost, Owner: "o", Name: "b", ID: "8"}, false},
+		"same id, of another host": {registryRepo{Host: "gitlab.com", Owner: "o", Name: "a", ID: "7"}, false},
+	} {
+		_, err := registryOf([]registryRepository{entry("team", team), entry("crew", tc.other)})
+		if refused := err != nil && strings.Contains(err.Error(), "one repository"); refused != tc.refused {
+			t.Errorf("%s: registryOf = %v, want refused %v", name, err, tc.refused)
+		}
 	}
 }
 
@@ -319,16 +323,16 @@ func TestDoctorReportsAMovedAndAReplacedRepository(t *testing.T) {
 	if after, err := os.ReadFile(s.layout.registryFile()); err != nil || string(after) != string(registry) {
 		t.Errorf("registry = %s, %v; want it unchanged", after, err)
 	}
-	wantOrigin(t, s, st.Key, st.Repo)
+	wantOrigin(t, s, st, st.Repo)
 }
 
-// stripID removes the id from the entry of st, as a registry written before ids.
+// stripID removes the id from the entry of st, as one that a user wrote without it.
 func stripID(t *testing.T, s *Stores, st Store) {
 	t.Helper()
 	_, err := s.updateRegistry(t.Context(), func(reg registry) (registry, error) {
-		old := reg.byKey(st.Key)
-		old.Repo.ID = ""
-		return reg.without(st.Key).with(old), nil
+		old := st.Repo
+		old.ID = ""
+		return reg.relocated(st.repoKey, old), nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -361,7 +365,7 @@ func TestSyncOfARepositoryWhoseNameChangedCase(t *testing.T) {
 	if len(out) != 1 || out[0].Err != nil || out[0].MovedFrom != (Repo{}) || out[0].Store.Repo != spelled {
 		t.Errorf("Sync = %+v, want no move and the host's spelling", out)
 	}
-	wantOrigin(t, s, st.Key, spelled)
+	wantOrigin(t, s, st, spelled)
 }
 
 // An entry with no id at the address the repository moved to is the same
@@ -369,7 +373,7 @@ func TestSyncOfARepositoryWhoseNameChangedCase(t *testing.T) {
 func TestSyncOfAMoveOntoAnotherEntry(t *testing.T) {
 	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
-	other := Store{Key: "crew-" + idA, Name: "crew", Backend: BackendGitHub, Repo: movedRepo(st).address()}
+	other := Store{Key: "crew-" + idA, Name: "crew", Backend: BackendGitHub, Repo: movedRepo(st).address(), repoKey: "crew-" + idA}
 	if _, err := s.updateRegistry(t.Context(), func(reg registry) (registry, error) { return reg.with(other), nil }); err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,7 @@ const badRow = "order: string\n"
 // index.
 func wantOnlyObjectsAdded(t *testing.T, s *Stores, st Store, before map[string]string) {
 	t.Helper()
-	objects := filepath.Join(s.layout.repoDir(st.Key), "objects")
+	objects := filepath.Join(s.layout.repoDir(st.repoKey), "objects")
 	drop := func(files map[string]string) map[string]string {
 		for p := range files {
 			if p == objects || strings.HasPrefix(p, objects+string(filepath.Separator)) {
@@ -73,7 +73,7 @@ func TestDoctorOfAHealthyHostedStore(t *testing.T) {
 	}
 	wantCodes(t, h)
 	wantHealth(t, h, true)
-	if ref := gittest.Run(t, s.layout.repoDir(st.Key), "symbolic-ref", "HEAD"); ref != "refs/heads/main" {
+	if ref := gittest.Run(t, s.layout.repoDir(st.repoKey), "symbolic-ref", "HEAD"); ref != "refs/heads/main" {
 		t.Errorf("clone HEAD = %s, want it left for a sync to move", ref)
 	}
 }
@@ -101,7 +101,7 @@ func TestDoctorOfAProtectedBranch(t *testing.T) {
 		t.Error("the write probe did not reach the host")
 	}
 
-	readOnlyHere(s)
+	readOnlyHere(t, s)
 	uploads = b.host.blobUploads.Load()
 	wantCodes(t, doctorOf(t, s))
 	if b.host.blobUploads.Load() != uploads {
@@ -159,7 +159,7 @@ func TestDoctorOfANeverSyncedStoreWithTheHostDown(t *testing.T) {
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "team", "")
-	if err := os.Remove(s.layout.syncFile(st.Key)); err != nil {
+	if err := os.Remove(s.layout.syncFile(st.repoKey)); err != nil {
 		t.Fatal(err)
 	}
 	b.host.down.Store(true)
@@ -230,7 +230,7 @@ func TestDoctorFixesOfAReadOnlyStoreRunTheChecksAgain(t *testing.T) {
 	forceRelease(t, s, st, idA)
 	commitTo(t, hostDir(t, s, st), map[string]string{".docstore/" + rowPath(t, idB): gone})
 	s.settings.Identity = gitcli.Identity{}
-	readOnlyHere(s)
+	readOnlyHere(t, s)
 	h := doctorOf(t, s)
 	wantCodes(t, h, CheckRowMissing, CheckStaleCheckout)
 	wantHealth(t, h, true)
@@ -242,7 +242,7 @@ func TestDoctorFixesOfAReadOnlyStoreRunTheChecksAgain(t *testing.T) {
 	wantInOrder(t, resultOf(t, h, CheckStaleCheckout).Fix, "stores.scratch.readonly false", again,
 		"run kb checkout scratch:notes/plan", "apply the edit to the new copy", "run kb checkin <path>", "run kb discard "+stale.Path)
 
-	s.settings.Stores = nil
+	setReadOnly(t, s, "scratch", false)
 	h = doctorOf(t, s)
 	wantCodes(t, h, "CONFIG_INVALID", CheckRowMissing, CheckStaleCheckout)
 	if fix := resultOf(t, h, CheckRowMissing).Fix; strings.Contains(fix, again) {
@@ -326,9 +326,9 @@ func TestDoctorOfAnUnwritableClone(t *testing.T) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
 		if readOnly {
-			readOnlyHere(s)
+			readOnlyHere(t, s)
 		}
-		clone := s.layout.repoDir(st.Key)
+		clone := s.layout.repoDir(st.repoKey)
 		chmod(t, clone, 0o500)
 		h := doctorOf(t, s)
 		wantCodes(t, h, CheckStoreUnwritable)
@@ -534,7 +534,7 @@ func TestDoctorOfACloneWithoutItsConfigAndTheHostDown(t *testing.T) {
 	b := newHostedBackend(t)
 	s := b.stores(t)
 	st := b.init(t, s, "team", "")
-	loseObject(t, s.layout.repoDir(st.Key), "HEAD:"+configPath)
+	loseObject(t, s.layout.repoDir(st.repoKey), "HEAD:"+configPath)
 	b.host.down.Store(true)
 	h := doctorOf(t, s)
 	// One for the host, one for the documents that could not be read.
@@ -568,7 +568,7 @@ func TestDoctorOfAStagedRowWhoseBaseTheCloneLacks(t *testing.T) {
 		}
 	}
 	hostCommit(t, b, st, map[string]string{rowPath(t, idA): "order: \"a0\"\nstatus: \"draft\"\n"})
-	clone := s.layout.repoDir(st.Key)
+	clone := s.layout.repoDir(st.repoKey)
 	loseObject(t, clone, base+":.docstore/"+rowPath(t, idA))
 	fix := resultOf(t, doctorOf(t, s), CheckStaleCheckout).Fix
 	wantHolds(t, "fix", fix, "could not be read, so keep it")
@@ -658,7 +658,7 @@ func TestDoctorOfACloneThatCannotTakeAFetch(t *testing.T) {
 			s := b.stores(t)
 			one := b.init(t, s, "one", "")
 			b.init(t, s, "two", "")
-			clone := s.layout.repoDir(one.Key)
+			clone := s.layout.repoDir(one.repoKey)
 			if name == "partial" {
 				// A blobless clone lacks the row's content until a read fetches it.
 				b.commit(t, s, one, map[string]string{planFile: "plan\n", rowPath(t, idA): "order: \"a0\"\n"})
@@ -685,7 +685,7 @@ func TestDoctorOfAFetchTheCloneCannotTakeBesideAnotherDirectory(t *testing.T) {
 	s := b.stores(t)
 	st := b.init(t, s, "team", "")
 	hostCommit(t, b, st, map[string]string{planFile: "plan\n"})
-	clone := s.layout.repoDir(st.Key)
+	clone := s.layout.repoDir(st.repoKey)
 	locks := filepath.Join(clone, "refs", "locks")
 	if err := os.MkdirAll(locks, 0o700); err != nil {
 		t.Fatal(err)
@@ -727,7 +727,7 @@ func TestDoctorOfACloneThatCannotTakeTheHeadsContent(t *testing.T) {
 	})
 	h := doctorOf(t, s)
 	wantCodes(t, h, githost.CodeCloneUnwritable.String())
-	wantHolds(t, "fix", resultOf(t, h, githost.CodeCloneUnwritable.String()).Fix, s.layout.repoDir(one.Key))
+	wantHolds(t, "fix", resultOf(t, h, githost.CodeCloneUnwritable.String()).Fix, s.layout.repoDir(one.repoKey))
 	if asked != 2 || probed != 2 {
 		t.Errorf("the host was asked for %d heads and %d write probes, want both for each store", asked, probed)
 	}

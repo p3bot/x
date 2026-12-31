@@ -91,7 +91,7 @@ func TestUnreadableRepository(t *testing.T) {
 			bad, good := initStore(t, s, "bad", ""), initStore(t, s, "good", "")
 			commitDocs(t, s, bad, map[string]string{idA + "-plan.md": "bad plan"})
 			commitDocs(t, s, good, map[string]string{idB + "-note.md": "good note"})
-			dir := s.layout.repoDir(bad.Key)
+			dir := s.layout.repoDir(bad.repoKey)
 			tc.damage(t, dir)
 
 			ctx := t.Context()
@@ -125,7 +125,7 @@ func TestContentLostAfterIndexing(t *testing.T) {
 	st := initStore(t, s, "bad", "")
 	commitDocs(t, s, st, map[string]string{idA + "-plan.md": "plan", idA + "-att-x.png": "x"})
 	body(t, s, "bad:plan")
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	loseObject(t, dir, "main:.docstore/"+idA+"-att-x.png")
 	_, err := s.GetAttachment(t.Context(), Input{Text: "bad:plan"}, "x.png")
 	wantUnreadable(t, "attachment", err, dir)
@@ -141,7 +141,7 @@ func TestLostConfigIsNotAMissingOne(t *testing.T) {
 	s := newStores(t)
 	st := initStore(t, s, "bad", "")
 	commitDocs(t, s, st, map[string]string{"config.cue": declared + "name: \"bad\"\nfields: {}\n// edited\n"})
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	loseObject(t, dir, "main:.docstore/config.cue")
 	_, err := s.ReadConfig(t.Context(), "bad")
 	wantUnreadable(t, "config", err, dir)
@@ -161,7 +161,7 @@ func TestASymlinkIsNotAConfig(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	link := func(target, from string) {
 		t.Helper()
 		gittest.RunInput(t, dir, fmt.Sprintf("commit refs/heads/main\ncommitter A <a@example.com> 1800000000 +0000\ndata 1\nx\n"+

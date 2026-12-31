@@ -164,7 +164,7 @@ func TestDoctorOfOldLocksOfAnotherKind(t *testing.T) {
 		}{
 			idC:          {released(idC), false},
 			"dddddddddd": {released("dddddddddd"), true},
-			"odd":        {report + ": no command can name it, so it is removed by deleting the ref refs/locks/odd " + kb.byGit(tools), true},
+			"odd":        {report + ": no command can name it, so it is removed by deleting the ref " + lockRef(tools, "odd") + " " + kb.byGit(tools), true},
 		} {
 			lockElsewhere(t, oi, tools, id)
 			eachToolName(kb, func(tool string) {

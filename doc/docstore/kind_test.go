@@ -295,7 +295,7 @@ func TestAListingDoesNotSyncAnotherKind(t *testing.T) {
 	t.Parallel()
 	kb, _, _, tools := newHostedBackend(t).twoKinds(t)
 	listAll(t, kb)
-	if err := kb.withStore(t.Context(), tools.Key, func() error { return kb.writeSync(tools.Key, syncRecord{}) }); err != nil {
+	if err := kb.withStore(t.Context(), tools, func() error { return kb.writeSync(tools.repoKey, syncRecord{}) }); err != nil {
 		t.Fatal(err)
 	}
 	if page := listAll(t, kb); len(page.Notices) > 0 {

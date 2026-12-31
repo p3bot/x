@@ -14,7 +14,8 @@ import (
 // fanOut is the name of a directory that git keeps loose objects in.
 var fanOut = regexp.MustCompile(`^[0-9a-f]{2}$`)
 
-// dirCheck checks the directories that one store's commands write.
+// dirCheck checks the directories that one store's commands write, and those of
+// its repository.
 type dirCheck struct {
 	*doctor
 	e *exam
@@ -30,21 +31,27 @@ type storeArea struct {
 	cost string
 }
 
-// checkStoreDirs checks the directories that only commands on this store write.
+// checkStoreDirs checks the directories that only commands on this store write,
+// and those of its repository, once for the stores in it.
 // It comes after the checks of the machine's paths, whose results it does not
 // repeat.
 func (d *doctor) checkStoreDirs(e *exam) (machine, store []CheckResult) {
 	c := &dirCheck{doctor: d, e: e}
 	l, key := d.stores.layout, e.st.Key
 	const edits = "every edit and save needs"
+	repo := l.repoDir(e.st.repoKey)
 	switch {
 	case e.st.hosted():
 		// Every sync writes the clone, so a store that is read-only here needs it.
-		c.repository(storeArea{code: CheckStoreUnwritable, root: l.repoDir(key), need: "every sync needs"})
-	case !e.settings.ReadOnly:
-		c.repository(storeArea{code: CheckStoreUnwritable, root: l.repoDir(key), need: edits})
+		if e.first("directories") {
+			c.repository(storeArea{code: CheckStoreUnwritable, root: repo, need: "every sync needs"})
+			state := l.repoStateDir(e.st.repoKey)
+			c.judge(storeArea{code: CheckStoreUnwritable, root: state, need: "every sync needs"}, state)
+		}
+	case !e.settings.readOnly():
+		c.repository(storeArea{code: CheckStoreUnwritable, root: repo, need: edits})
 	}
-	if !e.settings.ReadOnly {
+	if !e.settings.readOnly() {
 		records := storeArea{code: CheckStoreUnwritable, root: l.recordsDir(key), need: edits}
 		for _, dir := range []string{l.recordsDir(key), l.checkoutsDir(key), l.claimsDir(key)} {
 			c.judge(records, dir)
@@ -80,7 +87,7 @@ func (c *dirCheck) repository(a storeArea) {
 		pack.cost = "this run's fetch of the host's head failed on it, " + c.e.judgedAtClone()
 	}
 	c.judge(pack, filepath.Join(objects, "pack"))
-	for _, ref := range []string{"refs", "refs/heads", "refs/locks"} {
+	for _, ref := range []string{"refs", "refs/heads", "refs/locks", "refs/locks/" + c.e.st.Name} {
 		c.judge(a, filepath.Join(a.root, filepath.FromSlash(ref)))
 	}
 }
@@ -101,7 +108,7 @@ func (c *dirCheck) list(a storeArea, dir string) []string {
 	ok := c.judge(a, dir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		unreadable := a.root == c.stores.layout.repoDir(c.e.st.Key) && hasCode(c.e.unread, CodeStoreUnreadable)
+		unreadable := a.root == c.stores.layout.repoDir(c.e.st.repoKey) && hasCode(c.e.unread, CodeStoreUnreadable)
 		if ok && !unreadable && !errors.Is(err, fs.ErrNotExist) {
 			c.store = append(c.store, c.incomplete(c.e.st.AddressName, "what "+dir+" holds", err)...)
 		}

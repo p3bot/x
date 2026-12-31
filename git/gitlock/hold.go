@@ -15,6 +15,7 @@ import (
 type Hold struct {
 	locks    *Locks
 	id       string
+	ref      string
 	kind     Kind
 	label    string
 	token    string
@@ -60,13 +61,14 @@ func (h *Hold) expired() bool {
 // no request: a lock that is no longer the hold's is found by the hold's
 // next write, as FENCED. label is as in Request.
 func (l *Locks) Resume(id, token, label string) (*Hold, error) {
-	if _, err := refName(id); err != nil {
+	ref, err := l.refName(id)
+	if err != nil {
 		return nil, err
 	}
 	if err := githost.ValidateObjectID(token); err != nil {
 		return nil, fmt.Errorf("gitlock: resume token: %w", err)
 	}
-	return &Hold{locks: l, id: id, kind: KindCheckout, label: labelOr(label, id), token: token}, nil
+	return &Hold{locks: l, id: id, ref: ref, kind: KindCheckout, label: labelOr(label, id), token: token}, nil
 }
 
 func labelOr(label, id string) string {
@@ -100,18 +102,17 @@ type Write struct {
 //
 // A command hold's deadline bounds the call: past it, nothing is requested.
 func (h *Hold) Commit(ctx context.Context, w Write) (Result, error) {
-	ref := lockPrefix + h.id
 	switch {
 	case w.Send != nil && w.Branch == nil:
 		return Result{}, errors.New("gitlock: a commit to send needs a branch update")
-	case w.Branch != nil && w.Branch.Name == ref:
-		return Result{}, fmt.Errorf("gitlock: the branch update names the lock ref %s", ref)
+	case w.Branch != nil && w.Branch.Name == h.ref:
+		return Result{}, fmt.Errorf("gitlock: the branch update names the lock ref %s", h.ref)
 	case h.expired():
 		return Result{}, h.lost("its deadline passed before the write started")
 	}
 	ctx, cancel := h.Context(ctx)
 	defer cancel()
-	settle := githost.RefUpdate{Name: ref, Old: githost.At(h.token), New: githost.Absent()}
+	settle := githost.RefUpdate{Name: h.ref, Old: githost.At(h.token), New: githost.Absent()}
 	updates := []githost.RefUpdate{settle}
 	if w.Branch != nil {
 		updates = []githost.RefUpdate{*w.Branch, settle}

@@ -18,7 +18,7 @@ import (
 //
 // An Unresolved result carries the token the call tried to delete.
 func (l *Locks) ForceRelease(ctx context.Context, id, token, label string) (Result, error) {
-	ref, err := refName(id)
+	ref, err := l.refName(id)
 	if err != nil {
 		return Result{}, err
 	}

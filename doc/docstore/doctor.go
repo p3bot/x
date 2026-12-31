@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,8 +166,8 @@ func FoldChecks(results []CheckResult) error {
 // It only reads: it takes no lock and migrates nothing, so what other commands do
 // meanwhile can show in a result. For a hosted store, it fetches the git objects
 // of the host's current head by id, with no lock and no ref update. On the host
-// it writes only the write probe's unreferenced blob, for each hosted store that
-// is not read-only on this machine. A store forgotten while it runs is left out.
+// it writes only the write probe's unreferenced blob, once for each hosted
+// repository with a store that is not read-only on this machine. A store forgotten while it runs is left out.
 func (s *Stores) Doctor(ctx context.Context) (Health, error) {
 	d := &doctor{stores: s, vocab: s.settings.Vocabulary, unwritable: map[string]bool{}, unreached: map[string]error{}}
 	health := d.run(ctx)
@@ -281,7 +282,9 @@ func (d *doctor) checkState() []CheckResult {
 	l := d.stores.layout
 	files := []string{l.layoutLock()}
 	for _, e := range d.exams {
-		files = append(files, l.storeLock(e.st.Key))
+		if file := l.repoLock(e.st.repoKey); !slices.Contains(files, file) {
+			files = append(files, file)
+		}
 	}
 	files = append(files, l.indexFiles()...)
 	var out []CheckResult
@@ -348,15 +351,25 @@ func (d *doctor) checkIndex(ctx context.Context) []CheckResult {
 	return d.incomplete("", "the document index", err)
 }
 
-// examine reads every store of reg, and then leaves out those that were forgotten
-// meanwhile.
+// examine reads every repository of reg with its stores, and then leaves out the
+// stores that were forgotten meanwhile.
 func (d *doctor) examine(ctx context.Context, reg registry) {
-	failed := false
+	repos := map[repoKey]*repoExam{}
 	for _, st := range reg.stores {
-		e := &exam{st: st, settings: d.stores.settings.store(reg, st)}
-		d.read(ctx, e)
+		r := repos[st.repoKey]
+		if r == nil {
+			r = &repoExam{reported: map[string]bool{}}
+			repos[st.repoKey] = r
+		}
+		e := &exam{repoExam: r, st: st, settings: reg.settings(st.Key)}
+		r.exams, d.exams = append(r.exams, e), append(d.exams, e)
+	}
+	failed := false
+	for _, e := range d.exams {
+		if e == e.exams[0] {
+			d.read(ctx, e.repoExam)
+		}
 		failed = failed || e.failed()
-		d.exams = append(d.exams, e)
 	}
 	if failed {
 		if now, err := d.stores.readRegistry(); err == nil {
@@ -386,8 +399,54 @@ func (d *doctor) examine(ctx context.Context, reg registry) {
 	}
 }
 
+// repoExam is one repository as it was read, for every store in it.
+type repoExam struct {
+	// exams is the registered stores of the repository, by name.
+	exams []*exam
+	// reported is the results of the repository that a store already has. A problem
+	// of the repository is reported once, with the first store it concerns.
+	reported map[string]bool
+	// headErr is why no commit of the repository could be judged.
+	headErr error
+	// syncErr is why a hosted repository's sync record could not be read, which
+	// fails every read of its stores.
+	syncErr error
+	// synced is when a hosted repository's clone last synced, or zero for never.
+	synced time.Time
+	// host is a hosted repository's host, when its head was read there, and atHost
+	// what it read.
+	host   *githost.Host
+	atHost hostState
+	// movedTo is the address the host has a hosted repository under, when that is
+	// not its entry's, or the zero Repo.
+	movedTo Repo
+	// hostErr is why the content was judged at the clone's head when the host
+	// failed, and failedAt the step that stopped.
+	hostErr  error
+	failedAt hostStep
+	// cloneErr is CLONE_UNWRITABLE when the host's head was read but the clone
+	// could not take the head's content, which was then judged at the clone's
+	// head.
+	cloneErr error
+	// hostLost is why the host stopped answering after it gave the head, which
+	// stops every later check that asks it.
+	hostLost error
+	// partial reports that the clone lacks some of the content at that head, so
+	// that the documents there are not judged.
+	partial bool
+}
+
+// first reports whether no store has the result named what of the repository yet,
+// and takes it for the caller's.
+func (r *repoExam) first(what string) bool {
+	taken := r.reported[what]
+	r.reported[what] = true
+	return !taken
+}
+
 // exam is one registered store as it was read.
 type exam struct {
+	*repoExam
 	st       Store
 	settings StoreSettings
 	// kind is the store's kind, or the zero kind when it was not read.
@@ -398,40 +457,14 @@ type exam struct {
 	// irregular is the entries that are not regular files, which are in no other
 	// part of the view, and need no kind to be told.
 	irregular []treeFile
-	// unread is why the content was not read, or nil when git is unavailable or the
-	// kind is why.
+	// unread is why the content was not read, which is headErr when that is why, or
+	// nil when git is unavailable or the kind is why.
 	unread error
 	// configErr is STORE_CONFIG_MISSING or STORE_CONFIG_INVALID, or nil.
 	configErr error
 	checkouts []foundCheckout
 	// records is why checkout records, or claims, could not be read.
 	records []error
-	// syncErr is why a hosted store's sync record could not be read, which fails
-	// every read of the store.
-	syncErr error
-	// synced is when a hosted store's clone last synced, or zero for never.
-	synced time.Time
-	// host is a hosted store's host, when its head was read there, and atHost
-	// what it read.
-	host   *githost.Host
-	atHost hostState
-	// movedTo is the address the host has a hosted store's repository under,
-	// when that is not its entry's, or the zero Repo.
-	movedTo Repo
-	// hostErr is why a hosted store's content was judged at its clone's head
-	// when its host failed, and failedAt the step that stopped.
-	hostErr  error
-	failedAt hostStep
-	// cloneErr is CLONE_UNWRITABLE when the host's head was read but its clone
-	// could not take the head's content, which was then judged at its clone's
-	// head.
-	cloneErr error
-	// hostLost is why a hosted store's host stopped answering after it gave the
-	// head, which stops every later check that asks it.
-	hostLost error
-	// partial reports that the clone lacks some of the content at that head, so
-	// that the store's documents are not judged.
-	partial bool
 	// locks is the store's locks, when they were listed.
 	locks    []lockInfo
 	locksErr error
@@ -441,35 +474,39 @@ func (e *exam) failed() bool {
 	return e.unread != nil || e.hostErr != nil || e.cloneErr != nil || e.locksErr != nil || len(e.records) > 0
 }
 
-// read reads a store once. Its checkouts come before its locks, so that a
-// checkout that starts meanwhile is never one that has no lock.
-func (d *doctor) read(ctx context.Context, e *exam) {
-	s := d.stores
-	recs, bad := s.readRecords(e.st.Key)
-	e.records = bad
-	if e.st.hosted() {
-		var rec syncRecord
-		rec, e.syncErr = s.readSync(e.st.Key)
-		e.synced = rec.Synced
+// read reads a repository and each of its stores once. The checkouts come before
+// the locks, so that a checkout that starts meanwhile is never one that has no
+// lock.
+func (d *doctor) read(ctx context.Context, r *repoExam) {
+	s, lead := d.stores, r.exams[0]
+	recs := make([][]record, len(r.exams))
+	for i, e := range r.exams {
+		recs[i], e.records = s.readRecords(e.st.Key)
 	}
-	listed := false
+	if lead.st.hosted() {
+		var rec syncRecord
+		rec, r.syncErr = s.readSync(lead.st.repoKey)
+		r.synced = rec.Synced
+	}
+	var head string
 	if !d.noGit {
-		head, err := d.head(ctx, e)
-		if err != nil {
-			e.unread = err
-		} else {
+		head, r.headErr = d.head(ctx, lead)
+	}
+	for i, e := range r.exams {
+		listed := false
+		if e.unread = r.headErr; e.unread == nil && !d.noGit {
 			e.unread = d.readView(ctx, e, head)
 			// Without a head, git may have found another repository in the
 			// directories above, whose locks say nothing of this store's.
-			listed = d.readLocks(ctx, e, recs)
+			listed = d.readLocks(ctx, e, recs[i])
 		}
-	}
-	for _, rec := range recs {
-		e.judge(s, rec, listed)
+		for _, rec := range recs[i] {
+			e.judge(s, rec, listed)
+		}
 	}
 }
 
-// head returns the commit whose content is judged.
+// head returns the commit whose content is judged in the repository of e.
 func (d *doctor) head(ctx context.Context, e *exam) (string, error) {
 	if e.st.hosted() {
 		return d.hostedHead(ctx, e)
@@ -485,12 +522,12 @@ func (d *doctor) head(ctx context.Context, e *exam) (string, error) {
 // could not be judged.
 func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, unjudged int) {
 	name := e.st.AddressName
-	if !e.settings.ReadOnly {
+	if !e.settings.readOnly() {
 		out = append(out, d.checkIdentity(ctx, e.settings.Identity, name)...)
 	}
 	out = append(out, d.checkHost(ctx, e)...)
 	out = append(out, d.checkCloneFetch(e)...)
-	if e.hostLost != nil {
+	if e.hostLost != nil && e.first("lost") {
 		out = append(out, CheckResult{
 			Level: LevelWarning, Code: CheckIncomplete, Subject: name,
 			Problem: fmt.Sprintf("the checks that ask the store's host after its head was read could not all run: %v", e.hostLost),
@@ -498,6 +535,7 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 		})
 	}
 	switch {
+	case e.headErr != nil && !e.first("unread"):
 	case hasCode(e.unread, CodeStoreUnreadable):
 		out = append(out, fromError(name, e.unread))
 	case e.unread != nil:
@@ -528,8 +566,8 @@ func (d *doctor) checkStore(ctx context.Context, e *exam) (out []CheckResult, un
 		dangling, skipped := d.checkRelations(e)
 		out, unjudged = append(out, dangling...), skipped
 	}
-	if e.syncErr != nil {
-		r := badFile(d.stores.layout.syncFile(e.st.Key), e.syncErr)
+	if e.syncErr != nil && e.first("sync record") {
+		r := badFile(d.stores.layout.syncFile(e.st.repoKey), e.syncErr)
 		r.Subject = name
 		out = append(out, r)
 	}
@@ -557,7 +595,7 @@ func (d *doctor) badConfig(e *exam) CheckResult {
 		}
 		r.Fix = ifHeld(e.subject(docformat.ConfigFile), file, steps(todo...))
 	}
-	if e.settings.ReadOnly {
+	if e.settings.readOnly() {
 		r.Level = LevelWarning
 	}
 	// The fix of an invalid config is a checkin. A missing one is restored with
@@ -572,7 +610,7 @@ func (d *doctor) badConfig(e *exam) CheckResult {
 // file, or the store itself when file is empty.
 func (d *doctor) obstacles(e *exam, file string) []string {
 	var out []string
-	if e.settings.ReadOnly {
+	if e.settings.readOnly() {
 		// The checks of whether a write can work did not run, so what else stops
 		// the command is not known.
 		out = append(out, d.vocab.readOnlyMachineFix(e.st.AddressName),

@@ -45,13 +45,14 @@ func (s *Stores) namedDriver(ctx context.Context, st Store, commit string) (docf
 
 // hostOf returns the host of a store's branch and locks, by the driver in
 // effect. A hosted store's driver is read from config.cue at its clone's head,
-// which the clone always holds: a config checkin keeps the driver while the store
-// has locks, so an older head names the driver of every lock there. Nothing is
-// cached between operations; within one, rd holds the host, unless it is nil.
+// which the clone always holds: a config checkin keeps the driver while the
+// repository has locks, so an older head names the driver of every lock there.
+// Nothing is cached between operations; within one, rd holds the host, unless
+// it is nil.
 func (s *Stores) hostOf(ctx context.Context, rd *reading, st Store) (*githost.Host, *gitlock.Locks, error) {
 	var named docformat.Driver
 	if st.hosted() {
-		err := s.withStore(ctx, st.Key, func() error {
+		err := s.withStore(ctx, st, func() error {
 			head, err := s.repo(st).head(ctx)
 			if err != nil {
 				return fmt.Errorf("store %s: %w", st.AddressName, err)
@@ -73,7 +74,7 @@ func (s *Stores) hostFor(ctx context.Context, rd *reading, st Store, named docfo
 	var host *githost.Host
 	switch driver := driverFor(st.Backend, named); {
 	case st.Backend == BackendLocal:
-		local, err := githost.NewLocal(s.layout.repoDir(st.Key), githost.LocalOptions{Env: s.env, Trace: s.trace, Now: s.now})
+		local, err := githost.NewLocal(s.layout.repoDir(st.repoKey), githost.LocalOptions{Env: s.env, Trace: s.trace, Now: s.now})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -89,7 +90,7 @@ func (s *Stores) hostFor(ctx context.Context, rd *reading, st Store, named docfo
 	}
 	v := s.settings.Vocabulary
 	locks, err := gitlock.New(gitlock.Config{
-		Host: host, Now: s.now, Sleep: s.sleep,
+		Host: host, Namespace: st.Name, Now: s.now, Sleep: s.sleep,
 		Vocabulary: gitlock.Vocabulary{Release: v.LockRelease, Get: v.Get},
 	})
 	return host, locks, err

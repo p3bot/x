@@ -30,13 +30,10 @@ func writeNewerState(t *testing.T, s *Stores) {
 }
 
 // A failure means the index schema changed: add a step to stateMigrations and
-// raise both numbers here. Version 2 added the sync records, version 3 the
-// repository ids of hosted stores, version 4 the names of staged fields,
-// version 5 the row directories named by id, and version 6 the kinds of stores in
-// the index.
+// raise both numbers here.
 func TestStateVersionCoversTheIndexSchema(t *testing.T) {
 	t.Parallel()
-	const state, schema = 6, 3
+	const state, schema = 1, 3
 	if got := len(stateMigrations()) + 1; got != state || docindex.SchemaVersion != schema {
 		t.Errorf("state version %d with index schema %d, want the pair %d and %d", got, docindex.SchemaVersion, state, schema)
 	}
@@ -45,7 +42,7 @@ func TestStateVersionCoversTheIndexSchema(t *testing.T) {
 func TestNewerStateIsRefusedUntouched(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
-	writeFile(t, s.layout.versionFile(), "7\n")
+	writeNewerState(t, s)
 	before := snapshot(t, s.layout)
 	ctx := t.Context()
 	for name, op := range map[string]func() error{
@@ -72,11 +69,15 @@ func TestNewerStateIsRefusedUntouched(t *testing.T) {
 		"checkouts":          func() error { _, err := s.ListCheckouts(ctx); return err },
 		"reindex":            func() error { _, err := s.Reindex(ctx); return err },
 		"sync":               func() error { _, err := s.Sync(ctx); return err },
+		"settings":           func() error { _, err := s.ReadSettings(ctx, "scratch"); return err },
+		"set":                func() error { _, err := s.ChangeSettings(ctx, "scratch", func(*StoreSettings) {}); return err },
 	} {
 		p := wantCode(t, op(), "UPGRADE_REQUIRED", 78)
-		if detail(p, "state_version") != "7" || detail(p, "supported_version") != "6" {
+		if detail(p, "state_version") != "2" || detail(p, "supported_version") != "1" {
 			t.Errorf("%s: details = %v", name, p.Details)
 		}
+		wantHolds(t, "message", p.Message, "this tool or of another one")
+		wantHolds(t, "fix", p.Fix, "upgrade this tool")
 		if after := snapshot(t, s.layout); !maps.Equal(before, after) {
 			t.Fatalf("%s changed the Layout: %v", name, after)
 		}
@@ -192,7 +193,7 @@ func TestDeadlineBoundsTheLockWaits(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	st := initStore(t, s, "scratch", "")
-	for _, path := range []string{s.layout.layoutLock(), s.layout.storeLock(st.Key)} {
+	for _, path := range []string{s.layout.layoutLock(), s.layout.repoLock(st.repoKey)} {
 		held, err := filelock.Acquire(t.Context(), path)
 		if err != nil {
 			t.Fatal(err)
@@ -236,7 +237,8 @@ func TestUnwritableStateIsCoded(t *testing.T) {
 	}{
 		"everything": {func(t *testing.T, s *Stores, st Store) (string, string) {
 			l := s.layout
-			for _, file := range []string{l.layoutLock(), l.storeLock(st.Key), l.indexFile(), l.versionFile()} {
+			writeFile(t, l.versionFile(), "1\n")
+			for _, file := range []string{l.layoutLock(), l.repoLock(st.repoKey), l.indexFile(), l.versionFile()} {
 				chmod(t, file, 0o400)
 			}
 			chmod(t, l.locksDir(), 0o500)
@@ -249,12 +251,12 @@ func TestUnwritableStateIsCoded(t *testing.T) {
 			return p, p
 		}},
 		"store lock": {func(t *testing.T, s *Stores, st Store) (string, string) {
-			p := s.layout.storeLock(st.Key)
+			p := s.layout.repoLock(st.repoKey)
 			chmod(t, p, 0o400)
 			return p, p
 		}},
 		"lock to create": {func(t *testing.T, s *Stores, st Store) (string, string) {
-			remove(t, s.layout.storeLock(st.Key))
+			remove(t, s.layout.repoLock(st.repoKey))
 			chmod(t, s.layout.locksDir(), 0o500)
 			return s.layout.locksDir(), s.layout.locksDir()
 		}},
@@ -264,7 +266,7 @@ func TestUnwritableStateIsCoded(t *testing.T) {
 			return s.layout.State, s.layout.State
 		}},
 		"version to record": {func(t *testing.T, s *Stores, _ Store) (string, string) {
-			remove(t, s.layout.versionFile())
+			s.migrations = []migration{func(context.Context, Layout) error { return nil }}
 			chmod(t, s.layout.State, 0o500)
 			return s.layout.State, s.layout.State
 		}},
@@ -448,6 +450,7 @@ func TestOtherStateFailuresKeepTheirError(t *testing.T) {
 	})
 	t.Run("version file that alone is unreadable", func(t *testing.T) {
 		s, _ := doctorStore(t, docformat.PolicyExclusive)
+		writeFile(t, s.layout.versionFile(), "1\n")
 		chmod(t, s.layout.versionFile(), 0)
 		_, err := s.Get(t.Context(), Input{Text: "plan"})
 		if !errors.Is(err, fs.ErrPermission) || fault.Payload(err).Code != "UNKNOWN" {
@@ -471,26 +474,24 @@ func TestDefaultLayout(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	env := xdg.Env{HomeDir: func() (string, error) { return home, nil }}
-	got, err := DefaultLayout(env, "tool")
+	got, err := DefaultLayout(env)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Layout{
-		Config:    filepath.Join(home, ".config", "tool"),
-		Data:      filepath.Join(home, ".local", "share", "tool"),
-		State:     filepath.Join(home, ".local", "state", "tool"),
-		Cache:     filepath.Join(home, ".cache", "tool"),
-		AgentRoot: filepath.Join(home, ".agents", "p3bot", "tool"),
+		Config:    filepath.Join(home, ".config", "docstore"),
+		Data:      filepath.Join(home, ".local", "share", "docstore"),
+		State:     filepath.Join(home, ".local", "state", "docstore"),
+		Cache:     filepath.Join(home, ".cache", "docstore"),
+		AgentRoot: filepath.Join(home, ".agents", "p3bot", "docstore"),
 	}
 	if got != want {
 		t.Errorf("DefaultLayout = %+v, want %+v", got, want)
 	}
-	_, err = DefaultLayout(xdg.Env{}, "tool")
+	_, err = DefaultLayout(xdg.Env{})
 	wantCode(t, err, "CONFIG_INVALID", 78)
-	for _, name := range []string{"", "..", "a/b"} {
-		if l, err := DefaultLayout(env, name); err == nil {
-			t.Errorf("DefaultLayout accepted the name %q as %+v", name, l)
-		}
+	if file := got.registryFile(); file != filepath.Join(home, ".config", "docstore", "registry.cue") {
+		t.Errorf("registry file = %s", file)
 	}
 }
 

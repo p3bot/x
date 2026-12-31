@@ -16,19 +16,21 @@ import (
 	"github.com/p3bot/x/git/githost"
 )
 
-// repo is a store's bare repository on this machine.
+// repo is the bare repository on this machine that holds a store.
 type repo struct {
 	// store is its address name, for errors.
 	store string
 	dir   string
 	git   *gitcli.Git
-	// repair is the fix of a repository that git cannot read.
-	repair string
+	// repair returns the fix of a repository that git cannot read.
+	repair func() string
 }
 
 func (s *Stores) repo(st Store) repo {
-	dir := s.layout.repoDir(st.Key)
-	return repo{store: st.AddressName, dir: dir, git: s.git, repair: s.settings.Vocabulary.repairFix(st, dir)}
+	dir := s.layout.repoDir(st.repoKey)
+	return repo{store: st.AddressName, dir: dir, git: s.git, repair: func() string {
+		return s.settings.Vocabulary.repairFix(st, dir)
+	}}
 }
 
 func (r repo) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
@@ -54,7 +56,7 @@ func (r repo) unreadable(err error) error {
 		return err
 	}
 	return CodeStoreUnreadable.New(
-		fmt.Sprintf("the repository of store %s at %s cannot be read: %v", r.store, r.dir, err), r.repair).WithCause(err)
+		fmt.Sprintf("the repository of store %s at %s cannot be read: %v", r.store, r.dir, err), r.repair()).WithCause(err)
 }
 
 // head returns the commit at the head of the content branch. Every other read

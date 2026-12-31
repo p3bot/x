@@ -31,7 +31,10 @@ func (l lack) none() bool { return len(l.files) == 0 && len(l.wanted) == 0 }
 // each time it starts. A host that rd, when not nil, found unreachable is not
 // asked again.
 func (s *Stores) fetching(ctx context.Context, rd *reading, read func() (lack, error)) error {
-	type blob struct{ store, id string }
+	type blob struct {
+		repo repoKey
+		id   string
+	}
 	fetched := map[blob]bool{}
 	for {
 		l, err := read()
@@ -39,7 +42,7 @@ func (s *Stores) fetching(ctx context.Context, rd *reading, read func() (lack, e
 			return err
 		}
 		for _, f := range slices.Concat(l.files, l.wanted) {
-			b := blob{l.st.Key, f.blob}
+			b := blob{l.st.repoKey, f.blob}
 			if fetched[b] {
 				return s.repo(l.st).unreadable(fmt.Errorf("it does not hold blob %s, which was just fetched", f.blob))
 			}
@@ -63,7 +66,8 @@ func (s *Stores) fetching(ctx context.Context, rd *reading, read func() (lack, e
 // asking nothing of the host. A read of content takes it first, for every file it
 // will read, as git would otherwise fetch each blob on its own. One that does not
 // may read config.cue at the head alone, which a clone always holds. A local store
-// holds all it has, so set is not run for one. The caller holds the store's lock.
+// holds all it has, so set is not run for one. The caller holds the lock of the
+// store's repository.
 func (s *Stores) lacking(ctx context.Context, st Store, set func() ([]treeFile, error)) (lack, error) {
 	if !st.hosted() {
 		return lack{}, nil
@@ -122,7 +126,7 @@ func (s *Stores) fetch(ctx context.Context, l lack) error {
 	for i, f := range files {
 		ids[i] = f.blob
 	}
-	err = host.FetchObjects(ctx, s.layout.repoDir(st.Key), ids)
+	err = host.FetchObjects(ctx, s.layout.repoDir(st.repoKey), ids)
 	if err == nil {
 		return nil
 	}
@@ -133,7 +137,7 @@ func (s *Stores) fetch(ctx context.Context, l lack) error {
 	if missing, ok := errors.AsType[*githost.MissingObjectError](err); ok {
 		return s.errLostBlob(st, files, missing)
 	}
-	return &fetchError{fmt.Errorf("fetch the content of store %s: %w", st.AddressName, cloneError(st.Repo, s.layout.repoDir(st.Key), err))}
+	return &fetchError{fmt.Errorf("fetch the content of store %s: %w", st.AddressName, cloneError(st.Repo, s.layout.repoDir(st.repoKey), err))}
 }
 
 // fetchError is a failed fetch that a read can serve older content despite: the
@@ -162,5 +166,5 @@ func (s *Stores) errLostBlob(st Store, files []treeFile, missing *githost.Missin
 		"the branch may have been rewritten on the host, which a sync follows: "+v.syncFix(st)+", then run the command again; "+
 			"if the content is still missing, ask the user to restore "+file+" in "+st.Repo.String()+
 			" from a copy of the repository that holds it, then run the command again; "+
-			"if the sync fails, or what they restore differs from the lost content, take a new clone: "+v.reregisterFix(st)).WithCause(missing)
+			"if the sync fails, or what they restore differs from the lost content, take a new clone: "+v.recloneFix(st)).WithCause(missing)
 }

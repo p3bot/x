@@ -1523,9 +1523,9 @@ func TestPolicyOfWrites(t *testing.T) {
 					}
 				}
 				noTransactions(t, s)
-				s.settings.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}}
+				setReadOnly(t, s, "scratch", true)
 				refused("read-only machine", "READONLY", 4)
-				s.settings.Stores = nil
+				setReadOnly(t, s, "scratch", false)
 				commitDocs(t, s, st, map[string]string{"config.cue": config("readonly", "exclusive")})
 				refused("readonly", "READONLY", 4)
 				commitDocs(t, s, st, map[string]string{"config.cue": gone})

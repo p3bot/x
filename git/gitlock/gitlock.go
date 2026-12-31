@@ -1,7 +1,11 @@
 // Package gitlock is the lock record protocol over a githost host: a lock is
-// the ref refs/locks/<id>, absent when unlocked, pointing at a commit whose
-// message holds the holder's metadata. Each acquisition creates a new
+// the ref refs/locks/<namespace>/<id>, absent when unlocked, pointing at a commit
+// whose message holds the holder's metadata. Each acquisition creates a new
 // commit, and its id is the fencing token.
+//
+// A namespace is one user of a repository's locks, such as a document store, and
+// Locks reads and writes those of its own alone. Only Count looks past it. A ref
+// below refs/locks/ of any other form is not a lock, and is ignored.
 //
 // A Hold, returned by Acquire or Resume, is the only way to build a fenced
 // transaction: the caller's optional branch update and the hold's settle
@@ -65,6 +69,9 @@ func (k Kind) valid() bool { return k == KindCheckout || k == KindCommand }
 type Config struct {
 	// Host is the git host that holds the locks. Required.
 	Host *githost.Host
+	// Namespace holds the locks apart from the others of the repository. It is one
+	// valid ref name component. Required.
+	Namespace string
 	// Vocabulary words the fix of each error. The zero value names no command.
 	Vocabulary Vocabulary
 	// Now is the local clock, read for a command hold's deadline; nil is
@@ -78,23 +85,29 @@ type Config struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 }
 
-// Locks is the lock store of one repository. It is safe for concurrent use
+// Locks is the locks of one namespace of a repository. It is safe for concurrent use
 // when its host is.
 type Locks struct {
-	host  *githost.Host
-	vocab Vocabulary
-	now   func() time.Time
-	sleep func(ctx context.Context, d time.Duration) error
-	nonce func() string
-	limit time.Duration
+	host *githost.Host
+	// prefix is the namespace's part of a ref name, up to the id.
+	prefix string
+	vocab  Vocabulary
+	now    func() time.Time
+	sleep  func(ctx context.Context, d time.Duration) error
+	nonce  func() string
+	limit  time.Duration
 }
 
-// New returns the Locks of cfg.Host.
+// New returns the Locks of cfg.Namespace on cfg.Host.
 func New(cfg Config) (*Locks, error) {
 	if cfg.Host == nil {
 		return nil, errors.New("gitlock: a host is required")
 	}
-	l := &Locks{host: cfg.Host, vocab: cfg.Vocabulary, now: cfg.Now, sleep: cfg.Sleep, nonce: cfg.Nonce, limit: CommandLimit}
+	namespace, err := refName(lockPrefix, "namespace", cfg.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	l := &Locks{host: cfg.Host, prefix: namespace + "/", vocab: cfg.Vocabulary, now: cfg.Now, sleep: cfg.Sleep, nonce: cfg.Nonce, limit: CommandLimit}
 	if l.now == nil {
 		l.now = time.Now
 	}
@@ -120,13 +133,17 @@ func sleepTimer(ctx context.Context, d time.Duration) error {
 
 // refName is the ref of lock id. It fails unless id is one valid ref name
 // component.
-func refName(id string) (string, error) {
-	if id == "" || strings.Contains(id, "/") {
-		return "", fmt.Errorf("gitlock: lock id %q is not one ref name component", id)
+func (l *Locks) refName(id string) (string, error) { return refName(l.prefix, "id", id) }
+
+// refName returns prefix with component, which what names in an error, once
+// component is one valid component of a ref name.
+func refName(prefix, what, component string) (string, error) {
+	if component == "" || strings.Contains(component, "/") {
+		return "", fmt.Errorf("gitlock: lock %s %q is not one ref name component", what, component)
 	}
-	name := lockPrefix + id
+	name := prefix + component
 	if err := githost.ValidateRefName(name); err != nil {
-		return "", fmt.Errorf("gitlock: lock id %q: %w", id, err)
+		return "", fmt.Errorf("gitlock: lock %s %q: %w", what, component, err)
 	}
 	return name, nil
 }

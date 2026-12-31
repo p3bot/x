@@ -312,8 +312,8 @@ type change struct {
 const fileMode = "100644"
 
 // withScratch runs f with a new empty directory, removed afterwards. The caller
-// holds the store's lock, or is creating the store and alone knows its key, so
-// whatever is there was left by a process that died.
+// holds the lock of the store's repository, or is creating the store and alone
+// knows its key, so whatever is there was left by a process that died.
 func (s *Stores) withScratch(key string, f func(dir string) error) (err error) {
 	root := s.layout.scratchDir(key)
 	if err := os.RemoveAll(root); err != nil {

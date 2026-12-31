@@ -236,7 +236,7 @@ func (d *doctor) byGit(e *exam) string { return d.stores.byGit(e.st) }
 // byGit is where a user changes the files of the store st without this tool.
 func (s *Stores) byGit(st Store) string {
 	if st.Backend == BackendLocal {
-		return "with git in the store's repository at " + s.layout.repoDir(st.Key)
+		return "with git in the store's repository at " + s.layout.repoDir(st.repoKey)
 	}
 	return "with git or on the host"
 }

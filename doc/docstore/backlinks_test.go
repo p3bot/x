@@ -44,7 +44,7 @@ func addresses(refs []DocumentRef) string {
 // test's end.
 func hide(t *testing.T, s *Stores, st Store) (restore func()) {
 	t.Helper()
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	// Out of the stores directory, where Doctor would report it.
 	aside := filepath.Join(s.layout.Data, st.Key+".gone")
 	if err := os.Rename(dir, aside); err != nil {

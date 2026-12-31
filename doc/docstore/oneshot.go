@@ -77,7 +77,7 @@ func (s *Stores) target(ctx context.Context, rd *reading, in Input) (target, err
 	if err != nil {
 		return t, err
 	}
-	if s.settings.store(t.reg, t.doc.Store).ReadOnly {
+	if t.reg.settings(t.doc.Store.Key).readOnly() {
 		return t, s.errReadOnlyMachine(t.doc.Store)
 	}
 	// A host that the search could not reach is not waited for again.
@@ -131,7 +131,7 @@ func (s *Stores) errUnregistered(ctx context.Context, doc Document, isNew bool) 
 	message := fmt.Sprintf("%s was added outside the store's tools and has no id yet", label)
 	// Only a checkout gives an id, whatever the policy.
 	var policy docformat.Policy
-	err := s.withStore(ctx, doc.Store.Key, func() error {
+	err := s.withStore(ctx, doc.Store, func() error {
 		at, err := s.siteAtHead(ctx, doc.Store)
 		if err == nil {
 			policy, err = at.cfg.Policies.Resolve(storeDir(doc.Path))
@@ -158,7 +158,7 @@ type site struct {
 }
 
 // siteAtHead reads the store at the head of its clone, which holds config.cue
-// there. The caller holds the store's lock.
+// there. The caller holds the repository's lock.
 func (s *Stores) siteAtHead(ctx context.Context, st Store) (site, error) {
 	head, err := s.repo(st).head(ctx)
 	if err != nil {
@@ -167,13 +167,13 @@ func (s *Stores) siteAtHead(ctx context.Context, st Store) (site, error) {
 	return s.siteAt(ctx, st, head)
 }
 
-// readSite runs read under the store's lock at head, a commit the clone holds,
+// readSite runs read under the repository's lock at head, a commit the clone holds,
 // once the clone also holds the files that reads, when not nil, gives there: a
 // hosted store's clone fetches those it lacks in one batch first, with no lock
 // held. The caller holds no lock.
 func (s *Stores) readSite(ctx context.Context, st Store, head string, reads func(site) ([]treeFile, error), read func(site) error) error {
 	return s.fetching(ctx, nil, func() (l lack, err error) {
-		err = s.withStore(ctx, st.Key, func() error {
+		err = s.withStore(ctx, st, func() error {
 			at, err := s.siteAt(ctx, st, head)
 			if err != nil {
 				return err
@@ -191,7 +191,7 @@ func (s *Stores) readSite(ctx context.Context, st Store, head string, reads func
 }
 
 // siteAt reads a store of the tool's own kind at head. The caller holds the
-// store's lock.
+// repository's lock.
 func (s *Stores) siteAt(ctx context.Context, st Store, head string) (site, error) {
 	cfg, err := s.documentConfig(ctx, st, head)
 	if err != nil {
@@ -226,7 +226,7 @@ type shotPlan struct {
 	// config.cue, so that a hosted store's clone fetches them in one batch first.
 	// Nil is none.
 	reads func(site) ([]treeFile, error)
-	// plan checks the write against a head. The caller holds the store's lock.
+	// plan checks the write against a head. The caller holds the repository's lock.
 	plan func(context.Context, site) (writePlan, error)
 }
 
@@ -268,7 +268,7 @@ func (s *Stores) oneShot(ctx context.Context, rd *reading, tgt target, p shotPla
 	out.Outcome, out.Commit = WriteCommitted, o.commit
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	if err := join(o.w.unsettled, s.refreshIndex(ctx, tgt.doc.Store.Key)); err != nil {
+	if err := join(o.w.unsettled, s.refreshIndex(ctx, tgt.doc.Store)); err != nil {
 		return landed("the change is committed as "+o.commit, err, s.settings.Vocabulary.savedFix(tgt.doc.Store))
 	}
 	return nil

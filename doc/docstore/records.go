@@ -48,7 +48,7 @@ const (
 )
 
 // record is a checkout's state, kept from its start until it ends. Its file is
-// replaced whole, and only under the store's lock.
+// replaced whole, and only under the lock of the store's repository.
 type record struct {
 	Kind checkoutKind `json:"kind"`
 	// ID is empty for a config checkout.
@@ -292,16 +292,6 @@ func (s *Stores) claimant(key, claim string) (*record, error) {
 	return &r, nil
 }
 
-// withStore runs f under a registered store's lock.
-func (s *Stores) withStore(ctx context.Context, key string, f func() error) (err error) {
-	lock, err := s.lockStore(ctx, key)
-	if err != nil {
-		return err
-	}
-	defer func() { err = join(err, lock.Release()) }()
-	return f()
-}
-
 // checkout is an open checkout. Its record keeps the store registered.
 type checkout struct {
 	settings StoreSettings
@@ -314,7 +304,7 @@ type checkout struct {
 }
 
 func (s *Stores) checkout(reg registry, st Store, rec record) *checkout {
-	return &checkout{settings: s.settings.store(reg, st), st: st, rec: rec, dir: s.layout.copyDir(st.Key, rec)}
+	return &checkout{settings: reg.settings(st.Key), st: st, rec: rec, dir: s.layout.copyDir(st.Key, rec)}
 }
 
 // label names the checkout's subject in messages, and its lock: its address, or
@@ -346,7 +336,7 @@ func fileAddress(st Store, file string) docaddress.Address {
 }
 
 // save replaces the record with what change makes of it. An error for which
-// replaced is true came after that. The caller holds the store's lock.
+// replaced is true came after that. The caller holds the repository's lock.
 func (s *Stores) save(co *checkout, change func(*record)) error {
 	rec, err := s.readRecord(co.st.Key, co.rec.name())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -376,7 +366,7 @@ func replaced(err error) bool { return err == nil || errors.Is(err, atomicfile.E
 
 // unmoved reports a checkout that another command ended or changed since it was
 // opened, whose files then cannot be judged by the record this command read. A
-// pending rebase is finished first. The caller holds the store's lock.
+// pending rebase is finished first. The caller holds the repository's lock.
 func (s *Stores) unmoved(co *checkout) error {
 	rec, err := s.readRecord(co.st.Key, co.rec.name())
 	switch {
@@ -469,7 +459,7 @@ func (co *checkout) file() string {
 // locate returns file's path, and whether a checkout that finished starting has
 // no such file. left then names what its directory still holds, which can be the
 // document under a name that is not its own. A failure to look is not a missing
-// file. Unless the caller holds the store's lock, the checkout may be ending,
+// file. Unless the caller holds the repository's lock, the checkout may be ending,
 // which removes its record last.
 func (co *checkout) locate() (file string, missing bool, left []string) {
 	if co.rec.Base == "" {
@@ -513,7 +503,7 @@ func (co *checkout) copyOut() string {
 // then, or nothing when another command ended it first. A record that cannot be
 // read does not stop the end: what it held when the checkout was opened stands.
 func (s *Stores) end(ctx context.Context, co *checkout) (dropped stagedState, err error) {
-	err = s.withStore(ctx, co.st.Key, func() error {
+	err = s.withStore(ctx, co.st, func() error {
 		rec, err := s.readRecord(co.st.Key, co.rec.name())
 		if err == nil {
 			co.rec = rec
@@ -528,7 +518,7 @@ func (s *Stores) end(ctx context.Context, co *checkout) (dropped stagedState, er
 
 // remove removes the claims that still name a checkout, its copy, and last its
 // record, so that an end that fails can be run again. The caller holds the
-// store's lock.
+// repository's lock.
 func (s *Stores) remove(co *checkout) error {
 	for _, claim := range co.rec.claims() {
 		if err := s.dropClaim(co, claim); err != nil {
@@ -603,7 +593,7 @@ func removeEmpty(dir string) error {
 const mintAttempts = 100
 
 // tryClaim creates the record of a new checkout, minting its ckid, and takes
-// its claims, as one step under the store's lock. When another checkout holds
+// its claims, as one step under the repository's lock. When another checkout holds
 // one of them, it returns that checkout and leaves nothing of its own. stale is
 // a checkout proven to have lost its lock, whose claims may be taken.
 func (s *Stores) tryClaim(co *checkout, stale *record) (blocker *record, err error) {

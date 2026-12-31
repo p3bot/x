@@ -168,7 +168,7 @@ func documentLabel(d Document) string {
 	return d.Address.String()
 }
 
-// writeCopy writes a file under the agent root. The caller holds the store's
+// writeCopy writes a file under the agent root. The caller holds the repository's
 // lock, so that a store forgotten meanwhile leaves no copy behind.
 func (s *Stores) writeCopy(dest string, data []byte, mode fs.FileMode) error {
 	dir := filepath.Dir(dest)

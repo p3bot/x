@@ -56,7 +56,7 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 		return Attached{}, invalidArgument("a config checkout takes no attachments", "name the checkout of a document")
 	case co.rec.Base == "":
 		return Attached{}, s.errUnfinished(co)
-	case co.settings.ReadOnly:
+	case co.settings.readOnly():
 		return Attached{}, s.errReadOnlyMachine(co.st)
 	}
 	wanted := name
@@ -81,7 +81,7 @@ func (s *Stores) Attach(ctx context.Context, p, source, name string) (Attached, 
 	if co.kind.Syntax == docformat.SyntaxMarkdown {
 		out.Link = link(attachment, filename)
 	}
-	err = s.withStore(ctx, co.st.Key, func() error {
+	err = s.withStore(ctx, co.st, func() error {
 		var err error
 		out.Rebase, err = s.finishRebase(ctx, co)
 		out.Checkout = co.info()
@@ -147,7 +147,7 @@ func (s *Stores) readAttachment(ctx context.Context, st Store, source string) (_
 // attachmentCap is the size cap at the head of the store's clone.
 func (s *Stores) attachmentCap(ctx context.Context, st Store) (int64, error) {
 	var cfg docformat.Config
-	err := s.withStore(ctx, st.Key, func() error {
+	err := s.withStore(ctx, st, func() error {
 		head, err := s.repo(st).head(ctx)
 		if err != nil {
 			return fmt.Errorf("store %s: %w", st.AddressName, err)
@@ -278,7 +278,7 @@ func (s *Stores) Diff(ctx context.Context, p string) (Diff, error) {
 		return Diff{}, err
 	}
 	var out Diff
-	err = s.withStore(ctx, co.st.Key, func() error {
+	err = s.withStore(ctx, co.st, func() error {
 		var err error
 		out.Rebase, err = s.finishRebase(ctx, co)
 		out.CheckoutInfo, out.Staged, out.StagedFields = co.info(), co.rec.StagedRow != "", co.rec.StagedFields

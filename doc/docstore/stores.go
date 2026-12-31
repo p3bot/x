@@ -65,13 +65,13 @@ func (s *Stores) InitLocal(ctx context.Context, n NewLocalStore) (_ CreatedStore
 		return CreatedStore{}, err
 	}
 
-	if st.Key, err = s.makeRepoDir(reg, n.Name); err != nil {
+	if st, err = s.makeRepoDir(reg, st); err != nil {
 		return CreatedStore{}, err
 	}
 	r := s.repo(st)
 	defer func() {
 		if err != nil {
-			err = join(err, s.discardRepo(st.Key))
+			err = join(err, s.discardRepo(st.repoKey))
 		}
 	}()
 	commit, cost, err := s.create(ctx, r, config, author, s.settings.CommitPrefix+"store init "+n.Name)
@@ -121,74 +121,90 @@ func checkNewAlias(alias string) error {
 	return checkStoreName("alias", alias)
 }
 
-// prepareNew returns a store that has no key yet as it would be addressed, and
-// the author of its first commit. It is READONLY where this machine refuses
-// writes to a store of that name.
+// prepareNew returns a store that has no keys yet as it would be addressed, and
+// the author of its first commit.
 func (s *Stores) prepareNew(ctx context.Context, reg registry, st Store) (Store, gitcli.Signature, error) {
-	with := reg.with(st)
 	// No registered store has the empty key.
-	st = with.byKey("")
-	if s.settings.store(with, st).ReadOnly {
-		return Store{}, gitcli.Signature{}, s.errReadOnlyMachine(st)
-	}
-	author, err := s.identity(ctx, with, st)
+	st = reg.with(st).byKey("")
+	author, err := s.identity(ctx, reg, st)
 	return st, author, err
 }
 
-// discardRepo removes the repository of a store whose init failed. The registry
-// can have been replaced before the failure, such as one to sync its directory,
-// and a registered store keeps its repository.
-func (s *Stores) discardRepo(key string) error {
-	if reg, err := s.readRegistry(); err != nil || reg.has(key) {
+// discardRepo removes the repository of a local store whose init failed. The
+// registry can have been replaced before the failure, such as one to sync its
+// directory, and a registered store keeps its repository.
+func (s *Stores) discardRepo(key repoKey) error {
+	if reg, err := s.readRegistry(); err != nil || reg.hasRepo(key) {
 		return err
 	}
 	return os.RemoveAll(s.layout.repoDir(key))
 }
 
-// makeRepoDir mints the key of a new store and creates its empty repository
-// directory, which reserves the key.
-func (s *Stores) makeRepoDir(reg registry, name string) (string, error) {
+// makeRepoDir mints the keys of a new store and its repository, and creates the
+// repository's empty directory, which reserves its key.
+func (s *Stores) makeRepoDir(reg registry, st Store) (Store, error) {
 	if err := xdg.Ensure(s.layout.reposDir()); err != nil {
-		return "", fmt.Errorf("docstore: %w", err)
+		return Store{}, fmt.Errorf("docstore: %w", err)
 	}
-	return s.reserveKey(reg, name, func(dir string) error { return os.Mkdir(dir, 0o700) })
+	return s.reserveKeys(reg, st, func(dir string) error { return os.Mkdir(dir, 0o700) })
 }
 
-// reserveKey mints the key of a new store, and has reserve put its repository
-// directory in place, which must fail when there is one. A key that is taken is
-// an error, not a retry: random ids are too many for chance to repeat one.
-func (s *Stores) reserveKey(reg registry, name string, reserve func(dir string) error) (string, error) {
-	id, err := docformat.MintID(s.rand)
+// reserveKeys returns a new store with its own key and that of its new
+// repository, whose directory reserve puts in place, which must fail when there
+// is one. A key that is taken is an error, not a retry: random ids are too many
+// for chance to repeat one.
+func (s *Stores) reserveKeys(reg registry, st Store, reserve func(dir string) error) (Store, error) {
+	mint := func(what string, taken func(key string) (bool, error)) (string, error) {
+		id, err := docformat.MintID(s.rand)
+		if err != nil {
+			return "", fmt.Errorf("docstore: %w", err)
+		}
+		key := st.Name + "-" + id
+		held, err := taken(key)
+		if err != nil {
+			return "", fmt.Errorf("docstore: %w", err)
+		}
+		if held {
+			return "", fmt.Errorf("docstore: the new %s key %s is already taken, so the random source may be repeating itself", what, key)
+		}
+		return key, nil
+	}
+	var err error
+	if st.Key, err = mint("store", func(key string) (bool, error) { return reg.has(key), nil }); err != nil {
+		return Store{}, err
+	}
+	// The directory comes last, so that no failure leaves one.
+	key, err := mint("repository", func(key string) (bool, error) {
+		if reg.hasRepo(repoKey(key)) {
+			return true, nil
+		}
+		err := reserve(s.layout.repoDir(repoKey(key)))
+		if errors.Is(err, fs.ErrExist) {
+			return true, nil
+		}
+		return false, err
+	})
 	if err != nil {
-		return "", fmt.Errorf("docstore: %w", err)
+		return Store{}, err
 	}
-	key := name + "-" + id
-	taken := reg.has(key)
-	if !taken {
-		err = reserve(s.layout.repoDir(key))
-		taken = errors.Is(err, fs.ErrExist)
-	}
-	if taken {
-		return "", fmt.Errorf("docstore: the new store key %s is already taken, so the random source may be repeating itself", key)
-	}
-	if err != nil {
-		return "", fmt.Errorf("docstore: %w", err)
-	}
-	return key, nil
+	st.repoKey = repoKey(key)
+	return st, nil
 }
 
 // ForgottenStore is a store that Forget removed from this machine.
 type ForgottenStore struct {
 	Store Store
-	// Path is the repository that was deleted.
+	// Path is the repository that was deleted, or empty when another registered
+	// store of the repository keeps it.
 	Path string
 	// OnlyCopy reports that the repository was a local store's, which exists
 	// nowhere else.
 	OnlyCopy bool
 }
 
-// Forget removes a store from this machine: its registry entry, index
-// partition, records, files copied out for reading, and repository. A store
+// Forget removes a store from this machine: its registry entry with its settings,
+// index partition, records, and files copied out for reading. Its repository's
+// entry, clone, and sync record go with the last registered store there. A store
 // with any checkout is refused with CHECKED_OUT, changing nothing. Whether to
 // ask before deleting a local store's only copy is the caller's decision, from
 // its Backend.
@@ -220,7 +236,7 @@ func (s *Stores) forget(ctx context.Context, store string) (_ ForgottenStore, er
 	if err != nil {
 		return ForgottenStore{}, err
 	}
-	lock, err := s.lockStore(ctx, st.Key)
+	lock, err := s.lockStore(ctx, st)
 	if err != nil {
 		return ForgottenStore{}, err
 	}
@@ -239,7 +255,8 @@ func (s *Stores) forget(ctx context.Context, store string) (_ ForgottenStore, er
 		return ForgottenStore{}, err
 	}
 	defer func() { err = join(err, ses.close()) }()
-	err = s.writeRegistry(reg.without(st.Key))
+	left := reg.without(st.Key)
+	err = s.writeRegistry(left)
 	if err != nil && !errors.Is(err, atomicfile.ErrNotDurable) {
 		return ForgottenStore{}, err
 	}
@@ -247,23 +264,32 @@ func (s *Stores) forget(ctx context.Context, store string) (_ ForgottenStore, er
 	// Nothing retries what follows, so no failure stops the rest.
 	err = join(err, s.release(layoutLock))
 	var removeErr error
-	lock, removeErr = s.removeStore(ctx, ses, st.Key, lock)
-	forgotten := ForgottenStore{Store: st, Path: s.layout.repoDir(st.Key), OnlyCopy: st.Backend == BackendLocal}
+	last := !left.hasRepo(st.repoKey)
+	lock, removeErr = s.removeStore(ctx, ses, st, last, lock)
+	forgotten := ForgottenStore{Store: st, OnlyCopy: st.Backend == BackendLocal}
+	if last {
+		forgotten.Path = s.layout.repoDir(st.repoKey)
+	}
 	return forgotten, join(err, removeErr)
 }
 
-// removeStore removes what is kept for a store that is out of the registry. It
-// returns the store's lock, or nil when it no longer holds one, and then
-// removes no files.
-func (s *Stores) removeStore(ctx context.Context, ses *session, key string, lock *filelock.Lock) (*filelock.Lock, error) {
-	lock, err := ses.forgetPartition(ctx, key, lock)
+// removeStore removes what is kept for a store that is out of the registry, and
+// for its repository when it was the last store there. No store is ever added to
+// a repository whose entry is gone. It returns the repository's lock, or nil when
+// it no longer holds one, and then removes no files.
+func (s *Stores) removeStore(ctx context.Context, ses *session, st Store, last bool, lock *filelock.Lock) (*filelock.Lock, error) {
+	lock, err := ses.forgetPartition(ctx, st, lock)
 	if lock == nil {
 		return nil, err
 	}
-	for _, dir := range []string{s.layout.recordsDir(key), s.layout.repoDir(key)} {
+	dirs := []string{s.layout.recordsDir(st.Key)}
+	if last {
+		dirs = append(dirs, s.layout.repoStateDir(st.repoKey), s.layout.repoDir(st.repoKey))
+	}
+	for _, dir := range dirs {
 		err = join(err, os.RemoveAll(dir))
 	}
-	reads := s.layout.readsDir(key)
+	reads := s.layout.readsDir(st.Key)
 	// Only this error. One joined earlier is a different leftover, and the path
 	// agentErr names can be the reads root, which holds every store's copies.
 	removed := s.agentErr(reads, os.RemoveAll(reads))
@@ -301,7 +327,9 @@ type StoreStatus struct {
 	Store Store
 	// ReadOnly reports that this machine refuses every write to the store.
 	ReadOnly bool
-	SyncTTL  time.Duration
+	// SyncTTL is what this machine saves or defaults to, whatever
+	// Options.OverrideSyncTTL is.
+	SyncTTL time.Duration
 	// LastSync is zero for a store never synced, which a local store never is.
 	LastSync time.Time
 	// Kind is the store's kind at the head it is read at, or the zero kind when
@@ -311,12 +339,11 @@ type StoreStatus struct {
 }
 
 func (s *Stores) status(reg registry, st Store) (StoreStatus, error) {
-	set := s.settings.store(reg, st)
-	out := StoreStatus{Store: st, ReadOnly: set.ReadOnly, SyncTTL: s.settings.syncTTL(set)}
+	out := StoreStatus{Store: st, ReadOnly: reg.settings(st.Key).readOnly(), SyncTTL: s.savedTTL(reg, st)}
 	if !st.hosted() {
 		return out, nil
 	}
-	rec, err := s.readSync(st.Key)
+	rec, err := s.readSync(st.repoKey)
 	out.LastSync = rec.Synced
 	return out, err
 }
@@ -411,7 +438,7 @@ func (s *Stores) ReadConfig(ctx context.Context, store string) (ConfigFile, erro
 	return file, carry(err, file, file.Notices)
 }
 
-// headConfig reads a store's config.cue at the head, under the store's lock so
+// headConfig reads a store's config.cue at the head, under its repository's lock so
 // that the store cannot be forgotten meanwhile. A hosted store is synced first
 // when it is due, and read at the commit its index was built at when the clone
 // lacks config.cue at the head and the host cannot give it. The ConfigFile's
@@ -427,7 +454,7 @@ func (s *Stores) headConfig(ctx context.Context, store string) (registry, Config
 	}
 	rd := newReading()
 	file := ConfigFile{Store: st}
-	if err := rd.syncFirst(ctx, s, reg, st); err != nil {
+	if err := rd.syncFirst(ctx, s, st, s.syncTTL(reg, st)); err != nil {
 		return reg, file, err
 	}
 	file.Source, file.Commit, err = s.configAt(ctx, rd, st, "")
@@ -450,7 +477,7 @@ func (s *Stores) configAt(ctx context.Context, rd *reading, st Store, commit str
 	var src []byte
 	var read string
 	err := s.fetching(ctx, rd, func() (lacked lack, err error) {
-		lock, err := s.lockStore(ctx, st.Key)
+		lock, err := s.lockStore(ctx, st)
 		if err != nil {
 			return lack{}, err
 		}
@@ -514,6 +541,20 @@ func (s *Stores) ClearAlias(ctx context.Context, store string) (Store, error) {
 
 // changeAlias gives a store the alias that choose returns.
 func (s *Stores) changeAlias(ctx context.Context, store string, choose func(registry, Store) (string, error)) (Store, error) {
+	st, err := s.changeStore(ctx, store, "the alias", func(reg registry, st Store, e *storeEntry) (err error) {
+		e.alias, err = choose(reg, st)
+		return err
+	})
+	if err != nil && st != (Store{}) {
+		return st, fault.WithResult(err, st)
+	}
+	return st, err
+}
+
+// changeStore replaces the entry of a store with what change makes of it, and
+// returns the store as it is now addressed. An error beside a store came after
+// the change to what, and says so.
+func (s *Stores) changeStore(ctx context.Context, store, what string, change func(registry, Store, *storeEntry) error) (Store, error) {
 	var key string
 	reg, err := s.updateRegistry(ctx, func(reg registry) (registry, error) {
 		st, err := s.findStore(reg, store)
@@ -521,18 +562,15 @@ func (s *Stores) changeAlias(ctx context.Context, store string, choose func(regi
 			return registry{}, err
 		}
 		key = st.Key
-		if st.Alias, err = choose(reg, st); err != nil {
-			return registry{}, err
-		}
-		return reg.without(key).with(st), nil
+		changed := reg.editing(key, func(e *storeEntry) { err = change(reg, st, e) })
+		return changed, err
 	})
 	if err != nil && !reg.has(key) {
 		return Store{}, err
 	}
 	st := reg.byKey(key)
 	if err != nil {
-		err = landed(fmt.Sprintf("the alias of store %s is changed", st.AddressName), err, fixSaved)
-		return st, fault.WithResult(err, st)
+		err = landed(fmt.Sprintf("%s of store %s changed", what, st.AddressName), err, fixSaved)
 	}
-	return st, nil
+	return st, err
 }

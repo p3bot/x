@@ -226,7 +226,7 @@ func (s *Stores) delete(ctx context.Context, rd *reading, tgt target, out *Delet
 	doc := tgt.doc
 	st := doc.Store
 	var was tree
-	if err := s.withStore(ctx, st.Key, func() (err error) {
+	if err := s.withStore(ctx, st, func() (err error) {
 		was, err = s.repo(st).tree(ctx, tgt.head)
 		return err
 	}); err != nil {

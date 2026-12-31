@@ -348,9 +348,9 @@ func TestBlobThatTheHostDoesNotHold(t *testing.T) {
 			loseObject(t, b.repoDir(s, st), id)
 			p := wantCode(t, op.read(), "STORE_UNREADABLE", 78)
 			wantHolds(t, "message", p.Message, "store team", id, ".docstore/"+op.file)
-			wantHolds(t, "fix", p.Fix, "rewritten", "run kb sync team", "run kb store forget team", "run kb store register "+st.Repo.String(),
+			wantHolds(t, "fix", p.Fix, "rewritten", "run kb sync team", "run kb store reclone team",
 				"ask the user to restore .docstore/"+op.file, "then run the command again", "what they restore differs")
-			if strings.Index(p.Fix, "kb sync") > strings.Index(p.Fix, "kb store forget") {
+			if strings.Index(p.Fix, "kb sync") > strings.Index(p.Fix, "kb store reclone") {
 				t.Errorf("fix = %q, want the sync before a new clone", p.Fix)
 			}
 
@@ -378,7 +378,7 @@ func TestDamagedCloneKeepsItsFix(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b, s, st := hostedStore(t, planWithAttachments(t))
 			b.commit(t, s, st, map[string]string{docformat.ConfigFile: teamConfig + "// edited\n"})
-			dir := s.layout.repoDir(st.Key)
+			dir := s.layout.repoDir(st.repoKey)
 			history := packs(t, dir)
 			metaGet(t, s, idA)
 			fetches := recordFetches(s, nil)
@@ -417,7 +417,7 @@ func TestDamagedCloneKeepsItsFix(t *testing.T) {
 				},
 			} {
 				p := wantCode(t, read(), "STORE_UNREADABLE", 78)
-				if !strings.Contains(p.Fix, "run kb store forget team") || !strings.Contains(p.Fix, "run kb store register") {
+				if !strings.Contains(p.Fix, "run kb store reclone team") || strings.Contains(p.Fix, "forget") {
 					t.Errorf("%s: fix = %q", name, p.Fix)
 				}
 			}
@@ -458,7 +458,7 @@ func TestBlobsLostFromACloneAfterIndexing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, s, st := hostedStore(t, files)
-			dir := s.layout.repoDir(st.Key)
+			dir := s.layout.repoDir(st.repoKey)
 			history := packs(t, dir)
 			metaGet(t, s, idA)
 			for _, pack := range packs(t, dir) {
@@ -616,8 +616,8 @@ func TestNoLockIsHeldDuringAFetch(t *testing.T) {
 			recordFetches(s, func() {
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
-				if err := other.withStore(ctx, st.Key, func() error { held++; return nil }); err != nil {
-					t.Errorf("the store's lock during the fetch: %v", err)
+				if err := other.withStore(ctx, st, func() error { held++; return nil }); err != nil {
+					t.Errorf("the repository's lock during the fetch: %v", err)
 				}
 				if _, err := other.SetAlias(ctx, "team", "t"); err != nil {
 					t.Errorf("the Layout lock during the fetch: %v", err)

@@ -170,7 +170,7 @@ func (w *branchWriter) submit(ctx context.Context, head, commit, what, check str
 	update := githost.RefUpdate{Name: w.branch, Old: githost.At(head), New: githost.At(commit)}
 	var send *githost.Send
 	if w.st.hosted() {
-		send = &githost.Send{From: w.stores.layout.repoDir(w.st.Key), Commit: commit}
+		send = &githost.Send{From: w.stores.layout.repoDir(w.st.repoKey), Commit: commit}
 	}
 	lost, written, cause, err := w.transact(ctx, update, send)
 	switch {

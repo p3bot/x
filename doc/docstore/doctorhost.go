@@ -19,8 +19,8 @@ import (
 	"github.com/p3bot/x/git/githost"
 )
 
-// leftoverCloneAge is the age past which a directory that Register cloned into
-// is no longer one that a register still running may be using.
+// leftoverCloneAge is the age past which a directory with a clone not in use is
+// no longer one that an operation still running may need.
 const leftoverCloneAge = 24 * time.Hour
 
 // hostedHead returns the commit whose content Doctor judges in a hosted store:
@@ -205,17 +205,24 @@ func (d *doctor) lost(e *exam) bool {
 
 // checkHost checks what a hosted store's host allows: that the token can write,
 // that branch rules allow a direct push, and that a public store's locks show
-// nothing, and reports a repository that moved. A host that failed is one
-// result, which stops the rest.
+// nothing, and reports a repository that moved. The host is asked once for a
+// repository, about writes for its first store that takes them. A host that failed
+// is one result, which stops the rest.
 func (d *doctor) checkHost(ctx context.Context, e *exam) []CheckResult {
-	out := d.checkMoved(e)
+	var out []CheckResult
+	if e.first("moved") {
+		out = d.checkMoved(e)
+	}
 	if e.hostErr != nil {
-		return append(out, d.hostFailed(e))
+		if e.first("host") {
+			out = append(out, d.hostFailed(e))
+		}
+		return out
 	}
 	if e.host == nil {
 		return out
 	}
-	if !e.settings.ReadOnly && !d.lost(e) {
+	if !e.settings.readOnly() && !d.lost(e) && e.first("writes") {
 		out = append(out, d.checkWrites(ctx, e)...)
 	}
 	return append(out, d.checkPublic(e)...)
@@ -306,6 +313,12 @@ func (d *doctor) checkWrites(ctx context.Context, e *exam) []CheckResult {
 // writeRefused is the result of a write probe that failed.
 func (d *doctor) writeRefused(e *exam, err error) []CheckResult {
 	name, repo := e.st.AddressName, e.st.Repo.String()
+	var readOnly []string
+	for _, peer := range e.exams {
+		if !peer.settings.readOnly() {
+			readOnly = append(readOnly, d.vocab.readOnlyHereFix(peer.st.AddressName))
+		}
+	}
 	switch {
 	case hostIncomplete(err):
 		return d.incomplete(name, "whether the token can write to "+repo, err)
@@ -314,7 +327,7 @@ func (d *doctor) writeRefused(e *exam, err error) []CheckResult {
 			Level: LevelError, Code: fault.CodePermissionDenied.String(), Subject: name,
 			Problem: fmt.Sprintf("the token cannot write to %s, which every write to the store needs: %s", repo, fault.Payload(err).Message),
 			Fix: "ask the user for a token that can write to " + repo + ", or, if the user only reads the store, " +
-				d.vocab.readOnlyHereFix(name),
+				strings.Join(slices.Compact(readOnly), " and "),
 		}}
 	}
 	return []CheckResult{fromError(name, err)}
@@ -539,15 +552,15 @@ func (d *doctor) checkRepoDirs(readable bool) []CheckResult {
 		return append(out, d.incomplete("", "whether a registry entry names each repository in "+dir, err)...)
 	}
 	for _, key := range repos {
-		if !reg.has(key) {
+		if !reg.hasRepo(repoKey(key)) {
 			out = append(out, d.unregisteredStore(key))
 		}
 	}
 	return out
 }
 
-// checkLeftoverClone warns of a directory that a register cloned into and did
-// not finish with. One that is newer may be a register still running.
+// checkLeftoverClone warns of a directory that a registration or a replacement of
+// a clone did not finish with. One that is newer may still be in use.
 func (d *doctor) checkLeftoverClone(dir string, entry fs.DirEntry) []CheckResult {
 	if !entry.IsDir() {
 		return nil
@@ -560,7 +573,7 @@ func (d *doctor) checkLeftoverClone(dir string, entry fs.DirEntry) []CheckResult
 		return d.incomplete("", "the age of "+shown(p), err)
 	case d.stores.now().Sub(info.ModTime()) > leftoverCloneAge:
 		return []CheckResult{warning(CheckLeftoverClone, "",
-			shown(p)+" was left by a register of a store that did not finish",
+			shown(p)+" was left by a register of a store, or a replacement of its clone, that did not finish",
 			"ask the user to delete the directory "+shown(p))}
 	}
 	return nil
@@ -574,7 +587,7 @@ func (d *doctor) unregisteredStore(key string) CheckResult {
 		"no registry entry names the repository "+shown(filepath.Join(d.stores.layout.reposDir(), key))+
 			", so no command reads it; it may be the only copy of a local store",
 		"run the checks again, as a store that is being created or forgotten looks the same; if this is still reported, "+
-			"ask the user to restore the store's entry in "+d.stores.layout.registryFile()+" from a backup; without one, "+
+			"ask the user to restore the repository's entry in "+d.stores.layout.registryFile()+" from a backup; without one, "+
 			"a store on a host can be registered again ("+command(d.vocab.StoreRegister, "register its repository", choice("<repo>"))+
 			"), and otherwise keep the directory, unless the user says that nothing in it is needed")
 }
@@ -583,10 +596,10 @@ func (d *doctor) unregisteredStore(key string) CheckResult {
 // write into a hosted store's clone, unless the check of the clone's directories
 // already reported objects/pack, the directory such a fetch writes.
 func (d *doctor) checkCloneFetch(e *exam) []CheckResult {
-	if e.cloneErr == nil {
+	if e.cloneErr == nil || !e.first("clone") {
 		return nil
 	}
-	pack := filepath.Join(d.stores.layout.repoDir(e.st.Key), "objects", "pack")
+	pack := filepath.Join(d.stores.layout.repoDir(e.st.repoKey), "objects", "pack")
 	if d.unwritable[access.Existing(pack)] {
 		return nil
 	}

@@ -308,7 +308,7 @@ func TestSavedWriteIsNotRepeated(t *testing.T) {
 	s.hook(hooks{transact: func(tx githost.Transaction, call func() (string, githost.Usage, error)) (string, githost.Usage, error) {
 		id, usage, err := call()
 		if movesBranch(tx) {
-			restrict(t, s.layout.recordsDir(st.Key), 0o500)
+			restrict(t, s.layout.repoStateDir(st.repoKey), 0o500)
 		}
 		return id, usage, err
 	}})

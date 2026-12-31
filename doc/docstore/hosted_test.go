@@ -73,7 +73,7 @@ func hostHead(t *testing.T, fake *gittest.FakeGitHub) string {
 // process would.
 func takeName(t *testing.T, s *Stores, name, alias string) {
 	t.Helper()
-	other := Store{Key: name + "-" + idA, Name: name, Alias: alias, Backend: BackendLocal}
+	other := Store{Key: name + "-" + idA, Name: name, Alias: alias, Backend: BackendLocal, repoKey: repoKey(name + "-" + idA)}
 	if _, err := s.updateRegistry(t.Context(), func(reg registry) (registry, error) { return reg.with(other), nil }); err != nil {
 		t.Error(err)
 	}
@@ -90,12 +90,13 @@ func afterPush(s *Stores, f func()) {
 	}})
 }
 
-// hostedSnapshot is snapshot without the directory that holds every store's
-// records, which an init makes and leaves.
+// hostedSnapshot is snapshot without the directories that hold the records of
+// every store and every repository, which an init makes and leaves.
 func hostedSnapshot(t *testing.T, l Layout) map[string]string {
 	t.Helper()
 	files := snapshot(t, l)
 	delete(files, filepath.Dir(l.recordsDir("any")))
+	delete(files, filepath.Dir(l.repoStateDir("any")))
 	return files
 }
 
@@ -168,9 +169,9 @@ func TestRegister(t *testing.T) {
 	got := register(t, s, hostedAddress, "t")
 	want := Store{
 		Key: got.Store.Key, Name: "team", Alias: "t", Backend: BackendGitHub, AddressName: "team",
-		Repo: Repo{Host: gitHubHost, Owner: "owner", Name: "repo", ID: fake.ID()},
+		Repo: Repo{Host: gitHubHost, Owner: "owner", Name: "repo", ID: fake.ID()}, repoKey: got.Store.repoKey,
 	}
-	if got.Existing || got.Store != want || got.Path != s.layout.repoDir(want.Key) {
+	if got.Existing || got.Store != want || got.Path != s.layout.repoDir(want.repoKey) {
 		t.Errorf("registered %+v, want %+v", got, want)
 	}
 	wantOnly(t, s, "other", "team")
@@ -224,11 +225,11 @@ func TestForgetHosted(t *testing.T) {
 	head := hostHead(t, fake)
 	fake.Close()
 	got, err := s.Forget(t.Context(), "team")
-	if want := (ForgottenStore{Store: st, Path: s.layout.repoDir(st.Key)}); err != nil || got != want {
+	if want := (ForgottenStore{Store: st, Path: s.layout.repoDir(st.repoKey)}); err != nil || got != want {
 		t.Errorf("Forget = %+v, %v; want %+v", got, err, want)
 	}
 	wantOnly(t, s, "other")
-	if exists(t, s.layout.repoDir(st.Key)) || hostHead(t, fake) != head {
+	if exists(t, s.layout.repoDir(st.repoKey)) || hostHead(t, fake) != head {
 		t.Error("the clone is still there, or the host's repository changed")
 	}
 }
@@ -237,7 +238,7 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 	t.Parallel()
 	_, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	st := register(t, s, hostedAddress, "t").Store
-	if err := os.RemoveAll(s.layout.repoDir(st.Key)); err != nil {
+	if err := os.RemoveAll(s.layout.repoDir(st.repoKey)); err != nil {
 		t.Fatal(err)
 	}
 	fix := func() string {
@@ -245,30 +246,17 @@ func TestHostedStoreWithABrokenClone(t *testing.T) {
 		_, err := s.ReadConfig(t.Context(), "team")
 		return wantCode(t, err, "STORE_UNREADABLE", 78).Fix
 	}
-	if got := fix(); !strings.HasSuffix(got, "run kb checkout to find the store's open checkouts; "+
-		"if another session may hold one, report it to the user and stop; "+
-		"for each that this session holds, first copy its files elsewhere, "+
-		"note any metadata staged in it, which the discard drops, and run kb discard <path>, "+
-		"or where that is refused as WRONG_KIND, do the same in the tool that the error names; "+
-		"once the store has no checkout, run kb store forget team, and run kb store register "+hostedAddress+" --alias t") {
+	if got := fix(); !strings.HasSuffix(got, "replace the clone: run kb store reclone team, which keeps the settings, aliases, and checkouts of its stores on this machine") {
 		t.Errorf("fix = %q", got)
 	}
 	s.settings.Vocabulary = Vocabulary{}
-	if got := fix(); !strings.HasSuffix(got, "list the checkouts to find the store's open checkouts; "+
-		"if another session may hold one, report it to the user and stop; "+
-		"for each that this session holds, first copy its files elsewhere, "+
-		"note any metadata staged in it, which the discard drops, and discard it, "+
-		"or where that is refused as WRONG_KIND, do the same in the tool that the error names; "+
-		"once the store has no checkout, forget store team on this machine, and register "+hostedAddress+" with the alias t") {
+	if got := fix(); !strings.HasSuffix(got, "replace the clone: clone "+hostedAddress+" again in its place, which keeps the settings, aliases, and checkouts of its stores on this machine") {
 		t.Errorf("neutral fix = %q", got)
 	}
 
 	// The fix works.
-	if _, err := s.Forget(t.Context(), "team"); err != nil {
-		t.Fatal(err)
-	}
-	if got := register(t, s, hostedAddress, "t").Store; got.Alias != st.Alias || got.Name != st.Name {
-		t.Errorf("registered %+v again, want %+v", got, st)
+	if got, err := s.ReplaceClone(t.Context(), "t"); err != nil || got.Store != st {
+		t.Errorf("ReplaceClone = %+v, %v; want %+v", got, err, st)
 	}
 	if _, err := s.ReadConfig(t.Context(), "team"); err != nil {
 		t.Error(err)
@@ -285,7 +273,7 @@ func TestHostedWritesOnAReadOnlyMachine(t *testing.T) {
 		".docstore/loose.md": "loose\n",
 	})
 	st := register(t, s, hostedAddress, "").Store
-	s.settings.Stores = map[string]StoreSettings{"team": {ReadOnly: true}}
+	setReadOnly(t, s, "team", true)
 	head := headOf(t, s, st)
 	asked := 0
 	s.hook(hooks{repoInfo: func() error { asked++; return nil }})
@@ -551,14 +539,14 @@ func TestRegisterWithARepeatingRandomSource(t *testing.T) {
 	t.Parallel()
 	_, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	s.rand = constantReader{}
-	key, err := s.makeRepoDir(registry{}, "team")
+	reserved, err := s.makeRepoDir(registry{}, Store{Name: "team"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Register(t.Context(), hostedAddress, ""); err == nil || !strings.Contains(err.Error(), "random source") {
 		t.Errorf("Register = %v, want the repeated key reported", err)
 	}
-	if dirs := repoDirs(t, s); len(dirs) != 2 || !exists(t, s.layout.repoDir(key)) {
+	if dirs := repoDirs(t, s); len(dirs) != 2 || !exists(t, s.layout.repoDir(reserved.repoKey)) {
 		t.Errorf("repositories = %v, want what was there", dirs)
 	}
 }
@@ -613,7 +601,7 @@ func TestInitHosted(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got := created.Store; got.Name != "owner" || got.Backend != BackendGitHub || got.Repo.String() != hostedAddress ||
-				created.Path != s.layout.repoDir(got.Key) || created.Visibility != githost.VisibilityPrivate || created.Cost.BranchAttempts != 1 || created.Cost.HostWrites != 1 {
+				created.Path != s.layout.repoDir(got.repoKey) || created.Visibility != githost.VisibilityPrivate || created.Cost.BranchAttempts != 1 || created.Cost.HostWrites != 1 {
 				t.Errorf("created = %+v", created)
 			}
 			// A clone of commits and trees is one listing and one fetch. Any more is
@@ -732,15 +720,12 @@ func TestInitHostedRefusals(t *testing.T) {
 		exit   int
 		fix    string
 	}{
-		"other host":  {code, NewHostedStore{Repo: "gitlab.com/o/r", Name: "owner"}, nil, "INVALID_ARGUMENT", 2, "github.com"},
-		"bad name":    {code, NewHostedStore{Repo: hostedAddress, Name: "No"}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
-		"no name":     {code, NewHostedStore{Repo: hostedAddress}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
-		"bad alias":   {code, NewHostedStore{Repo: hostedAddress, Name: "owner", Alias: "No"}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
-		"bad schema":  {code, NewHostedStore{Repo: hostedAddress, Name: "owner", Schema: docformat.Schema{{Name: "title", Type: "text"}}}, nil, "INVALID_ARGUMENT", 2, "schema"},
-		"no identity": {code, NewHostedStore{Repo: hostedAddress, Name: "owner"}, noIdentity, "CONFIG_INVALID", 78, "stores.owner.author"},
-		"read-only here": {code, NewHostedStore{Repo: hostedAddress, Name: "owner"}, func(_ *testing.T, _ *gittest.FakeGitHub, s *Stores) {
-			s.settings.Stores = map[string]StoreSettings{"owner": {ReadOnly: true}}
-		}, "READONLY", 4, "stores.owner.readonly false"},
+		"other host":     {code, NewHostedStore{Repo: "gitlab.com/o/r", Name: "owner"}, nil, "INVALID_ARGUMENT", 2, "github.com"},
+		"bad name":       {code, NewHostedStore{Repo: hostedAddress, Name: "No"}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
+		"no name":        {code, NewHostedStore{Repo: hostedAddress}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
+		"bad alias":      {code, NewHostedStore{Repo: hostedAddress, Name: "owner", Alias: "No"}, nil, "INVALID_ARGUMENT", 2, "lowercase"},
+		"bad schema":     {code, NewHostedStore{Repo: hostedAddress, Name: "owner", Schema: docformat.Schema{{Name: "title", Type: "text"}}}, nil, "INVALID_ARGUMENT", 2, "schema"},
+		"no identity":    {code, NewHostedStore{Repo: hostedAddress, Name: "owner"}, noIdentity, "CONFIG_INVALID", 78, "run kb config set author.name <name> and kb config set author.email <email>"},
 		"no token":       {code, NewHostedStore{Repo: hostedAddress, Name: "owner"}, func(_ *testing.T, _ *gittest.FakeGitHub, s *Stores) { s.gitHub.Env = githost.Env{} }, "UNAUTHENTICATED", 4, "GITHUB_TOKEN"},
 		"cannot be seen": {code, NewHostedStore{Repo: hostedAddress, Name: "owner"}, func(_ *testing.T, f *gittest.FakeGitHub, _ *Stores) { f.Hide() }, "NOT_FOUND", 3, "check the address " + hostedAddress},
 		"name taken":     {code, NewHostedStore{Repo: hostedAddress, Name: "other"}, nil, "CONFLICT", 5, "run kb store init other " + hostedAddress + " --alias <alias>"},
@@ -1185,7 +1170,7 @@ func TestDoctorOfAHostedStoreItCannotUse(t *testing.T) {
 			gittest.RunInput(t, hostDir(t, s, st), "commit refs/heads/main\ncommitter a <a@example.com> 1800000000 +0000\n"+
 				"data 6\nchange\nfrom refs/heads/main^0\n"+tc.change, "fast-import", "--quiet")
 			for _, readOnly := range []bool{false, true} {
-				s.settings.Stores = map[string]StoreSettings{"team": {ReadOnly: readOnly}}
+				setReadOnly(t, s, "team", readOnly)
 				fix := resultOf(t, doctorOf(t, s), tc.code).Fix
 				// Only a config that is there can be checked out and corrected.
 				if tc.code == "STORE_CONFIG_INVALID" {
@@ -1208,8 +1193,8 @@ func TestDoctorOfAHostedStoreWithoutItsClone(t *testing.T) {
 	t.Parallel()
 	_, s := hostedStores(t, map[string]string{configPath: teamConfig})
 	st := register(t, s, hostedAddress, "").Store
-	if err := os.RemoveAll(s.layout.repoDir(st.Key)); err != nil {
+	if err := os.RemoveAll(s.layout.repoDir(st.repoKey)); err != nil {
 		t.Fatal(err)
 	}
-	wantHolds(t, "fix", resultOf(t, doctorOf(t, s), "STORE_UNREADABLE").Fix, "replace the clone", "run kb store register "+hostedAddress)
+	wantHolds(t, "fix", resultOf(t, doctorOf(t, s), "STORE_UNREADABLE").Fix, "replace the clone", "run kb store reclone team")
 }

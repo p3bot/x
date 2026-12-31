@@ -10,7 +10,7 @@ import (
 // Read reads lock id from the host, never from a clone. It reports false
 // when the lock is absent.
 func (l *Locks) Read(ctx context.Context, id string) (Info, bool, error) {
-	ref, err := refName(id)
+	ref, err := l.refName(id)
 	if err != nil {
 		return Info{}, false, err
 	}
@@ -31,11 +31,11 @@ func (l *Locks) readRef(ctx context.Context, id, ref string) (info Info, hostNow
 	return decode(id, c, hostNow), hostNow, true, nil
 }
 
-// List reads every lock of the repository from the host, sorted by id. A
+// List reads every lock of the namespace from the host, sorted by id. A
 // lock released while the list is read is left out. Every age is taken at one
 // reading of the host's clock.
 func (l *Locks) List(ctx context.Context) ([]Info, error) {
-	refs, err := l.host.ListRefs(ctx, lockPrefix)
+	refs, err := l.host.ListRefs(ctx, l.prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +48,7 @@ func (l *Locks) List(ctx context.Context) ([]Info, error) {
 	}
 	var infos []Info
 	for _, r := range refs {
-		id := strings.TrimPrefix(r.Name, lockPrefix)
+		id := strings.TrimPrefix(r.Name, l.prefix)
 		if strings.Contains(id, "/") {
 			continue
 		}
@@ -61,6 +61,25 @@ func (l *Locks) List(ctx context.Context) ([]Info, error) {
 		}
 	}
 	return infos, nil
+}
+
+// Count returns how many locks each namespace of the repository holds, by its
+// name, for a change that no lock of any may be held through. A namespace with
+// none is left out. It reads the refs alone, so a lock counts whatever its
+// message says.
+func (l *Locks) Count(ctx context.Context) (map[string]int, error) {
+	refs, err := l.host.ListRefs(ctx, lockPrefix)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	for _, r := range refs {
+		namespace, id, ok := strings.Cut(strings.TrimPrefix(r.Name, lockPrefix), "/")
+		if ok && !strings.Contains(id, "/") {
+			counts[namespace]++
+		}
+	}
+	return counts, nil
 }
 
 // CheckFree fails with LOCKED when lock id is held by another checkout, or by

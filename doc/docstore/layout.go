@@ -12,11 +12,12 @@ import (
 // Layout is where docstore keeps a machine's stores. Every directory is an
 // absolute path, created when first needed.
 type Layout struct {
-	// Config holds the registry of stores and aliases.
+	// Config holds the registry of repositories and their stores.
 	Config string
 	// Data holds the repositories.
 	Data string
-	// State holds the index, the lock files, and each store's records.
+	// State holds the index, the lock files, and the records of each repository
+	// and each store.
 	State string
 	// Cache is for data that can be rebuilt. Nothing is kept there yet.
 	Cache string
@@ -25,11 +26,15 @@ type Layout struct {
 	AgentRoot string
 }
 
-// DefaultLayout returns the Layout called name, which must be a single path
-// element: its XDG directories, and .agents/p3bot/<name> in the home directory
-// as the agent root. Tools that pass one name share its stores.
-func DefaultLayout(env xdg.Env, name string) (Layout, error) {
-	dirs, err := xdg.New(name, env)
+// layoutName names the directories of the one default Layout. No tool chooses
+// another, so that a store registered with one is known to all.
+const layoutName = "docstore"
+
+// DefaultLayout returns the Layout that every tool shares: the docstore XDG
+// directories, and .agents/p3bot/docstore in the home directory as the agent
+// root.
+func DefaultLayout(env xdg.Env) (Layout, error) {
+	dirs, err := xdg.New(layoutName, env)
 	if err != nil {
 		return Layout{}, err
 	}
@@ -47,7 +52,7 @@ func DefaultLayout(env xdg.Env, name string) (Layout, error) {
 		return Layout{}, fault.CodeConfigInvalid.New("cannot locate the agent root: "+err.Error(),
 			"set the home directory environment variable to an absolute path").WithCause(err)
 	}
-	l.AgentRoot = filepath.Join(home, ".agents", "p3bot", name)
+	l.AgentRoot = filepath.Join(home, ".agents", "p3bot", layoutName)
 	return l, nil
 }
 
@@ -75,9 +80,10 @@ func (l Layout) validate() error {
 
 func (l Layout) registryFile() string { return filepath.Join(l.Config, "registry.cue") }
 
-func (l Layout) reposDir() string { return filepath.Join(l.Data, "stores") }
+func (l Layout) reposDir() string { return filepath.Join(l.Data, "repositories") }
 
-func (l Layout) repoDir(key string) string { return filepath.Join(l.reposDir(), key) }
+// repoDir is a repository, or its clone.
+func (l Layout) repoDir(key repoKey) string { return filepath.Join(l.reposDir(), string(key)) }
 
 func (l Layout) versionFile() string { return filepath.Join(l.State, "version") }
 
@@ -89,8 +95,21 @@ func (l Layout) locksDir() string { return filepath.Join(l.State, "locks") }
 
 func (l Layout) layoutLock() string { return filepath.Join(l.locksDir(), "layout.lock") }
 
-// storeLock cannot name the Layout lock, since a store key ends in an id.
-func (l Layout) storeLock(key string) string { return filepath.Join(l.locksDir(), key+".lock") }
+// repoLock guards a repository's clone and sync record, and the state of every
+// store in it. It cannot name the Layout lock, since a repository's key ends in
+// an id.
+func (l Layout) repoLock(key repoKey) string {
+	return filepath.Join(l.locksDir(), string(key)+".lock")
+}
+
+// repoStateDir holds every state record of one repository.
+func (l Layout) repoStateDir(key repoKey) string {
+	return filepath.Join(l.State, "repositories", string(key))
+}
+
+// syncFile is a hosted repository's sync record: when its clone last synced, and
+// this machine's last write to it.
+func (l Layout) syncFile(key repoKey) string { return filepath.Join(l.repoStateDir(key), "sync.json") }
 
 // recordsDir holds every state record of one store.
 func (l Layout) recordsDir(key string) string { return filepath.Join(l.State, "stores", key) }
@@ -98,10 +117,6 @@ func (l Layout) recordsDir(key string) string { return filepath.Join(l.State, "s
 // checkoutsDir holds one entry per checkout of the store, document or config,
 // live or stale. While it holds any, the store cannot be forgotten.
 func (l Layout) checkoutsDir(key string) string { return filepath.Join(l.recordsDir(key), "checkouts") }
-
-// syncFile is the store's sync record: when its clone last synced, and this
-// machine's last write to it.
-func (l Layout) syncFile(key string) string { return filepath.Join(l.recordsDir(key), "sync.json") }
 
 func (l Layout) recordFile(key, name string) string {
 	return filepath.Join(l.checkoutsDir(key), name+recordExt)
@@ -117,8 +132,8 @@ func (l Layout) stagedDir(key, name string) string {
 	return filepath.Join(l.recordsDir(key), "staged", name)
 }
 
-// scratchDir holds the temporary files of the operation that holds the store's
-// lock.
+// scratchDir holds the temporary files of the store's operation that holds the
+// lock of its repository.
 func (l Layout) scratchDir(key string) string { return filepath.Join(l.recordsDir(key), "scratch") }
 
 // copiesRoot holds the copies of every store's checkouts, as

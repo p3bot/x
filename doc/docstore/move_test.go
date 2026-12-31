@@ -172,7 +172,7 @@ func TestEqualInsertsFromTwoClones(t *testing.T) {
 // changedIn lists what a commit did to each file.
 func changedIn(t *testing.T, s *Stores, st Store, commit string) []string {
 	t.Helper()
-	out := gittest.Run(t, s.layout.repoDir(st.Key), "diff-tree", "-r", "--no-commit-id", "--name-status", "--no-renames", commit)
+	out := gittest.Run(t, s.layout.repoDir(st.repoKey), "diff-tree", "-r", "--no-commit-id", "--name-status", "--no-renames", commit)
 	return strings.Split(strings.ReplaceAll(strings.ReplaceAll(out, "\t", " "), ".docstore/", ""), "\n")
 }
 
@@ -218,7 +218,7 @@ func TestMove(t *testing.T) {
 		if got := fields(t, s, st, idA); got["order"] != `"a4"` || got["status"] != `"draft"` || field(t, s, st, idA, "created") != createdAt {
 			t.Errorf("row = %v", got)
 		}
-		if got := gittest.Run(t, s.layout.repoDir(st.Key), "log", "-1", "--format=%s"); got != "kb: move scratch:notes/renamed scratch:live/plan" {
+		if got := gittest.Run(t, s.layout.repoDir(st.repoKey), "log", "-1", "--format=%s"); got != "kb: move scratch:notes/renamed scratch:live/plan" {
 			t.Errorf("message = %s", got)
 		}
 
@@ -281,7 +281,7 @@ func TestPolicyOfAMove(t *testing.T) {
 			settled := false
 			s.hook(hooks{transact: func(tx githost.Transaction, call func() (string, githost.Usage, error)) (string, githost.Usage, error) {
 				if movesBranch(tx) {
-					settled = slices.ContainsFunc(tx.Updates, func(u githost.RefUpdate) bool { return u.Name == "refs/locks/"+idA && u.New.IsAbsent() })
+					settled = slices.ContainsFunc(tx.Updates, func(u githost.RefUpdate) bool { return u.Name == lockRef(st, idA) && u.New.IsAbsent() })
 				}
 				return call()
 			}})

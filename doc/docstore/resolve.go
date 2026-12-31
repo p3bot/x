@@ -199,7 +199,7 @@ func (s *Stores) parseInput(in Input, accept Accept) (query, error) {
 
 // withDocument resolves in and runs use with the one document it names, at the
 // commit the session then reads the document's store at. use runs under that
-// store's lock, so the store's index stays at that commit and the store cannot
+// repository's lock, so the store's index stays at that commit and the store cannot
 // be forgotten. rd is as for withIndex.
 func (s *Stores) withDocument(ctx context.Context, rd *reading, in Input, accept Accept, use func(*session, Resolution) error) error {
 	return s.withDocumentFiles(ctx, rd, in, accept, nil, use)
@@ -260,7 +260,7 @@ func (s *Stores) withDocumentFiles(ctx context.Context, rd *reading, in Input, a
 }
 
 // lackingFor returns what of needs the clone of res's store lacks, but for the
-// wanted files the read spared, with no spare yet. The caller holds the store's
+// wanted files the read spared, with no spare yet. The caller holds the repository's
 // lock.
 func (ses *session) lackingFor(ctx context.Context, res Resolution, needs readSet) (lack, error) {
 	st, spared := res.Store, ses.rd.spared[res.Store.Key]
@@ -310,7 +310,7 @@ func (ses *session) settle(ctx context.Context, resolve func() (Resolution, erro
 		if err != nil {
 			return Resolution{}, nil, err
 		}
-		lock, err := ses.stores.lockStore(ctx, res.Store.Key)
+		lock, err := ses.stores.lockStore(ctx, res.Store)
 		if err != nil {
 			return Resolution{}, nil, err
 		}
@@ -368,12 +368,12 @@ func (ses *session) resolve(ctx context.Context, q query) (Resolution, error) {
 func (ses *session) orSync(fix string, stores ...Store) string {
 	var syncs []string
 	for _, st := range stores {
-		last, unasked := ses.rd.unasked[st.Key]
-		if _, failed := ses.rd.causes[st.Key]; !unasked || failed {
+		served, unasked := ses.rd.unasked[st.repoKey]
+		if !unasked || ses.rd.cause(st) != nil {
 			continue
 		}
 		// A sync just now is 1s ago, since an age of zero reads as no time at all.
-		age := max(ses.stores.now().Sub(last), time.Second)
+		age := max(ses.stores.now().Sub(served.last), time.Second)
 		syncs = append(syncs, fmt.Sprintf("store %s last synced %s ago, %s",
 			st.AddressName, duration.Format(age), ses.stores.settings.Vocabulary.syncFix(st)))
 	}

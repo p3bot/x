@@ -30,7 +30,8 @@ type LockList struct {
 	Notices []Notice
 }
 
-// ListLocks returns every lock of a store of the tool's own kind, oldest first. Locks are always read
+// ListLocks returns every lock of a store of the tool's own kind, and of no other
+// store in its repository, oldest first. Locks are always read
 // from the host, and a lock whose host cannot be reached is an error. Each is
 // matched to its document through the index, as a read finds it. An error after
 // the locks were read carries the LockList with fault.WithResult when it has
@@ -124,7 +125,7 @@ func (s *Stores) ForceRelease(ctx context.Context, in Input) (ReleasedLock, erro
 		return ReleasedLock{}, carry(err, ReleasedLock{LockState: found.LockState}, found.Notices)
 	}
 	out := ReleasedLock{LockState: found.LockState}
-	if found.settings.ReadOnly {
+	if found.settings.readOnly() {
 		return ReleasedLock{}, s.errReadOnlyMachine(found.Store)
 	}
 	if found.Lock == nil {
@@ -167,7 +168,7 @@ func (s *Stores) findLock(ctx context.Context, in Input, accept Accept) (out fou
 	err = s.withDocument(ctx, rd, in, accept, func(ses *session, res Resolution) error {
 		out = foundLock{
 			LockState: LockState{Store: res.Store, Address: res.Address, ID: res.Document.ID, ByFragment: res.ByFragment},
-			settings:  s.settings.store(ses.reg, res.Store),
+			settings:  ses.reg.settings(res.Store.Key),
 		}
 		if out.ID == "" {
 			// The lock of a document with no id yet is on the one its checkout minted.
@@ -202,7 +203,7 @@ func (s *Stores) lockByID(ctx context.Context, rd *reading, id string, missing e
 	}
 	var unread error
 	for _, st := range reg.stores {
-		out := foundLock{LockState: LockState{Store: st, ID: id}, settings: s.settings.store(reg, st)}
+		out := foundLock{LockState: LockState{Store: st, ID: id}, settings: reg.settings(st.Key)}
 		err := rd.unavailable(st)
 		if err == nil {
 			err = s.readLock(ctx, rd, &out)

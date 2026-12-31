@@ -27,29 +27,7 @@ type migration func(ctx context.Context, l Layout) error
 // number. It covers the registry, every record under State, and the index
 // schema: a change to any of them adds a step, which for the index does
 // nothing, since docindex recreates an older schema itself.
-func stateMigrations() []migration {
-	return []migration{
-		// Version 2 adds each hosted store's sync record, which a binary of
-		// version 1 would ignore, and so hide this machine's own writes.
-		func(context.Context, Layout) error { return nil },
-		// Version 3 adds the host's id of a hosted store's repository to its
-		// registry entry, which a binary of version 2 refuses as an unknown field.
-		// An entry with none takes the id at the store's next sync, since a
-		// migration holds the Layout lock and so cannot ask the host.
-		func(context.Context, Layout) error { return nil },
-		// Version 4 adds the names of the staged fields to a checkout record, which
-		// a binary of version 3 would drop from a record it saves. A record with
-		// none keeps none, since a hosted clone can lack the row they come from.
-		func(context.Context, Layout) error { return nil },
-		// Version 5 names a row's directory by the first two characters of its id.
-		// A binary of version 4 looks for rows elsewhere, and so would index every
-		// document without its metadata.
-		func(context.Context, Layout) error { return nil },
-		// Version 6 records the kind of each store in the index. A binary of version 5
-		// takes every document for markdown, and refuses the kind in a config.cue.
-		func(context.Context, Layout) error { return nil },
-	}
-}
+func stateMigrations() []migration { return nil }
 
 func (s *Stores) supportedVersion() int { return len(s.migrations) + 1 }
 
@@ -123,21 +101,53 @@ func (s *Stores) lock(ctx context.Context, path string) (*filelock.Lock, error) 
 	return lock, nil
 }
 
-// lockStore takes a registered store's lock. The Layout lock is always taken
-// first: a caller holding a store's lock releases it before lockLayout.
-func (s *Stores) lockStore(ctx context.Context, key string) (*filelock.Lock, error) {
-	lock, err := s.lock(ctx, s.layout.storeLock(key))
+// lockStore takes the lock of a store's repository, while the store is
+// registered. The lock is that of every store in the repository, so a caller that
+// holds it takes that of none of them. The Layout lock is always taken first: a
+// caller holding a repository's lock releases it before lockLayout.
+func (s *Stores) lockStore(ctx context.Context, st Store) (*filelock.Lock, error) {
+	return s.lockRepo(ctx, st, func(reg registry) bool { return reg.has(st.Key) })
+}
+
+// lockRepo takes the lock of st's repository, while registered holds.
+func (s *Stores) lockRepo(ctx context.Context, st Store, registered func(registry) bool) (*filelock.Lock, error) {
+	lock, err := s.lock(ctx, s.layout.repoLock(st.repoKey))
 	if err != nil {
 		return nil, err
 	}
 	reg, err := s.readRegistry()
-	if err == nil && !reg.has(key) {
-		err = errForgotten(key)
+	if err == nil && !registered(reg) {
+		err = errForgotten(st.Key)
 	}
 	if err != nil {
 		return nil, join(err, lock.Release())
 	}
 	return lock, nil
+}
+
+// withStore runs f under the lock of a registered store's repository.
+func (s *Stores) withStore(ctx context.Context, st Store, f func() error) error {
+	lock, err := s.lockStore(ctx, st)
+	if err != nil {
+		return err
+	}
+	return holding(lock, f)
+}
+
+// withRepo is withStore for an operation on the repository of st, which goes on
+// for its other stores when st alone is forgotten.
+func (s *Stores) withRepo(ctx context.Context, st Store, f func() error) error {
+	lock, err := s.lockRepo(ctx, st, func(reg registry) bool { return reg.hasRepo(st.repoKey) })
+	if err != nil {
+		return err
+	}
+	return holding(lock, f)
+}
+
+// holding runs f, and then releases lock.
+func holding(lock *filelock.Lock, f func() error) (err error) {
+	defer func() { err = join(err, lock.Release()) }()
+	return f()
 }
 
 // stateErr is judgedStateErr for a failed write, which is also STATE_UNWRITABLE

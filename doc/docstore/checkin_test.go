@@ -115,8 +115,9 @@ func TestUnchangedCheckin(t *testing.T) {
 			"now readonly": {func(t *testing.T, s *Stores, st Store) {
 				commitDocs(t, s, st, map[string]string{"config.cue": configWith("scratch", docformat.PolicyReadonly, "")})
 			}, LockReleased},
-			"read-only machine, no identity": {func(_ *testing.T, s *Stores, _ Store) {
-				s.settings = Settings{Stores: map[string]StoreSettings{"scratch": {ReadOnly: true}}}
+			"read-only machine, no identity": {func(t *testing.T, s *Stores, _ Store) {
+				s.settings = Settings{}
+				setReadOnly(t, s, "scratch", true)
 			}, LockReleased},
 			"changed at the head": {func(t *testing.T, s *Stores, st Store) {
 				commitDocs(t, s, st, map[string]string{idA + "-plan.md": "theirs"})
@@ -157,7 +158,7 @@ func TestReadOnlyCheckin(t *testing.T) {
 			t.Errorf("fix = %q, want one that keeps the checkout", p.Fix)
 		}
 		commitDocs(t, s, st, map[string]string{"config.cue": configWith("scratch", docformat.PolicyExclusive, "")})
-		s.settings.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}}
+		setReadOnly(t, s, "scratch", true)
 		refuseCheckin(t, s, st, co.Path, "READONLY", 4, "checkout, lock")
 		_, err := s.Attach(t.Context(), co.Path, co.Path, "x.png")
 		wantCode(t, err, "READONLY", 4)
@@ -1765,7 +1766,7 @@ func TestDiscardDuringCheckin(t *testing.T) {
 	})
 }
 
-// A command judges a checkout's files by its record as it is under the store's
+// A command judges a checkout's files by its record as it is under the repository's
 // lock, not as it was when the command found the checkout.
 func TestCheckoutChangedSinceItWasOpened(t *testing.T) {
 	t.Parallel()

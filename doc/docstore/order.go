@@ -342,7 +342,7 @@ func (s *Stores) checkAliasesUnstaged(ctx context.Context, st Store, kind docfor
 		alias string
 	}
 	var holders []holder
-	err := s.withStore(ctx, st.Key, func() error {
+	err := s.withStore(ctx, st, func() error {
 		recs, err := s.records(st.Key)
 		if err != nil {
 			return err

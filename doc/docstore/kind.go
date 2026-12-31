@@ -142,7 +142,7 @@ func (s *Stores) decodeKind(st Store, src []byte) (docformat.StoreKind, error) {
 }
 
 // kindAt returns the kind of st at commit, whose config.cue the clone holds. The
-// caller holds the store's lock.
+// caller holds the repository's lock.
 func (s *Stores) kindAt(ctx context.Context, st Store, commit string) (docformat.StoreKind, error) {
 	src, err := s.config(ctx, st, commit)
 	if err != nil {
@@ -151,7 +151,7 @@ func (s *Stores) kindAt(ctx context.Context, st Store, commit string) (docformat
 	return s.decodeKind(st, src)
 }
 
-// kindHeld is kindNow for a caller that holds the store's lock.
+// kindHeld is kindNow for a caller that holds the repository's lock.
 func (s *Stores) kindHeld(ctx context.Context, st Store) (docformat.StoreKind, error) {
 	head, err := s.repo(st).head(ctx)
 	if err != nil {
@@ -162,7 +162,7 @@ func (s *Stores) kindHeld(ctx context.Context, st Store) (docformat.StoreKind, e
 
 // kindNow returns the kind of st at its clone's head, and asks no host.
 func (s *Stores) kindNow(ctx context.Context, st Store) (kind docformat.StoreKind, err error) {
-	err = s.withStore(ctx, st.Key, func() (err error) {
+	err = s.withStore(ctx, st, func() (err error) {
 		kind, err = s.kindHeld(ctx, st)
 		return err
 	})
@@ -170,7 +170,7 @@ func (s *Stores) kindNow(ctx context.Context, st Store) (kind docformat.StoreKin
 }
 
 // documentConfig returns the config.cue of st at commit for an operation on its
-// documents, which a store of another kind refuses. The caller holds the store's
+// documents, which a store of another kind refuses. The caller holds the repository's
 // lock.
 func (s *Stores) documentConfig(ctx context.Context, st Store, commit string) (docformat.Config, error) {
 	src, err := s.config(ctx, st, commit)

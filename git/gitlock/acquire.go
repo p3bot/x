@@ -38,20 +38,17 @@ type Request struct {
 	Label string
 }
 
-func (r Request) validate() (string, error) {
-	ref, err := refName(r.ID)
+func (r Request) validate() error {
 	switch {
-	case err != nil:
-		return "", err
 	case !r.Kind.valid():
-		return "", fmt.Errorf("gitlock: lock kind %q is not %s or %s", r.Kind, KindCheckout, KindCommand)
+		return fmt.Errorf("gitlock: lock kind %q is not %s or %s", r.Kind, KindCheckout, KindCommand)
 	case r.Holder.Name == "" || r.Holder.Host == "" || r.Holder.PID < 0:
-		return "", errors.New("gitlock: a lock needs a holder name, a host, and a non-negative pid")
+		return errors.New("gitlock: a lock needs a holder name, a host, and a non-negative pid")
 	}
 	if err := (githost.Signature{Name: r.Identity.Name, Email: r.Identity.Email}).Validate(); err != nil {
-		return "", fmt.Errorf("gitlock: commit identity %w", err)
+		return fmt.Errorf("gitlock: commit identity %w", err)
 	}
-	return ref, nil
+	return nil
 }
 
 // Acquire takes lock r.ID, taking over an expired command lock when it meets
@@ -67,7 +64,10 @@ func (r Request) validate() (string, error) {
 // An Unresolved result comes with the hold, whose Release works whether or
 // not the write landed.
 func (l *Locks) Acquire(ctx context.Context, req Request) (*Hold, Result, error) {
-	ref, err := req.validate()
+	ref, err := l.refName(req.ID)
+	if err == nil {
+		err = req.validate()
+	}
 	if err != nil {
 		return nil, Result{}, err
 	}
@@ -135,7 +135,7 @@ func (l *Locks) write(ctx context.Context, req Request, ref, label string, old g
 	if err != nil {
 		return nil, res, err
 	}
-	h := &Hold{locks: l, id: req.ID, kind: req.Kind, label: label, token: commit}
+	h := &Hold{locks: l, id: req.ID, ref: ref, kind: req.Kind, label: label, token: commit}
 	if req.Kind == KindCommand {
 		h.deadline = started.Add(l.limit - githost.RequestTimeout - dateResolution)
 	}

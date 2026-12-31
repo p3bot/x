@@ -69,14 +69,14 @@ func fetchCommit(t *testing.T, s *Stores, st Store, id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := host.FetchCommits(t.Context(), s.layout.repoDir(st.Key), []string{id}); err != nil {
+	if err := host.FetchCommits(t.Context(), s.layout.repoDir(st.repoKey), []string{id}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func lastSync(t *testing.T, s *Stores, st Store) syncRecord {
 	t.Helper()
-	rec, err := s.readSync(st.Key)
+	rec, err := s.readSync(st.repoKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestZeroTTLSyncsBeforeEveryRead(t *testing.T) {
 	t.Parallel()
 	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 	zero := time.Duration(0)
-	s.settings.Stores = map[string]StoreSettings{"team": {SyncTTL: &zero}}
+	saveSettings(t, s, "team", func(set *StoreSettings) { set.SyncTTL = &zero })
 	hostCommit(t, b, st, map[string]string{planFile: "changed\n"})
 	if got := body(t, s, "team:notes/plan"); got != "changed\n" {
 		t.Errorf("body = %q", got)
@@ -268,7 +268,7 @@ func TestReadOfACloneThatCannotTakeAFetch(t *testing.T) {
 	listAll(t, s)
 	hostCommit(t, b, crew, map[string]string{idB + "-crew.md": "crew\n"})
 	hostCommit(t, b, team, map[string]string{idC + "-fresh.md": "fresh\n"})
-	clone := s.layout.repoDir(crew.Key)
+	clone := s.layout.repoDir(crew.repoKey)
 	chmod(t, filepath.Join(clone, "objects", "pack"), 0o555)
 	clock.add(DefaultSyncTTL)
 	page, err := s.Search(t.Context(), SearchRequest{Terms: "fresh"})
@@ -317,7 +317,7 @@ func TestReadOfACloneThatCannotTakeTheHeadsContent(t *testing.T) {
 	}
 	n := page.Notices[0]
 	p := wantCode(t, n.Cause, "CLONE_UNWRITABLE", 78)
-	wantHolds(t, "fix", p.Fix, s.layout.repoDir(crew.Key), "free space")
+	wantHolds(t, "fix", p.Fix, s.layout.repoDir(crew.repoKey), "free space")
 	if n.Store.Key != crew.Key || n.Commit != indexed {
 		t.Errorf("notice = %+v, want crew served at %s, where its index was built", n, indexed)
 	}
@@ -555,7 +555,7 @@ func TestNoticeWithNoCommitJudgesTheClone(t *testing.T) {
 			_, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
 			rec := lastSync(t, s, st)
 			rec.Own = &ownWrite{Commit: tt.write(headOf(t, s, st)), Made: syncedAt}
-			if err := s.writeSync(st.Key, rec); err != nil {
+			if err := s.writeSync(st.repoKey, rec); err != nil {
 				t.Fatal(err)
 			}
 			rd := newReading()
@@ -673,7 +673,7 @@ func TestSettleWrite(t *testing.T) {
 			for _, id := range commits {
 				fetchCommit(t, s, st, id)
 			}
-			clone := s.layout.repoDir(st.Key)
+			clone := s.layout.repoDir(st.repoKey)
 			if tc.moved != "" {
 				gittest.Run(t, clone, "update-ref", "refs/heads/main", commits[tc.moved])
 			}
@@ -698,7 +698,7 @@ func TestSyncThatLosesTheBranch(t *testing.T) {
 	fetchCommit(t, s, st, other)
 	clock.add(time.Minute)
 	s.hook(hooks{readRefs: func() error {
-		gittest.Run(t, s.layout.repoDir(st.Key), "update-ref", "refs/heads/main", other)
+		gittest.Run(t, s.layout.repoDir(st.repoKey), "update-ref", "refs/heads/main", other)
 		return nil
 	}})
 	got, err := s.syncClone(t.Context(), nil, st, 0)
@@ -725,9 +725,9 @@ func TestSyncNeedsNoLock(t *testing.T) {
 	try := func() {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		lock, err := s.lockStore(ctx, st.Key)
+		lock, err := s.lockStore(ctx, st)
 		if err != nil {
-			t.Errorf("the store's lock is held during a request to the host: %v", err)
+			t.Errorf("the repository's lock is held during a request to the host: %v", err)
 			return
 		}
 		locked++
@@ -757,7 +757,7 @@ func TestSyncToARenamedDefaultBranch(t *testing.T) {
 	if out := syncAll(t, s); out[0].Err != nil {
 		t.Fatal(out[0].Err)
 	}
-	clone := s.layout.repoDir(st.Key)
+	clone := s.layout.repoDir(st.repoKey)
 	if ref := gittest.Run(t, clone, "symbolic-ref", "HEAD"); ref != "refs/heads/trunk" {
 		t.Errorf("HEAD = %s", ref)
 	}
@@ -894,28 +894,6 @@ func TestSyncThatStartedBeforeAWrite(t *testing.T) {
 	}
 	if rec := lastSync(t, s, st); rec.Own != nil {
 		t.Errorf("own write = %+v after a sync that started after it", rec.Own)
-	}
-}
-
-func TestStateOfVersionOneIsMovedOn(t *testing.T) {
-	t.Parallel()
-	b, s, st, _ := syncedStore(t, map[string]string{planFile: "plan\n"})
-	writeFile(t, s.layout.versionFile(), "1\n")
-	if got := body(t, s, idA); got != "plan\n" {
-		t.Errorf("body = %q", got)
-	}
-	if v, err := s.stateVersion(t.Context()); err != nil || v != 6 {
-		t.Errorf("state version = %d, %v", v, err)
-	}
-	old := b.open(t, s.layout, s.settings, nil)
-	old.migrations = nil
-	_, err := old.Get(t.Context(), Input{Text: idA})
-	p := wantCode(t, err, "UPGRADE_REQUIRED", 78)
-	if detail(p, "state_version") != "6" || detail(p, "supported_version") != "1" {
-		t.Errorf("details = %v", p.Details)
-	}
-	if rec := lastSync(t, s, st); !rec.Synced.Equal(syncedAt) {
-		t.Errorf("last sync = %v", rec.Synced)
 	}
 }
 

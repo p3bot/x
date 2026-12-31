@@ -131,7 +131,7 @@ func (d *doctor) readLocks(ctx context.Context, e *exam, recs []record) bool {
 		return false
 	}
 	// The config at the head judged names the driver of every lock there, as a
-	// config checkin keeps the driver while the store has locks.
+	// config checkin keeps the driver while the repository has locks.
 	var named docformat.Driver
 	if e.view != nil && e.view.cfg != nil {
 		named = e.view.cfg.Driver
@@ -222,7 +222,7 @@ func (d *doctor) checkLocks(e *exam) []CheckResult {
 // releases it.
 func (d *doctor) releaseFix(e *exam, id string) string {
 	if !docaddress.IsID(id) {
-		return "no command can name it, so it is removed by deleting the ref refs/locks/" + shown(id) + " " + d.byGit(e)
+		return "no command can name it, so it is removed by deleting the ref refs/locks/" + e.st.Name + "/" + shown(id) + " " + d.byGit(e)
 	}
 	return d.onDocuments(e, steps(append(d.obstacles(e, ""), command(d.vocab.LockRelease, "force-release the lock of "+id, arg(id)))...))
 }

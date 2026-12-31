@@ -287,7 +287,7 @@ func TestHostedDefaultBranchRenamed(t *testing.T) {
 	if _, err := gittest.RunErr(t, host, "rev-parse", "--verify", "refs/heads/main"); err == nil {
 		t.Error("main came back on the host")
 	}
-	if got := gittest.Run(t, s.layout.repoDir(st.Key), "symbolic-ref", "HEAD"); got != "refs/heads/trunk" || headOf(t, s, st) != out.Commit {
+	if got := gittest.Run(t, s.layout.repoDir(st.repoKey), "symbolic-ref", "HEAD"); got != "refs/heads/trunk" || headOf(t, s, st) != out.Commit {
 		t.Errorf("the clone's branch is %s at %s", got, headOf(t, s, st))
 	}
 	wantNothingLeft(t, s, st)
@@ -584,7 +584,7 @@ func TestHostedCreateOnAReadOnlyMachine(t *testing.T) {
 		for _, meta := range [][]FieldValue{nil, {{"status", "draft"}}} {
 			t.Run(fmt.Sprintf("%s, %d fields", name, len(meta)), func(t *testing.T) {
 				b, s, st, _ := hostedTeam(t, docformat.PolicyExclusive, nil)
-				s.settings.Stores = map[string]StoreSettings{"team": {ReadOnly: true}}
+				setReadOnly(t, s, "team", true)
 				cut(b, s)
 				asked := 0
 				s.hook(hooks{repoInfo: func() error { asked++; return nil }})

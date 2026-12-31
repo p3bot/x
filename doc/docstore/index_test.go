@@ -63,12 +63,8 @@ func TestAnIndexOfAnOlderSchemaIsRebuiltByARead(t *testing.T) {
 			t.Fatal("the fixture has no row")
 		}
 		sqlExec(t, s, `DELETE FROM rows; PRAGMA user_version=1`)
-		writeFile(t, s.layout.versionFile(), "4\n")
 		if got := metaGet(t, s, idA).Document.Row; !reflect.DeepEqual(got, want) {
 			t.Errorf("row = %v, want %v", got, want)
-		}
-		if v, err := s.stateVersion(t.Context()); err != nil || v != 6 {
-			t.Errorf("state version = %d, %v; want 6", v, err)
 		}
 	})
 }
@@ -113,7 +109,7 @@ func TestReindexReportsEachStore(t *testing.T) {
 		s := b.stores(t)
 		b.init(t, s, "good", "")
 		bad := b.init(t, s, "bad", "")
-		if err := os.RemoveAll(s.layout.repoDir(bad.Key)); err != nil {
+		if err := os.RemoveAll(s.layout.repoDir(bad.repoKey)); err != nil {
 			t.Fatal(err)
 		}
 		outcomes, err := s.Reindex(t.Context())
@@ -139,7 +135,7 @@ func TestListNamesAMissingRepository(t *testing.T) {
 	onEachBackend(t, func(t *testing.T, b *backend) {
 		s := b.stores(t)
 		st := b.init(t, s, "scratch", "")
-		dir := s.layout.repoDir(st.Key)
+		dir := s.layout.repoDir(st.repoKey)
 		if err := os.RemoveAll(dir); err != nil {
 			t.Fatal(err)
 		}
@@ -316,7 +312,7 @@ func TestAStoreHoldsStillWhileADocumentIsRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := other.Forget(t.Context(), "scratch"); err != nil {
-			t.Errorf("the store's lock is still held: %v", err)
+			t.Errorf("the repository's lock is still held: %v", err)
 		}
 	})
 }

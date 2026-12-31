@@ -33,7 +33,7 @@ type edit struct {
 // readEdit reads the checkout's files and its base. It refuses a checkout that
 // another command ended or changed since it was opened, a file whose name the
 // store cannot hold, an attachment over the size it can be committed at, and a
-// checkout with no body. The caller holds the store's lock, so nothing
+// checkout with no body. The caller holds the repository's lock, so nothing
 // docstore writes to the checkout is seen half done.
 func (s *Stores) readEdit(ctx context.Context, co *checkout) (*edit, error) {
 	if err := s.unmoved(co); err != nil {

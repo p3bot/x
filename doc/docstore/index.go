@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/p3bot/x/clikit/fault"
 	"github.com/p3bot/x/clikit/filelock"
@@ -113,14 +114,12 @@ func (ses *session) admit(ctx context.Context, st Store, rule kindRule) (bool, e
 	s := ses.stores
 	// A store that is left out is not worth a request to its host, nor a notice
 	// that the host is down.
-	if rule == kindOwn && st.hosted() && !ses.rd.tried[st.Key] {
-		if _, due, err := s.syncDue(ctx, ses.reg, st); err == nil && due {
-			if kind, err := ses.clonedKind(ctx, st); err == nil && s.foreign(kind) {
-				return false, nil
-			}
+	if rule == kindOwn && st.hosted() && !ses.rd.tried[st.repoKey] {
+		if _, due, err := s.syncDue(ctx, st, s.syncTTL(ses.reg, st)); err == nil && due && ses.leftOut(ctx, st) {
+			return false, nil
 		}
 	}
-	if err := ses.serve(ctx, st); err != nil {
+	if err := ses.serve(ctx, st, rule); err != nil {
 		return false, err
 	}
 	kind := ses.kinds[st.Key]
@@ -135,11 +134,33 @@ func (ses *session) admit(ctx context.Context, st Store, rule kindRule) (bool, e
 	return true, s.refuseMismatch(st, kind)
 }
 
+// leftOut reports whether kindOwn leaves out a store, as its clone declares its
+// kind.
+func (ses *session) leftOut(ctx context.Context, st Store) bool {
+	kind, err := ses.clonedKind(ctx, st)
+	return err == nil && ses.stores.foreign(kind)
+}
+
+// syncTTL is the least sync TTL of the stores that the operation covers in the
+// repository of st, as one sync serves them all and none is read before it.
+func (ses *session) syncTTL(ctx context.Context, st Store, rule kindRule) time.Duration {
+	ttl := ses.stores.syncTTL(ses.reg, st)
+	for _, peer := range ses.covered {
+		if peer.Key == st.Key || peer.repoKey != st.repoKey {
+			continue
+		}
+		if other := ses.stores.syncTTL(ses.reg, peer); other < ttl && (rule != kindOwn || !ses.leftOut(ctx, peer)) {
+			ttl = other
+		}
+	}
+	return ttl
+}
+
 // clonedKind is kindNow, which reads no content for a store whose index is at its
 // clone's head.
 func (ses *session) clonedKind(ctx context.Context, st Store) (kind docformat.StoreKind, err error) {
 	s := ses.stores
-	err = s.withStore(ctx, st.Key, func() error {
+	err = s.withStore(ctx, st, func() error {
 		head, err := s.repo(st).head(ctx)
 		if err != nil {
 			return err
@@ -156,9 +177,9 @@ func (ses *session) clonedKind(ctx context.Context, st Store) (kind docformat.St
 }
 
 // serve brings a covered store's partition to where the read serves it, syncing
-// a hosted store first when it is due.
-func (ses *session) serve(ctx context.Context, st Store) error {
-	if err := ses.rd.syncFirst(ctx, ses.stores, ses.reg, st); err != nil {
+// a hosted store's repository first when it is due.
+func (ses *session) serve(ctx context.Context, st Store, rule kindRule) error {
+	if err := ses.rd.syncFirst(ctx, ses.stores, st, ses.syncTTL(ctx, st, rule)); err != nil {
 		return err
 	}
 	return ses.refresh(ctx, st)
@@ -269,9 +290,9 @@ func (ses *session) recovering(ctx context.Context, op func() error) error {
 	return op()
 }
 
-// reset replaces a damaged index with an empty one. The caller holds no store's
-// lock. The version is read again, since a newer binary may have replaced the
-// damaged file in the meantime.
+// reset replaces a damaged index with an empty one. The caller holds no
+// repository's lock. The version is read again, since a newer binary may have
+// replaced the damaged file in the meantime.
 func (ses *session) reset(ctx context.Context) (err error) {
 	if err := ses.close(); err != nil {
 		return err
@@ -290,7 +311,7 @@ func (ses *session) reset(ctx context.Context) (err error) {
 }
 
 // update brings the store's partition to the head of its repository, as one
-// step under the store's lock, and first has a hosted store's clone hold every
+// step under its repository's lock, and first has a hosted store's clone hold every
 // document, row, and config.cue there. For a partition already at the head it
 // reads no content, and does not look for what the clone has lost since.
 func (ses *session) update(ctx context.Context, st Store) error {
@@ -317,7 +338,7 @@ type indexBuild struct {
 
 func (ses *session) build(ctx context.Context, st Store, build indexBuild) error {
 	return ses.stores.fetching(ctx, ses.rd, func() (lacked lack, err error) {
-		err = ses.stores.withStore(ctx, st.Key, func() (err error) {
+		err = ses.stores.withStore(ctx, st, func() (err error) {
 			if lacked, err = ses.buildHeld(ctx, st, build); err != nil {
 				err = fmt.Errorf("index store %s: %w", st.AddressName, err)
 			}
@@ -328,7 +349,7 @@ func (ses *session) build(ctx context.Context, st Store, build indexBuild) error
 }
 
 // buildHeld is build for a store that holds all the build reads, and otherwise
-// returns what it lacks. The caller holds the store's lock.
+// returns what it lacks. The caller holds the lock of the store's repository.
 func (ses *session) buildHeld(ctx context.Context, st Store, build indexBuild) (lack, error) {
 	r := ses.stores.repo(st)
 	head, err := r.head(ctx)
@@ -363,7 +384,7 @@ func (ses *session) buildHeld(ctx context.Context, st Store, build indexBuild) (
 		return lack{}, ses.stores.indexErr(ctx, err)
 	}
 	ses.heads[st.Key], ses.kinds[st.Key] = head, kind
-	return lack{}, ses.stores.dropIndexedWrite(ctx, st, head)
+	return lack{}, ses.dropIndexedWrite(ctx, st)
 }
 
 // moved reports whether another process has brought the store's partition to
@@ -477,10 +498,10 @@ func (s *Stores) Reindex(ctx context.Context, stores ...string) (outcomes []Rein
 	return outcomes, nil
 }
 
-// forgetPartition removes the store's partition. lock is the store's, which a
+// forgetPartition removes the store's partition. lock is its repository's, which a
 // recovery gives up and takes again; the returned lock, when not nil, is held.
-func (ses *session) forgetPartition(ctx context.Context, key string, lock *filelock.Lock) (*filelock.Lock, error) {
-	err := ses.stores.indexErr(ctx, ses.index.Forget(ctx, key))
+func (ses *session) forgetPartition(ctx context.Context, st Store, lock *filelock.Lock) (*filelock.Lock, error) {
+	err := ses.stores.indexErr(ctx, ses.index.Forget(ctx, st.Key))
 	if !errors.Is(err, docindex.ErrCorrupt) || ses.recovered {
 		return lock, err
 	}
@@ -492,6 +513,6 @@ func (ses *session) forgetPartition(ctx context.Context, key string, lock *filel
 	if err := ses.reset(ctx); err != nil {
 		return nil, join(released, err)
 	}
-	lock, err = ses.stores.lock(ctx, ses.stores.layout.storeLock(key))
+	lock, err = ses.stores.lock(ctx, ses.stores.layout.repoLock(st.repoKey))
 	return lock, join(released, err)
 }

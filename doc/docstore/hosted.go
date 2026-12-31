@@ -58,8 +58,9 @@ func parseRepo(address string) (Repo, error) {
 	return repo, nil
 }
 
-// cloneDirPrefix starts the name of the directory that Register clones into
-// before the clone has its key. A store key never starts with a dot.
+// cloneDirPrefix starts the name of a directory that holds a clone not in use:
+// a new one before Register or ReplaceClone puts it at its key, which never starts
+// with a dot, and an old one that ReplaceClone took away.
 const cloneDirPrefix = ".clone-"
 
 // gitHubRepo returns the host of a GitHub repository, the same one each time for
@@ -176,8 +177,8 @@ type RegisteredStore struct {
 // An address that a registered store has is that store, and no host is asked.
 // Otherwise the host says which repository is there: one that a registered
 // store has under another address, as after a rename or a transfer, is that
-// store, whose entry and clone then take the address the host has it under now.
-// A new store is registered under that address too.
+// store, whose repository's entry and clone then take the address the host has
+// it under now. A new store is registered under that address too.
 //
 // A repository that holds no store is NO_STORE. A failure leaves neither entry
 // nor clone, unless it came after the store was registered, which leaves both
@@ -210,7 +211,7 @@ func (s *Stores) register(ctx context.Context, address, alias string) (out Regis
 		return RegisteredStore{}, err
 	}
 	if held, ok := reg.byRepo(repo); ok {
-		return RegisteredStore{Store: held, Path: s.layout.repoDir(held.Key), Existing: true}, nil
+		return RegisteredStore{Store: held, Path: s.layout.repoDir(held.repoKey), Existing: true}, nil
 	}
 	repo, _, host, err := s.identify(ctx, repo)
 	if err != nil {
@@ -219,12 +220,12 @@ func (s *Stores) register(ctx context.Context, address, alias string) (out Regis
 	if held, ok := reg.byRepo(repo); ok {
 		was := held.Repo
 		if held, err = s.adoptRepo(ctx, held, repo); err == nil {
-			err = s.withStore(ctx, held.Key, func() error { return s.followEntry(ctx, s.repo(held), held) })
+			err = s.withStore(ctx, held, func() error { return s.followEntry(ctx, s.repo(held), held) })
 		}
 		if err != nil {
 			return RegisteredStore{}, err
 		}
-		out := RegisteredStore{Store: held, Path: s.layout.repoDir(held.Key), Existing: true}
+		out := RegisteredStore{Store: held, Path: s.layout.repoDir(held.repoKey), Existing: true}
 		if !was.same(held.Repo) {
 			out.Notices = []Notice{{Store: held, MovedFrom: was}}
 		}
@@ -249,14 +250,13 @@ func (s *Stores) register(ctx context.Context, address, alias string) (out Regis
 
 	name := cfg.Name
 	st := Store{Name: name, Alias: alias, Backend: BackendGitHub, Repo: repo}
-	st.Key, err = s.reserveKey(reg, name, func(to string) error { return renameNew(dir, to) })
-	if err != nil {
+	if st, err = s.reserveKeys(reg, st, func(to string) error { return renameNew(dir, to) }); err != nil {
 		return RegisteredStore{}, err
 	}
 	var held Store
 	defer func() {
 		if held.Key != st.Key {
-			err = join(err, s.discardClone(st.Key))
+			err = join(err, s.discardClone(st))
 		}
 	}()
 	v := s.settings.Vocabulary
@@ -269,19 +269,19 @@ func (s *Stores) register(ctx context.Context, address, alias string) (out Regis
 	if err == nil && held.Key == st.Key {
 		err = s.recordClone(ctx, st, started)
 	}
-	return RegisteredStore{Store: held, Kind: cfg.Kind, Path: s.layout.repoDir(held.Key), Existing: held.Key != st.Key}, err
+	return RegisteredStore{Store: held, Kind: cfg.Kind, Path: s.layout.repoDir(held.repoKey), Existing: held.Key != st.Key}, err
 }
 
-// recordClone records a new clone of a registered store as its first sync, which
-// started at started.
+// recordClone records the new clone that a store was registered with as its first
+// sync, which started at started.
 func (s *Stores) recordClone(ctx context.Context, st Store, started time.Time) error {
-	return s.withStore(ctx, st.Key, func() error {
-		rec, err := s.readSync(st.Key)
+	return s.withRepo(ctx, st, func() error {
+		rec, err := s.readSync(st.repoKey)
 		if err != nil {
 			return err
 		}
 		rec.Synced = started
-		return s.writeSync(st.Key, rec)
+		return s.writeSync(st.repoKey, rec)
 	})
 }
 
@@ -338,14 +338,18 @@ func (s *Stores) cloneConfig(ctx context.Context, host *githost.Host, repo Repo,
 
 // cloneAt is a clone that no registered store has yet.
 func (s *Stores) cloneAt(hosted Repo, dir string) repo {
-	return repo{store: hosted.String(), dir: dir, git: s.git, repair: "run the command again"}
+	return repo{store: hosted.String(), dir: dir, git: s.git, repair: func() string { return "run the command again" }}
 }
 
 // discardClone removes what is kept for a hosted store that was not registered.
 // Unlike discardRepo it does not need a readable registry: addHosted has said
 // that the store is not there, and a clone is never the only copy.
-func (s *Stores) discardClone(key string) error {
-	return join(os.RemoveAll(s.layout.repoDir(key)), os.RemoveAll(s.layout.recordsDir(key)))
+func (s *Stores) discardClone(st Store) error {
+	var err error
+	for _, dir := range []string{s.layout.repoDir(st.repoKey), s.layout.repoStateDir(st.repoKey), s.layout.recordsDir(st.Key)} {
+		err = join(err, os.RemoveAll(dir))
+	}
+	return err
 }
 
 // addHosted adds st to the registry, unless check refuses it. It returns the
@@ -368,33 +372,41 @@ func (s *Stores) addHosted(ctx context.Context, st Store, check func(registry) e
 }
 
 // adoptRepo records repo, the repository that the host has at a hosted store's
-// address or followed it from there, in the store's entry: an id where it has
-// none, and the address the host has it under now. The caller holds no lock and
-// has asked the host, so repo has an id. It returns the store as its entry is
-// left. Another process may have recorded the same meanwhile; an id that now
-// differs is CodeRepoReplaced, and an entry with no store is gone.
+// address or followed it from there, in the entry of the store's repository, and
+// so for every store in it: an id where it has none, and the address the host has
+// it under now. The caller holds no lock and has asked the host, so repo has an
+// id. It returns the store as it is left. Another process may have recorded the
+// same meanwhile; an id that now differs is CodeRepoReplaced.
 func (s *Stores) adoptRepo(ctx context.Context, st Store, repo Repo) (Store, error) {
 	reg, err := s.updateRegistry(ctx, func(reg registry) (registry, error) {
-		if !reg.has(st.Key) {
+		peers := reg.inRepo(st.repoKey)
+		if len(peers) == 0 {
 			return registry{}, errForgotten(st.Key)
 		}
-		cur := reg.byKey(st.Key)
+		// st itself can be forgotten while another store keeps the repository.
+		cur := peers[0]
+		if reg.has(st.Key) {
+			cur = reg.byKey(st.Key)
+		}
 		switch {
 		case cur.Repo.ID != "" && cur.Repo.ID != repo.ID:
 			return registry{}, s.errReplaced(cur, repo.ID)
 		case cur.Repo == repo:
 			return registry{}, errKeepRegistry
 		}
-		if other, ok := reg.otherOf(st.Key, repo); ok {
+		if other, ok := reg.otherOf(st.repoKey, repo); ok {
 			return registry{}, s.errSameRepo(cur, other, repo)
 		}
-		cur.Repo = repo
-		return reg.without(cur.Key).with(cur), nil
+		return reg.relocated(st.repoKey, repo), nil
 	})
 	if err != nil {
 		return Store{}, err
 	}
-	return reg.byKey(st.Key), nil
+	if reg.has(st.Key) {
+		return reg.byKey(st.Key), nil
+	}
+	st.Repo = repo
+	return st, nil
 }
 
 // errSameRepo is the error of two entries that would name one repository, which
@@ -475,20 +487,20 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 	}
 	st.Repo = repo
 
-	if st.Key, err = s.makeRepoDir(reg, n.Name); err != nil {
+	if st, err = s.makeRepoDir(reg, st); err != nil {
 		return CreatedStore{}, err
 	}
 	var held Store
 	defer func() {
 		if held.Key != st.Key {
-			err = join(err, s.discardClone(st.Key))
+			err = join(err, s.discardClone(st))
 		}
 	}()
 	out := CreatedStore{Kind: s.kind.StoreKind, Visibility: info.Visibility}
 	started := s.now()
 	first := &firstCommit{
 		branchWriter: &branchWriter{stores: s, st: st, host: host, author: author, cost: &out.Cost},
-		repo:         s.cloneAt(repo, s.layout.repoDir(st.Key)), config: config,
+		repo:         s.cloneAt(repo, s.layout.repoDir(st.repoKey)), config: config,
 	}
 	if out.Commit, err = first.push(ctx); err != nil {
 		return CreatedStore{}, err
@@ -511,7 +523,7 @@ func (s *Stores) initHosted(ctx context.Context, n NewHostedStore) (_ CreatedSto
 	if held == (Store{}) {
 		return CreatedStore{}, s.errPushed(repo, clashFix, err)
 	}
-	out.Store, out.Path = held, s.layout.repoDir(held.Key)
+	out.Store, out.Path = held, s.layout.repoDir(held.repoKey)
 	if held.Key != st.Key {
 		out.Kind, _ = s.kindNow(ctx, held)
 	}

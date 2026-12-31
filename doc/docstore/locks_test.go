@@ -56,12 +56,12 @@ func TestLocks(t *testing.T) {
 		wantCode(t, err, "NOT_FOUND", 3)
 		_, err = s.ForceRelease(t.Context(), Input{Text: "zzzzzzzzz2"})
 		wantCode(t, err, "NOT_FOUND", 3)
-		s.settings.Stores = map[string]StoreSettings{"scratch": {ReadOnly: true}}
+		setReadOnly(t, s, "scratch", true)
 		for _, doc := range []string{idA, idC} {
 			_, err = s.ForceRelease(t.Context(), Input{Text: doc})
 			wantCode(t, err, "READONLY", 4)
 		}
-		s.settings.Stores = nil
+		setReadOnly(t, s, "scratch", false)
 
 		s.hook(hooks{readLock: func() error { return errors.New("unreachable") }})
 		_, err = s.ForceRelease(t.Context(), Input{Text: idC})

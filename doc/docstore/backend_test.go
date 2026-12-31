@@ -110,7 +110,7 @@ var hostDirs sync.Map
 func hostDir(t *testing.T, s *Stores, st Store) string {
 	t.Helper()
 	if !st.hosted() {
-		return s.layout.repoDir(st.Key)
+		return s.layout.repoDir(st.repoKey)
 	}
 	dir, ok := hostDirs.Load(s.gitHub.GitURL)
 	if !ok {
@@ -169,13 +169,12 @@ func (h *fakeHost) move(st Store, to Repo) *gittest.FakeGitHub {
 }
 
 // add makes another repository of files, named repo, the one of owner.
-func (h *fakeHost) add(t *testing.T, owner, repo string, files map[string]string) *gittest.FakeGitHub {
+func (h *fakeHost) add(t *testing.T, owner, repo string, files map[string]string) {
 	t.Helper()
 	f := gittest.NewFakeGitHub(t, gittest.FakeGitHubOptions{Owner: owner, Repo: repo, Files: files})
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.repos[owner] = f
-	return f
 }
 
 // stores is newStores on the backend.
@@ -221,7 +220,7 @@ func (b *backend) init(t *testing.T, s *Stores, name, alias string) Store {
 // repoDir is the repository that other writers of the store push to.
 func (b *backend) repoDir(s *Stores, st Store) string {
 	if b.host == nil {
-		return s.layout.repoDir(st.Key)
+		return s.layout.repoDir(st.repoKey)
 	}
 	return b.host.repo(st.Repo.Owner).Dir()
 }
@@ -250,7 +249,7 @@ func (b *backend) follow(t *testing.T, s *Stores, st Store, head string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	if err := host.FetchCommits(t.Context(), dir, []string{head}); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +268,7 @@ func followAsSync(t *testing.T, s *Stores, st Store, head string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := s.layout.repoDir(st.Key)
+	dir := s.layout.repoDir(st.repoKey)
 	if err := host.FetchCommits(t.Context(), dir, []string{head}); err != nil {
 		t.Fatal(err)
 	}

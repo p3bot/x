@@ -17,22 +17,39 @@ import (
 // nothing to evaluate. Its decoder is closed, so an entry this version does not
 // understand is refused rather than dropped at the next write.
 
-type registryEntry struct {
-	Name    string
-	Alias   string
+type registryRepository struct {
+	Key     string
 	Backend string
-	Repo    *registryRepo
+	// Repo is nil for a local repository.
+	Repo   *registryRepo
+	Stores []registryStore
 }
 
 type registryRepo struct {
 	Host  string
 	Owner string
 	Name  string
-	// ID is optional, as an entry written at state version 2 has none.
+	// ID is optional, as a user who restores an entry may not know it.
 	ID string
 }
 
-func decodeRegistryFile(path string, src []byte) (map[string]registryEntry, error) {
+type registryStore struct {
+	Key       string
+	Name      string
+	Alias     string
+	Directory string
+	Settings  registrySettings
+}
+
+// registrySettings is the settings saved for a store. A nil or empty field is not
+// set.
+type registrySettings struct {
+	ReadOnly                         *bool
+	SyncTTL, AuthorName, AuthorEmail string
+}
+
+// decodeRegistryFile returns the repositories, and the stores of each, by key.
+func decodeRegistryFile(path string, src []byte) ([]registryRepository, error) {
 	f, err := parser.ParseFile(path, src)
 	if err != nil {
 		return nil, err
@@ -41,46 +58,87 @@ func decodeRegistryFile(path string, src []byte) (map[string]registryEntry, erro
 	if err != nil {
 		return nil, err
 	}
-	stores, err := top.structure("stores")
+	repos, err := each(top, "repositories", decodeRepository)
+	return repos, cmp.Or(err, top.unknown())
+}
+
+// each decodes every struct in the struct name of c, in the order of their keys.
+func each[T any](c cueFields, name string, decode func(key string, fields cueFields) (T, error)) ([]T, error) {
+	entries, err := c.structure(name)
 	if err != nil {
 		return nil, err
 	}
-	entries := make(map[string]registryEntry, len(stores.values))
-	for _, key := range slices.Sorted(maps.Keys(stores.values)) {
-		fields, err := stores.structure(key)
+	var out []T
+	for _, key := range slices.Sorted(maps.Keys(entries.values)) {
+		fields, err := entries.structure(key)
 		if err != nil {
 			return nil, err
 		}
-		var e registryEntry
-		err = cmp.Or(
-			fields.text("name", &e.Name),
-			fields.text("backend", &e.Backend),
-		)
-		if fields.has("alias") {
-			err = cmp.Or(err, fields.text("alias", &e.Alias))
-		}
-		if fields.has("repo") {
-			repo, repoErr := fields.structure("repo")
-			if repoErr != nil {
-				return nil, repoErr
-			}
-			e.Repo = &registryRepo{}
-			err = cmp.Or(err,
-				repo.text("host", &e.Repo.Host),
-				repo.text("owner", &e.Repo.Owner),
-				repo.text("name", &e.Repo.Name),
-			)
-			if repo.has("id") {
-				err = cmp.Or(err, repo.text("id", &e.Repo.ID))
-			}
-			err = cmp.Or(err, repo.unknown())
-		}
+		entry, err := decode(key, fields)
 		if err := cmp.Or(err, fields.unknown()); err != nil {
 			return nil, err
 		}
-		entries[key] = e
+		out = append(out, entry)
 	}
-	return entries, top.unknown()
+	return out, nil
+}
+
+func decodeRepository(key string, fields cueFields) (registryRepository, error) {
+	r := registryRepository{Key: key}
+	err := fields.text("backend", &r.Backend)
+	if fields.has("repo") {
+		repo, repoErr := fields.structure("repo")
+		if repoErr != nil {
+			return r, repoErr
+		}
+		r.Repo = &registryRepo{}
+		err = cmp.Or(err,
+			repo.text("host", &r.Repo.Host),
+			repo.text("owner", &r.Repo.Owner),
+			repo.text("name", &r.Repo.Name),
+			repo.optional("id", &r.Repo.ID),
+			repo.unknown(),
+		)
+	}
+	if err != nil {
+		return r, err
+	}
+	r.Stores, err = each(fields, "stores", decodeStore)
+	return r, err
+}
+
+func decodeStore(key string, fields cueFields) (registryStore, error) {
+	st := registryStore{Key: key}
+	err := cmp.Or(
+		fields.text("name", &st.Name),
+		fields.optional("alias", &st.Alias),
+		fields.text("directory", &st.Directory),
+	)
+	if err != nil || !fields.has("settings") {
+		return st, err
+	}
+	set, err := fields.structure("settings")
+	if err != nil {
+		return st, err
+	}
+	if set.has("readonly") {
+		st.Settings.ReadOnly = new(bool)
+		err = set.boolean("readonly", st.Settings.ReadOnly)
+	}
+	err = cmp.Or(err, set.optional("sync_ttl", &st.Settings.SyncTTL))
+	if err != nil || !set.has("author") {
+		return st, cmp.Or(err, set.unknown())
+	}
+	author, err := set.structure("author")
+	if err != nil {
+		return st, err
+	}
+	return st, cmp.Or(
+		author.optional("name", &st.Settings.AuthorName),
+		author.optional("email", &st.Settings.AuthorEmail),
+		author.unknown(),
+		set.unknown(),
+	)
 }
 
 // cueFields is the fields of one struct. Reading a field takes it out, so what
@@ -150,6 +208,32 @@ func (c cueFields) text(name string, dst *string) error {
 	return nil
 }
 
+// optional is text for a field that may be missing, but not empty, which would be
+// dropped at the next write.
+func (c cueFields) optional(name string, dst *string) error {
+	if !c.has(name) {
+		return nil
+	}
+	err := c.text(name, dst)
+	if err == nil && *dst == "" {
+		err = fmt.Errorf("%s in %s is empty", name, c.at)
+	}
+	return err
+}
+
+func (c cueFields) boolean(name string, dst *bool) error {
+	v, err := c.take(name)
+	if err != nil {
+		return err
+	}
+	lit, ok := v.(*ast.BasicLit)
+	if !ok || (lit.Kind != token.TRUE && lit.Kind != token.FALSE) {
+		return fmt.Errorf("%s in %s is not true or false", name, c.at)
+	}
+	*dst = lit.Kind == token.TRUE
+	return nil
+}
+
 func (c cueFields) unknown() error {
 	if len(c.values) == 0 {
 		return nil
@@ -157,31 +241,52 @@ func (c cueFields) unknown() error {
 	return fmt.Errorf("%s has the unknown field %s", c.at, slices.Sorted(maps.Keys(c.values))[0])
 }
 
-// encodeRegistryFile writes the entries in the order of keys.
-func encodeRegistryFile(keys []string, entries map[string]registryEntry) ([]byte, error) {
-	field := func(name string, value ast.Expr) ast.Decl {
-		return &ast.Field{Label: ast.NewIdent(name), Value: value}
-	}
-	stores := &ast.StructLit{}
-	for _, key := range keys {
-		e := entries[key]
-		entry := &ast.StructLit{Elts: []ast.Decl{field("name", ast.NewString(e.Name))}}
-		if e.Alias != "" {
-			entry.Elts = append(entry.Elts, field("alias", ast.NewString(e.Alias)))
+// encodeRegistryFile writes the entries in their order.
+func encodeRegistryFile(entries []registryRepository) ([]byte, error) {
+	repos := &ast.StructLit{}
+	for _, r := range entries {
+		entry := &ast.StructLit{Elts: []ast.Decl{cueField("backend", ast.NewString(r.Backend))}}
+		if r.Repo != nil {
+			entry.Elts = append(entry.Elts, cueField("repo", texts("host", r.Repo.Host, "owner", r.Repo.Owner, "name", r.Repo.Name, "id", r.Repo.ID)))
 		}
-		entry.Elts = append(entry.Elts, field("backend", ast.NewString(e.Backend)))
-		if e.Repo != nil {
-			repo := &ast.StructLit{Elts: []ast.Decl{
-				field("host", ast.NewString(e.Repo.Host)),
-				field("owner", ast.NewString(e.Repo.Owner)),
-				field("name", ast.NewString(e.Repo.Name)),
-			}}
-			if e.Repo.ID != "" {
-				repo.Elts = append(repo.Elts, field("id", ast.NewString(e.Repo.ID)))
-			}
-			entry.Elts = append(entry.Elts, field("repo", repo))
+		stores := &ast.StructLit{}
+		for _, st := range r.Stores {
+			stores.Elts = append(stores.Elts, &ast.Field{Label: ast.NewString(st.Key), Value: encodeStore(st)})
 		}
-		stores.Elts = append(stores.Elts, &ast.Field{Label: ast.NewString(key), Value: entry})
+		entry.Elts = append(entry.Elts, cueField("stores", stores))
+		repos.Elts = append(repos.Elts, &ast.Field{Label: ast.NewString(r.Key), Value: entry})
 	}
-	return format.Node(&ast.File{Decls: []ast.Decl{field("stores", stores)}})
+	return format.Node(&ast.File{Decls: []ast.Decl{cueField("repositories", repos)}})
+}
+
+func encodeStore(st registryStore) *ast.StructLit {
+	entry := texts("name", st.Name, "alias", st.Alias, "directory", st.Directory)
+	set := &ast.StructLit{}
+	if st.Settings.ReadOnly != nil {
+		set.Elts = append(set.Elts, cueField("readonly", ast.NewBool(*st.Settings.ReadOnly)))
+	}
+	set.Elts = append(set.Elts, texts("sync_ttl", st.Settings.SyncTTL).Elts...)
+	if author := texts("name", st.Settings.AuthorName, "email", st.Settings.AuthorEmail); len(author.Elts) > 0 {
+		set.Elts = append(set.Elts, cueField("author", author))
+	}
+	if len(set.Elts) > 0 {
+		entry.Elts = append(entry.Elts, cueField("settings", set))
+	}
+	return entry
+}
+
+func cueField(name string, value ast.Expr) ast.Decl {
+	return &ast.Field{Label: ast.NewIdent(name), Value: value}
+}
+
+// texts is a struct of the names and values in pairs, without those whose value
+// is empty.
+func texts(pairs ...string) *ast.StructLit {
+	out := &ast.StructLit{}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if pairs[i+1] != "" {
+			out.Elts = append(out.Elts, cueField(pairs[i], ast.NewString(pairs[i+1])))
+		}
+	}
+	return out
 }

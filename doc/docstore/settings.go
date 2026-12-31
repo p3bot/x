@@ -20,7 +20,8 @@ const DefaultSyncTTL = 5 * time.Minute
 // enough to show an abandoned one the next day.
 const DefaultLockAgeWarning = 24 * time.Hour
 
-// Settings is what a consumer's own configuration decides.
+// Settings is what a consumer's own configuration decides for the whole machine.
+// What this machine keeps for one store is its StoreSettings.
 type Settings struct {
 	// SyncTTL replaces DefaultSyncTTL. Zero syncs before every read.
 	SyncTTL *time.Duration
@@ -33,41 +34,20 @@ type Settings struct {
 	// CommitPrefix starts every commit message, verbatim, such as "kb: ".
 	CommitPrefix string
 	Vocabulary   Vocabulary
-	// Stores overrides these settings for one store, by its name or its alias.
-	Stores map[string]StoreSettings
 }
 
-// StoreSettings overrides Settings for one store. A field left unset keeps the
-// machine's setting.
-type StoreSettings struct {
-	SyncTTL  *time.Duration
-	Identity gitcli.Identity
-	// ReadOnly refuses every write to the store on this machine, its creation
-	// included.
-	ReadOnly bool
-}
-
-// store returns the settings of st. A key under its alias takes precedence over
-// one under its name, and either can make it read-only. A name that two stores
-// share belongs to the one it addresses, and to both when it addresses neither.
-func (s Settings) store(reg registry, st Store) StoreSettings {
-	var out StoreSettings
-	if st.Alias != "" {
-		out = s.Stores[st.Alias]
+// syncTTL is how old the clone of st may be before a read syncs it. The age that
+// the tool gave for all of this Stores' operations comes first.
+func (s *Stores) syncTTL(reg registry, st Store) time.Duration {
+	if s.overrideTTL != nil {
+		return *s.overrideTTL
 	}
-	if other, err := reg.find(st.Name); err == nil && other.Key != st.Key {
-		return out
-	}
-	byName := s.Stores[st.Name]
-	out.SyncTTL = cmp.Or(out.SyncTTL, byName.SyncTTL)
-	out.Identity.Name = cmp.Or(out.Identity.Name, byName.Identity.Name)
-	out.Identity.Email = cmp.Or(out.Identity.Email, byName.Identity.Email)
-	out.ReadOnly = out.ReadOnly || byName.ReadOnly
-	return out
+	return s.savedTTL(reg, st)
 }
 
-func (s Settings) syncTTL(st StoreSettings) time.Duration {
-	if ttl := cmp.Or(st.SyncTTL, s.SyncTTL); ttl != nil {
+// savedTTL is syncTTL without what the tool gave for this Stores alone.
+func (s *Stores) savedTTL(reg registry, st Store) time.Duration {
+	if ttl := cmp.Or(reg.settings(st.Key).SyncTTL, s.settings.SyncTTL); ttl != nil {
 		return *ttl
 	}
 	return DefaultSyncTTL
@@ -84,11 +64,16 @@ func (s Settings) lockAgeWarning() time.Duration {
 // on its own. Only an operation that creates a commit calls it, before it
 // creates anything.
 func (s *Stores) identity(ctx context.Context, reg registry, st Store) (gitcli.Signature, error) {
-	return s.resolveIdentity(ctx, s.settings.store(reg, st).Identity, st.AddressName)
+	name := ""
+	if reg.has(st.Key) {
+		name = st.AddressName
+	}
+	return s.resolveIdentity(ctx, reg.settings(st.Key).Identity, name)
 }
 
-// resolveIdentity is identity for the store with the identity own. An empty store
-// is none, whose fix then names no store's settings.
+// resolveIdentity is identity for the registered store with the identity own. An
+// empty store is none, such as one still being created, which can have no
+// settings: the fix then names those of the machine alone.
 func (s *Stores) resolveIdentity(ctx context.Context, own gitcli.Identity, store string) (gitcli.Signature, error) {
 	id := gitcli.Identity{
 		Name:  cmp.Or(own.Name, s.settings.Identity.Name),
@@ -174,11 +159,15 @@ type Vocabulary struct {
 	StoreList gitlock.Template
 	// Sync brings a hosted store's clone to its host's head, and takes a store.
 	Sync gitlock.Template
+	// ReplaceClone replaces a hosted store's clone with a new one, and takes a
+	// store. The tool runs it with Stores.ReplaceClone.
+	ReplaceClone gitlock.Template
 	// Reindex rebuilds the index of every store, and takes no label.
 	Reindex gitlock.Template
 	// ConfigSet takes a setting's key and value. The keys of the commit
 	// identity are author.name and author.email, and the same under
-	// stores.<name>. for one store.
+	// stores.<name>. for one store, as is stores.<name>.readonly. The tool saves
+	// a store's with ChangeSettings.
 	ConfigSet gitlock.Template
 	// KindTools is the command of the tool that works with each other kind, by the
 	// kind's name, such as "tk" for "ticket". A fix that belongs to another tool
@@ -275,37 +264,19 @@ func (v Vocabulary) registerFix(repo Repo) string {
 
 // repairFix is the fix of a store whose repository in dir git cannot read. A
 // hosted store's is a clone, which a new one replaces. A local store's is its
-// only copy, so its fix never offers to forget the store.
+// only copy, so its fix never offers to replace or forget it.
 func (v Vocabulary) repairFix(st Store, dir string) string {
 	if st.Backend == BackendLocal {
 		return "ask the user to check the repository at " + dir + ", and to restore it from a backup if it is damaged; " +
 			"until then, name another store in the command to avoid this one"
 	}
-	// A broken clone cannot take a checkin, and a store with a checkout cannot be
-	// forgotten. Only the session that holds a checkout may end it, so another
-	// session's is ruled out before this one discards its own for nothing.
-	return "replace the clone: " + command(v.Checkouts, "list the checkouts") + " to find the store's open checkouts; " +
-		"if another session may hold one, report it to the user and stop; " +
-		"for each that this session holds, first copy its files elsewhere, " +
-		"note any metadata staged in it, which the discard drops, and " +
-		command(v.Discard, "discard it", choice("<path>")) +
-		", or where that is refused as WRONG_KIND, do the same in the tool that the error names" +
-		"; once the store has no checkout, " + v.reregisterFix(st)
+	return "replace the clone: " + v.recloneFix(st)
 }
 
-// reregisterFix replaces a hosted store's clone with a new one, keeping its
-// alias.
-func (v Vocabulary) reregisterFix(st Store) string {
-	register := v.registerFix(st.Repo)
-	switch {
-	case st.Alias == "":
-	case v.AliasFlag == "":
-		register += " with the alias " + st.Alias
-	default:
-		register = command(v.StoreRegister, "register "+st.Repo.String()+" with "+v.AliasFlag+" "+st.Alias,
-			arg(st.Repo.String()), arg(v.AliasFlag), arg(st.Alias))
-	}
-	return command(v.StoreForget, "forget store "+st.AddressName+" on this machine", arg(st.AddressName)) + ", and " + register
+// recloneFix takes a new clone of a hosted store's repository.
+func (v Vocabulary) recloneFix(st Store) string {
+	return command(v.ReplaceClone, "clone "+st.Repo.String()+" again in its place", arg(st.AddressName)) +
+		", which keeps the settings, aliases, and checkouts of its stores on this machine"
 }
 
 // syncFix syncs a hosted store.

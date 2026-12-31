@@ -180,7 +180,7 @@ func newFixture(t *testing.T, hk hostKind, vocab gitlock.Vocabulary, trace githo
 
 func (f *fixture) locksFor(vocab gitlock.Vocabulary) *gitlock.Locks {
 	f.t.Helper()
-	l, err := gitlock.New(gitlock.Config{Host: f.host, Vocabulary: vocab, Sleep: f.clock.sleep})
+	l, err := gitlock.New(gitlock.Config{Namespace: "docs", Host: f.host, Vocabulary: vocab, Sleep: f.clock.sleep})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func (f *fixture) plant(id, message string, when time.Time) string {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.swap("refs/locks/"+id, f.value("refs/locks/"+id), githost.At(commit))
+	f.swap("refs/locks/docs/"+id, f.value("refs/locks/docs/"+id), githost.At(commit))
 	return commit
 }
 
@@ -349,7 +349,7 @@ func testAcquireInvalid(t *testing.T, hk hostKind) {
 			if err == nil || h != nil {
 				t.Fatalf("got hold %v, error %v; want an error", h, err)
 			}
-			refs, err := f.host.ListRefs(context.Background(), "refs/locks/")
+			refs, err := f.host.ListRefs(context.Background(), "refs/locks/docs/")
 			if err != nil || len(refs) != 0 {
 				t.Fatalf("refs = %v, %v; want none", refs, err)
 			}
@@ -360,7 +360,7 @@ func testAcquireInvalid(t *testing.T, hk hostKind) {
 func TestAcquireInvalid(t *testing.T) { eachHost(t, testAcquireInvalid) }
 
 func TestNewNeedsHost(t *testing.T) {
-	if _, err := gitlock.New(gitlock.Config{}); err == nil {
+	if _, err := gitlock.New(gitlock.Config{Namespace: "docs"}); err == nil {
 		t.Fatal("want an error without a host")
 	}
 }
@@ -411,7 +411,7 @@ func testReleaseAfterForceRelease(t *testing.T, hk hostKind) {
 			h2 := f.acquire("doc", gitlock.KindCheckout)
 			_, err = h.Release(context.Background())
 			wantCode(t, err, k.lost)
-			if got := f.value("refs/locks/doc"); got != githost.At(h2.Token()) {
+			if got := f.value("refs/locks/docs/doc"); got != githost.At(h2.Token()) {
 				t.Errorf("the new lock is %v, want it in place at %s", got, h2.Token())
 			}
 		})
@@ -434,7 +434,7 @@ func testCommitApplies(t *testing.T, hk hostKind) {
 	if got := f.value(branch); got != githost.At(c2) {
 		t.Errorf("branch = %v, want %s", got, c2)
 	}
-	if got := f.value("refs/locks/doc"); !got.IsAbsent() {
+	if got := f.value("refs/locks/docs/doc"); !got.IsAbsent() {
 		t.Errorf("lock = %v, want it settled", got)
 	}
 }
@@ -453,7 +453,7 @@ func testCommitBranchLost(t *testing.T, hk hostKind) {
 	if err != nil || res.Outcome != gitlock.BranchLost || res.Branch != githost.At(c3) {
 		t.Fatalf("commit: %+v %v", res, err)
 	}
-	if got := f.value("refs/locks/doc"); got != githost.At(h.Token()) {
+	if got := f.value("refs/locks/docs/doc"); got != githost.At(h.Token()) {
 		t.Fatalf("lock = %v, want the hold kept", got)
 	}
 	update = githost.RefUpdate{Name: branch, Old: githost.At(c3), New: githost.At(c2)}
@@ -470,7 +470,7 @@ func testCommitInvalidWrite(t *testing.T, hk hostKind) {
 	c1 := f.commit("one")
 	tests := map[string]gitlock.Write{
 		"send without branch": {Send: &githost.Send{From: "/repo", Commit: c1}},
-		"branch is the lock":  {Branch: &githost.RefUpdate{Name: "refs/locks/doc", Old: githost.At(h.Token()), New: githost.Absent()}},
+		"branch is the lock":  {Branch: &githost.RefUpdate{Name: "refs/locks/docs/doc", Old: githost.At(h.Token()), New: githost.Absent()}},
 	}
 	for name, w := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -479,7 +479,7 @@ func testCommitInvalidWrite(t *testing.T, hk hostKind) {
 			}
 		})
 	}
-	if got := f.value("refs/locks/doc"); got != githost.At(h.Token()) {
+	if got := f.value("refs/locks/docs/doc"); got != githost.At(h.Token()) {
 		t.Errorf("lock = %v, want it kept", got)
 	}
 }
@@ -508,7 +508,7 @@ func testTakeover(t *testing.T, hk hostKind) {
 			h, res, err := f.locks.Acquire(context.Background(), request("doc", tc.second))
 			if !tc.taken {
 				wantCode(t, err, gitlock.CodeLocked)
-				if got := f.value("refs/locks/doc"); got != githost.At(old.Token()) {
+				if got := f.value("refs/locks/docs/doc"); got != githost.At(old.Token()) {
 					t.Errorf("the lock moved to %v", got)
 				}
 				return
@@ -664,7 +664,7 @@ func TestAcquireWaitCancelled(t *testing.T) { eachHost(t, testAcquireWaitCancell
 func testDefaultSleepEndsWithTheContext(t *testing.T, hk hostKind) {
 	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
 	f.acquire("doc", gitlock.KindCommand)
-	locks, err := gitlock.New(gitlock.Config{Host: f.host})
+	locks, err := gitlock.New(gitlock.Config{Namespace: "docs", Host: f.host})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -954,8 +954,69 @@ func testResume(t *testing.T, hk hostKind) {
 	if res, err := r.Release(context.Background()); err != nil || res.Outcome != gitlock.Applied {
 		t.Fatalf("release: %+v %v", res, err)
 	}
-	if got := f.value("refs/locks/doc"); !got.IsAbsent() {
+	if got := f.value("refs/locks/docs/doc"); !got.IsAbsent() {
 		t.Errorf("lock = %v, want released", got)
+	}
+}
+
+func testNamespaces(t *testing.T, hk hostKind) {
+	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
+	ctx := t.Context()
+	other, err := gitlock.New(gitlock.Config{Namespace: "docs2", Host: f.host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts, err := other.Count(ctx); err != nil || len(counts) != 0 {
+		t.Errorf("Count with no lock = %v, %v", counts, err)
+	}
+	mine := f.acquire("doc", gitlock.KindCheckout)
+	theirs, _, err := other.Acquire(ctx, request("doc", gitlock.KindCheckout))
+	if err != nil {
+		t.Fatalf("a lock of one id in another namespace: %v", err)
+	}
+	if _, _, err := other.Acquire(ctx, request("doc3", gitlock.KindCheckout)); err != nil {
+		t.Fatal(err)
+	}
+	// Neither form is a lock: one with no namespace, and one with a further part.
+	for _, ref := range []string{"refs/locks/old", "refs/locks/docs/a/b"} {
+		f.swap(ref, githost.Absent(), githost.At(mine.Token()))
+	}
+
+	for name, tc := range map[string]struct {
+		locks *gitlock.Locks
+		want  []string
+	}{"docs": {f.locks, []string{"doc"}}, "docs2": {other, []string{"doc", "doc3"}}} {
+		infos, err := tc.locks.List(ctx)
+		var ids []string
+		for _, info := range infos {
+			ids = append(ids, info.ID)
+		}
+		if err != nil || !slices.Equal(ids, tc.want) {
+			t.Errorf("List of %s = %v, %v, want %v", name, ids, err, tc.want)
+		}
+		counts, err := tc.locks.Count(ctx)
+		if err != nil || len(counts) != 2 || counts["docs"] != 1 || counts["docs2"] != 2 {
+			t.Errorf("Count from %s = %v, %v", name, counts, err)
+		}
+	}
+	if _, held, err := f.locks.Read(ctx, "old"); err != nil || held {
+		t.Errorf("a ref with no namespace reads as held: %v, %v", held, err)
+	}
+	if _, err := mine.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := theirs.Verify(ctx); err != nil {
+		t.Errorf("a release in one namespace ended a lock of another: %v", err)
+	}
+}
+
+func TestNamespaces(t *testing.T) { eachHost(t, testNamespaces) }
+
+func TestNewNeedsNamespace(t *testing.T) {
+	for _, namespace := range []string{"", "a/b", "a..b", "a.lock", "a b"} {
+		if _, err := gitlock.New(gitlock.Config{Host: githost.New(githost.NewMemory(nil)), Namespace: namespace}); err == nil {
+			t.Errorf("New accepted the namespace %q", namespace)
+		}
 	}
 }
 
@@ -964,7 +1025,7 @@ func TestResume(t *testing.T) { eachHost(t, testResume) }
 func testNonceSeparatesSameSecondAcquisitions(t *testing.T, hk hostKind) {
 	ctx := context.Background()
 	f := newFixture(t, hk, gitlock.Vocabulary{}, nil)
-	fixed, err := gitlock.New(gitlock.Config{Host: f.host, Sleep: f.clock.sleep, Nonce: func() string { return "n" }})
+	fixed, err := gitlock.New(gitlock.Config{Namespace: "docs", Host: f.host, Sleep: f.clock.sleep, Nonce: func() string { return "n" }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1082,8 +1143,8 @@ func testForceRelease(t *testing.T, hk hostKind) {
 		f.other(gitlock.KindCheckout)()
 		_, err := f.locks.ForceRelease(ctx, "doc", h.Token(), "")
 		p := wantCode(t, err, gitlock.CodeLocked)
-		if detail(p, "holder") != "other" || f.value("refs/locks/doc").IsAbsent() {
-			t.Errorf("payload %+v, lock %v", p, f.value("refs/locks/doc"))
+		if detail(p, "holder") != "other" || f.value("refs/locks/docs/doc").IsAbsent() {
+			t.Errorf("payload %+v, lock %v", p, f.value("refs/locks/docs/doc"))
 		}
 	})
 	t.Run("a swap lost mid-call leaves the new lock", func(t *testing.T) {
@@ -1097,8 +1158,8 @@ func testForceRelease(t *testing.T, hk hostKind) {
 		})
 		res, err := f.locks.ForceRelease(ctx, "doc", h.Token(), "")
 		p := wantCode(t, err, gitlock.CodeLocked)
-		if detail(p, "holder") != "other" || f.value("refs/locks/doc").IsAbsent() {
-			t.Errorf("payload %+v, lock %v", p, f.value("refs/locks/doc"))
+		if detail(p, "holder") != "other" || f.value("refs/locks/docs/doc").IsAbsent() {
+			t.Errorf("payload %+v, lock %v", p, f.value("refs/locks/docs/doc"))
 		}
 		if res.Cost.HostWrites == 0 {
 			t.Error("cost not returned beside the error")
@@ -1164,13 +1225,13 @@ func testUnresolvedWrites(t *testing.T, hk hostKind) {
 				case name == "takeover" && !fl.landed:
 					// The expired lock is still in place and was never this hold's.
 					wantCode(t, err, gitlock.CodeLockBusy)
-					if f.value("refs/locks/doc").IsAbsent() {
+					if f.value("refs/locks/docs/doc").IsAbsent() {
 						t.Error("the expired lock was removed")
 					}
 				case err != nil || rel.Outcome != gitlock.Applied:
 					t.Fatalf("release: %+v %v", rel, err)
 				default:
-					if got := f.value("refs/locks/doc"); !got.IsAbsent() {
+					if got := f.value("refs/locks/docs/doc"); !got.IsAbsent() {
 						t.Errorf("lock = %v after release", got)
 					}
 				}
@@ -1239,7 +1300,7 @@ func testLostLockAfterADroppedReply(t *testing.T, hk hostKind) {
 						t.Errorf("branch = %v, want landed = %v", f.value(branch), tc.landed)
 					}
 					if !tc.landed {
-						f.swap("refs/locks/doc", githost.At(h.Token()), githost.Absent())
+						f.swap("refs/locks/docs/doc", githost.At(h.Token()), githost.Absent())
 					}
 					if tc.moved {
 						f.setBranch(c3)
@@ -1352,7 +1413,7 @@ func TestCommandDeadline(t *testing.T) { testCommandDeadline(t, memoryHost) }
 func TestDeadlineAllowsForCommitDateResolution(t *testing.T) {
 	now := epoch.Add(900 * time.Millisecond)
 	clock := func() time.Time { return now }
-	locks, err := gitlock.New(gitlock.Config{Host: githost.New(gittest.LocalDriver(t, clock)), Now: clock})
+	locks, err := gitlock.New(gitlock.Config{Namespace: "docs", Host: githost.New(gittest.LocalDriver(t, clock)), Now: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1374,7 +1435,7 @@ func TestDeadlineAllowsForCommitDateResolution(t *testing.T) {
 // that clock is at.
 func TestCommandContextOnAnotherClock(t *testing.T) {
 	clock := func() time.Time { return epoch }
-	locks, err := gitlock.New(gitlock.Config{Host: githost.New(gittest.LocalDriver(t, clock)), Now: clock})
+	locks, err := gitlock.New(gitlock.Config{Namespace: "docs", Host: githost.New(gittest.LocalDriver(t, clock)), Now: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1421,7 +1482,7 @@ func TestLifecycle(t *testing.T) {
 			t.Run(name+"/"+k.name, func(t *testing.T) {
 				ctx := context.Background()
 				host := githost.New(newDriver(t))
-				locks, err := gitlock.New(gitlock.Config{Host: host})
+				locks, err := gitlock.New(gitlock.Config{Namespace: "docs", Host: host})
 				if err != nil {
 					t.Fatal(err)
 				}
