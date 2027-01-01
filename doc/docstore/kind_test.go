@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -832,6 +833,65 @@ func TestStoreWithAnotherDefinitionOfTheKind(t *testing.T) {
 		refuseCheckin(t, sh, tools, co.Path, "CONFIG_REJECTED", 2, "")
 		writeFile(t, co.Path, toolsConfig(scriptKind)+"size_cap: \"1MiB\"\n")
 		checkIn(t, sh, co.Path)
+	})
+}
+
+// A checkin refused for what the store's config says of its kind keeps the checkout
+// and says so, and works once the config is mended.
+func TestCheckinRefusedForTheKindKeepsTheCheckout(t *testing.T) {
+	t.Parallel()
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		for name, tc := range map[string]struct {
+			config, code string
+			exit         int
+			kept         string
+		}{
+			"not CUE":            {"name: \"docs\n", "STORE_CONFIG_INVALID", 78, "checkout, staged row, lock"},
+			"no kind":            {"name: \"docs\"\nfields: {}\n", "STORE_CONFIG_INVALID", 78, "checkout, staged row, lock"},
+			"no config":          {gone, "STORE_CONFIG_MISSING", 78, "checkout, staged row, lock"},
+			"another definition": {declare(docformat.StoreKind{Name: testKind.Name, Extension: ".txt", Syntax: testKind.Syntax}) + "name: \"docs\"\nfields: {}\n", "KIND_MISMATCH", 78, "checkout, staged row, lock"},
+			// A usage error says nothing of what was kept.
+			"another kind": {declare(scriptKind.StoreKind) + "name: \"docs\"\nfields: {}\n", "WRONG_KIND", 2, ""},
+		} {
+			t.Run(name, func(t *testing.T) {
+				kb, _, docs, _ := b.twoKinds(t)
+				co := checkOut(t, kb, "plan")
+				writeFile(t, co.Path, "mine\n")
+				write(t, kb, docs, WriteStaged, func() (Written, error) { return kb.MetaSet(t.Context(), Input{Text: idA}, "status", "accepted") })
+				commitDocs(t, kb, docs, map[string]string{"config.cue": tc.config})
+				_, out := refuseCheckin(t, kb, docs, co.Path, tc.code, tc.exit, tc.kept)
+				if out.CheckoutInfo != co.CheckoutInfo || !slices.Equal(out.StagedFields, []string{"status"}) {
+					t.Errorf("CheckedIn = %+v, want the checkout %+v with its staged status", out, co.CheckoutInfo)
+				}
+
+				commitDocs(t, kb, docs, map[string]string{"config.cue": configWith("docs", docformat.PolicyExclusive, testFields)})
+				if out := checkIn(t, kb, co.Path); out.Commit == "" || out.Lock != LockReleased {
+					t.Errorf("Checkin = %+v", out)
+				}
+				if got := body(t, kb, "docs:notes/plan"); got != "mine\n" {
+					t.Errorf("body = %q", got)
+				}
+			})
+		}
+	})
+}
+
+// A clone that cannot be read hides the kind too.
+func TestCheckinFromADamagedCloneKeepsTheCheckout(t *testing.T) {
+	t.Parallel()
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		kb, _, docs, _ := b.twoKinds(t)
+		co := checkOut(t, kb, "plan")
+		if err := os.RemoveAll(filepath.Join(kb.layout.repoDir(docs.repoKey), "objects")); err != nil {
+			t.Fatal(err)
+		}
+		out, err := kb.Checkin(t.Context(), co.Path)
+		if p := wantCode(t, err, "STORE_UNREADABLE", 78); detail(p, "kept") != "checkout, lock" {
+			t.Errorf("kept = %q", detail(p, "kept"))
+		}
+		if v, _, ok := fault.Result(err); !ok || !reflect.DeepEqual(v, out) || out.CheckoutInfo != co.CheckoutInfo {
+			t.Errorf("carries %+v, %v, want the checkout %+v", v, ok, co.CheckoutInfo)
+		}
 	})
 }
 

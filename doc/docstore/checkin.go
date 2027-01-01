@@ -77,11 +77,14 @@ func (s *Stores) Checkin(ctx context.Context, p string) (CheckedIn, error) {
 // checkin is Checkin without the result on its error, or its notices, which it
 // gives rd.
 func (s *Stores) checkin(ctx context.Context, rd *reading, p string) (CheckedIn, error) {
-	co, err := s.openFor(ctx, rd, p, useEdit)
+	co, err := s.openCheckout(ctx, p)
 	if err != nil {
 		return CheckedIn{}, err
 	}
-	out := CheckedIn{CheckoutInfo: co.info()}
+	out := CheckedIn{CheckoutInfo: co.info(), StagedFields: co.rec.StagedFields}
+	if err := s.holdKind(ctx, rd, co, useEdit); err != nil {
+		return out, s.kept(co, false, err)
+	}
 	var e *edit
 	var finished *Rebase
 	read := func() error {

@@ -98,7 +98,7 @@ func TestHostedConfigThatIsInvalid(t *testing.T) {
 	before := stateOf(t, s, st)
 
 	_, err := s.Checkout(t.Context(), Input{Text: "team:notes/other"})
-	if p := wantCode(t, err, "STORE_CONFIG_INVALID", 78); !strings.Contains(p.Fix, "run kb store config checkout team") {
+	if p := wantCode(t, err, "STORE_CONFIG_INVALID", 78); !strings.Contains(p.Fix, "run kb store config checkout team, correct the copy, then run kb checkin <path of the copy>") {
 		t.Errorf("fix = %q", p.Fix)
 	}
 	if got := stateOf(t, s, st); !slices.Equal(got, before) || !slices.Equal(locksOf(t, s, st), []string{idA}) {

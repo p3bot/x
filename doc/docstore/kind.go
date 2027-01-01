@@ -257,20 +257,32 @@ const (
 	useEnd
 )
 
-// openFor is openCheckout for an operation of the tool on it. A document checkout
-// in a store of another kind is refused with the document's id.
+// openFor is openCheckout, then holdKind.
 func (s *Stores) openFor(ctx context.Context, rd *reading, p string, use checkoutUse) (*checkout, error) {
 	co, err := s.openCheckout(ctx, p)
-	if err != nil || co.rec.Kind == kindConfig {
-		return co, err
+	if err != nil {
+		return nil, err
+	}
+	if err := s.holdKind(ctx, rd, co, use); err != nil {
+		return nil, err
+	}
+	return co, nil
+}
+
+// holdKind holds an operation on an open checkout to the tool's own kind, and sets
+// the checkout's. A document checkout in a store of another kind is refused with the
+// document's id.
+func (s *Stores) holdKind(ctx context.Context, rd *reading, co *checkout, use checkoutUse) error {
+	if co.rec.Kind == kindConfig {
+		return nil
 	}
 	if use == useEnd {
 		kind, err := s.kindNow(ctx, co.st)
 		if ctx.Err() != nil {
-			return nil, err
+			return err
 		}
 		if err != nil || !s.foreign(kind) {
-			return co, nil
+			return nil
 		}
 	}
 	kind, err := s.ownStore(ctx, rd, co.st)
@@ -278,12 +290,12 @@ func (s *Stores) openFor(ctx context.Context, rd *reading, p string, use checkou
 	case err == nil:
 		co.kind = kind
 	case hasCode(err, CodeWrongKind):
-		return nil, s.errWrongKind(OtherKind{Store: co.st, Kind: kind.Name, ID: co.rec.ID})
+		return s.errWrongKind(OtherKind{Store: co.st, Kind: kind.Name, ID: co.rec.ID})
 	case use == useEnd && ctx.Err() == nil:
 	default:
-		return nil, err
+		return err
 	}
-	return co, nil
+	return nil
 }
 
 // errOtherExtension refuses to check in a document whose checkout was made while

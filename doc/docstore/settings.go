@@ -328,7 +328,7 @@ func (v Vocabulary) aliasOtherFix(store string) string {
 
 func (v Vocabulary) configInvalidFix(store string) string {
 	return command(v.ConfigCheckout, "check out the store's config.cue", arg(store)) + ", correct the copy, then " +
-		command(v.Checkin, "check it in", choice("<path>"))
+		command(v.Checkin, "check it in", choice("<path of the copy>"))
 }
 
 func (v Vocabulary) discardFix() string {
