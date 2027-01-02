@@ -158,8 +158,7 @@ func (s *Stores) resolveNew(ctx context.Context, rd *reading, text string) (Reso
 // parseAddress parses text as an address at the head.
 func (s *Stores) parseAddress(text string) (docaddress.Address, error) {
 	if docaddress.Classify(text) == docaddress.KindFilesystem {
-		return docaddress.Address{}, invalidArgument(
-			fmt.Sprintf("%q is a path on this machine, not a document address", text), s.settings.Vocabulary.filesystemFix())
+		return docaddress.Address{}, s.errFilesystem(text)
 	}
 	addr, err := docaddress.Parse(text)
 	if err != nil {
@@ -173,6 +172,10 @@ func (s *Stores) parseAddress(text string) (docaddress.Address, error) {
 	return addr, nil
 }
 
+func (s *Stores) errFilesystem(text string) error {
+	return invalidArgument(fmt.Sprintf("%q is a path on this machine, not a document address", text), s.settings.Vocabulary.filesystemFix())
+}
+
 // query is a parsed Input.
 type query struct {
 	Input
@@ -180,6 +183,8 @@ type query struct {
 	kind   docaddress.Kind
 	// addr is set for KindAddress.
 	addr docaddress.Address
+	// idOnly has a KindID looked up as an id and never as an alias.
+	idOnly bool
 }
 
 func (s *Stores) parseInput(in Input, accept Accept) (query, error) {
@@ -297,22 +302,35 @@ func (ses *session) lackingFor(ctx context.Context, res Resolution, needs readSe
 	return lack{st: st, files: files, wanted: wanted}, nil
 }
 
+// still runs read, which can take several reads of the index, until no covered
+// store moved under its answer. A coded error is an answer too.
+func (ses *session) still(ctx context.Context, read func() error) error {
+	for {
+		err := read()
+		_, answered := errors.AsType[*fault.Error](err)
+		if err != nil && !answered {
+			return err
+		}
+		moved, movedErr := ses.anyMoved(ctx)
+		if movedErr != nil {
+			return movedErr
+		}
+		if !moved {
+			return err
+		}
+	}
+}
+
 // settle runs resolve until the index holds still, so that ses.heads is the
 // commit at which the document found is at its path. It returns the lock of the
-// document's store, which keeps it so. resolve reads the index more than once,
-// so a NOT_FOUND or AMBIGUOUS of an index that moved is no answer either.
+// document's store, which keeps it so.
 func (ses *session) settle(ctx context.Context, resolve func() (Resolution, error)) (Resolution, *filelock.Lock, error) {
 	for {
-		res, err := resolve()
-		if _, answered := errors.AsType[*fault.Error](err); answered {
-			moved, movedErr := ses.anyMoved(ctx)
-			if movedErr != nil {
-				return Resolution{}, nil, movedErr
-			}
-			if moved {
-				continue
-			}
-		}
+		var res Resolution
+		err := ses.still(ctx, func() (err error) {
+			res, err = resolve()
+			return err
+		})
 		if err != nil {
 			return Resolution{}, nil, err
 		}
@@ -430,7 +448,7 @@ func (ses *session) findFix() string {
 }
 
 // exact returns the documents in the stores of keys with q's address, or its id,
-// or its alias. fresh reports the one that a checkout on this machine is creating
+// or, unless q is idOnly, its alias. fresh reports the one that a checkout on this machine is creating
 // under the id.
 func (ses *session) exact(ctx context.Context, q query, keys []string) (found []Document, fresh bool, err error) {
 	if q.kind == docaddress.KindAddress {
@@ -443,9 +461,11 @@ func (ses *session) exact(ctx context.Context, q query, keys []string) (found []
 			return found, false, err
 		}
 	}
-	found, err = ses.documents(ses.index.ByAlias(ctx, keys, q.Text))
-	if err != nil || len(found) > 0 || q.kind != docaddress.KindID {
-		return found, false, err
+	if !q.idOnly {
+		found, err = ses.documents(ses.index.ByAlias(ctx, keys, q.Text))
+		if err != nil || len(found) > 0 || q.kind != docaddress.KindID {
+			return found, false, err
+		}
 	}
 	doc, err := ses.newDocument(keys, q.Text)
 	if err != nil || doc == nil {

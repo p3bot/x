@@ -338,7 +338,7 @@ func TestGetWithTheHostDownServesTheClone(t *testing.T) {
 	}
 	for name, read := range map[string]func() ([]Notice, error){
 		"list": func() ([]Notice, error) {
-			p, err := s.List(t.Context(), ListRequest{Dir: "team:"})
+			p, err := s.List(t.Context(), ListRequest{Filter: "team:"})
 			return p.Notices, err
 		},
 		"search": func() ([]Notice, error) {
@@ -911,7 +911,7 @@ func TestInitHostedCountsAsASync(t *testing.T) {
 	}
 	fake.Close()
 	clock.add(time.Minute)
-	if _, err := s.List(t.Context(), ListRequest{Dir: "team:"}); err != nil {
+	if _, err := s.List(t.Context(), ListRequest{Filter: "team:"}); err != nil {
 		t.Errorf("a list inside the TTL with the host down: %v", err)
 	}
 }
@@ -935,7 +935,7 @@ func TestReadWaitsOnceForAHostThatHangs(t *testing.T) {
 	fetches := recordFetches(s, nil)
 	clock.add(DefaultSyncTTL)
 	started := time.Now()
-	page, err := s.List(t.Context(), ListRequest{Recursive: true})
+	page, err := s.List(t.Context(), ListRequest{Tree: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1050,16 +1050,16 @@ func TestNotFoundOffersASyncOfWhatWasNotAsked(t *testing.T) {
 	})
 
 	t.Run("a directory", func(t *testing.T) {
-		const top = "run kb list team: to find the right path"
+		const top = "run kb list team: to find the right path, or run kb list new/ to look for the name in every store, at any depth"
 		b, s, st, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
 		b.init(t, s, "work", "")
 		list := func() error {
-			_, err := s.List(t.Context(), ListRequest{Dir: "team:new"})
+			_, err := s.List(t.Context(), ListRequest{Filter: "team:new/"})
 			return err
 		}
 		clock.add(time.Minute)
 		wantFix(t, list(), top+since+"store team last synced 1m ago, run kb sync team")
-		_, err := s.List(t.Context(), ListRequest{Dir: "team:notes/plan"})
+		_, err := s.List(t.Context(), ListRequest{Filter: "team:notes/plan/"})
 		wantFix(t, err, "run kb get team:notes/plan to see what it holds")
 		clock.add(DefaultSyncTTL)
 		wantFix(t, list(), top)
@@ -1068,6 +1068,17 @@ func TestNotFoundOffersASyncOfWhatWasNotAsked(t *testing.T) {
 		err = list()
 		wantFix(t, err, top)
 		wantNotice(t, noticesOf(t, err), st, clock.now().Add(-DefaultSyncTTL), "")
+	})
+
+	t.Run("a name in no store", func(t *testing.T) {
+		b, s, _, clock := syncedStore(t, map[string]string{planFile: "plan\n"})
+		b.init(t, s, "work", "")
+		clock.add(time.Minute)
+		for _, text := range []string{"zebra", "benchmarks"} {
+			_, err := s.List(t.Context(), ListRequest{Filter: text})
+			wantFix(t, err, "run kb search <terms> to find a document by its content"+since+
+				"store team last synced 1m ago, run kb sync team; store work last synced 1m ago, run kb sync work")
+		}
 	})
 
 	t.Run("several stores", func(t *testing.T) {

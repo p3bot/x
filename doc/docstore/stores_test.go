@@ -302,7 +302,7 @@ func TestReadsNeedNoIdentity(t *testing.T) {
 		run  func() error
 	}{
 		{"get", func() error { _, err := s.Get(ctx, Input{Text: "plan"}); return err }},
-		{"list", func() error { _, err := s.List(ctx, ListRequest{Dir: "scratch:"}); return err }},
+		{"list", func() error { _, err := s.List(ctx, ListRequest{Filter: "scratch:"}); return err }},
 		{"search", func() error { _, err := s.Search(ctx, SearchRequest{Terms: "plan"}); return err }},
 		{"resolve", func() error { _, err := s.Resolve(ctx, Input{Text: "plan"}, AcceptFind); return err }},
 		{"reindex", func() error {

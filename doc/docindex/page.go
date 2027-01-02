@@ -1,7 +1,6 @@
 package docindex
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -132,129 +131,6 @@ CREATE VIRTUAL TABLE temp.input_words USING fts5vocab('temp', 'input', 'instance
 	return collect(ctx, tx, scanOne[string], `SELECT term FROM temp.input_words ORDER BY "offset"`)
 }
 
-// ListQuery is a listing of one directory in each covered store.
-type ListQuery struct {
-	Stores []string
-	// Dir is relative to the store's directory with no trailing slash, and "" for the top.
-	Dir string
-	// Recursive lists every document under Dir, with no subdirectory entries.
-	Recursive bool
-	Paging
-}
-
-// Entry is one line of a listing: a document, or a subdirectory when Document
-// is nil.
-type Entry struct {
-	Store Store
-	// Dir is the subdirectory's path, or "" for a document.
-	Dir      string
-	Document *Document
-}
-
-// listed is an Entry before its document is read.
-type listed struct {
-	store Store
-	dir   string
-	doc   int64
-}
-
-// List returns the entries of a directory, store by store in name order. A
-// store's subdirectories that hold a document at any depth come first, by name,
-// then its documents by order key, those without a valid key after those with
-// one, ties broken by id and then path. A recursive listing is documents only,
-// by directory and then in that order.
-func (x *Index) List(ctx context.Context, q ListQuery) (page Page[Entry], err error) {
-	defer annotate(&err, "list "+q.Dir)
-	err = x.read(ctx, func(tx *sql.Tx) error {
-		stores, _, err := coverage(ctx, tx, q.Stores)
-		if err != nil {
-			return err
-		}
-		ordered := slices.Clone(stores)
-		slices.SortFunc(ordered, func(a, b Build) int {
-			return cmp.Or(strings.Compare(a.Store.Name, b.Store.Name), strings.Compare(a.Store.Key, b.Store.Key))
-		})
-		var all []listed
-		for _, s := range ordered {
-			entries, err := listStore(ctx, tx, s.Store, q.Dir, q.Recursive)
-			if err != nil {
-				return err
-			}
-			all = append(all, entries...)
-		}
-		b := binding{Op: "list", Dir: q.Dir, Recursive: q.Recursive, Stores: stores}
-		part, cutPage, err := cut[listed, Entry](all, q.Paging, b)
-		if err != nil {
-			return err
-		}
-		page = cutPage
-		var ids []int64
-		for _, l := range part {
-			if l.dir == "" {
-				ids = append(ids, l.doc)
-			}
-		}
-		docs, err := documents(ctx, tx, ids)
-		if err != nil {
-			return err
-		}
-		for _, l := range part {
-			e := Entry{Store: l.store, Dir: l.dir}
-			if l.dir == "" {
-				e.Document, docs = &docs[0], docs[1:]
-			}
-			page.Items = append(page.Items, e)
-		}
-		return nil
-	})
-	return page, err
-}
-
-func listStore(ctx context.Context, tx *sql.Tx, store Store, dir string, recursive bool) ([]listed, error) {
-	// Directories under dir sort from "dir/" up to "dir0", "0" following "/".
-	prefix, under, args := "", `dir <> ''`, []any{}
-	if dir != "" {
-		prefix, under, args = dir+"/", `(dir >= ? AND dir < ?)`, []any{dir + "/", dir + "0"}
-	}
-	var out []listed
-	if !recursive {
-		dirs, err := collect(ctx, tx, scanOne[string],
-			`SELECT DISTINCT dir FROM documents WHERE store = ? AND `+under, append([]any{store.Key}, args...)...)
-		if err != nil {
-			return nil, err
-		}
-		children := make([]string, len(dirs))
-		for i, d := range dirs {
-			children[i], _, _ = strings.Cut(d[len(prefix):], "/")
-		}
-		slices.Sort(children)
-		for _, child := range slices.Compact(children) {
-			out = append(out, listed{store: store, dir: prefix + child})
-		}
-	}
-
-	where := `d.dir = ?`
-	whereArgs := []any{store.Key, dir}
-	if recursive {
-		where = `(d.dir = ? OR ` + under + `)`
-		whereArgs = append(whereArgs, args...)
-	}
-	// Ordering "/" below every name byte keeps a directory's subtree together.
-	// A missing row leaves the key NULL, which sorts before ''. Coalesce both
-	// sides so a missing row ties with a rejected key and id breaks the tie.
-	ids, err := collect(ctx, tx, scanOne[int64], `
-SELECT d.doc FROM documents d LEFT JOIN rows r ON r.store = d.store AND r.id = d.id
-WHERE d.store = ? AND `+where+`
-ORDER BY replace(d.dir, '/', char(1)), coalesce(r.order_key, '') = '', coalesce(r.order_key, ''), d.id, d.path`, whereArgs...)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range ids {
-		out = append(out, listed{store: store, doc: id})
-	}
-	return out, nil
-}
-
 // coverage returns the build of each distinct key, sorted by key, to which a
 // cursor is bound, and the keys as a json_each parameter.
 func coverage(ctx context.Context, tx *sql.Tx, keys []string) ([]Build, string, error) {
@@ -276,11 +152,13 @@ func coverage(ctx context.Context, tx *sql.Tx, keys []string) ([]Build, string, 
 
 // binding is what a cursor is bound to.
 type binding struct {
-	Op        string
-	Words     []string
-	Dir       string
-	Recursive bool
-	Stores    []Build
+	Op     string
+	Words  []string
+	Filter string
+	Tree   bool
+	Stores []Build
+	// Names is a listing's ListQuery.Names.
+	Names map[string][]string
 	// Order is a search's orderSum. A listing's order follows from the builds.
 	Order []byte
 }

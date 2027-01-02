@@ -419,7 +419,7 @@ func TestReadsThatNameAHostedStore(t *testing.T) {
 	if got := body(t, s, "team:plan"); got != "plan\n" {
 		t.Errorf("body = %q", got)
 	}
-	if page, err := s.List(ctx, ListRequest{Dir: "team:"}); err != nil || page.Total != 1 {
+	if page, err := s.List(ctx, ListRequest{Filter: "team:"}); err != nil || page.Total != 1 {
 		t.Errorf("List = %+v, %v", page, err)
 	}
 	if page, err := s.Search(ctx, SearchRequest{Terms: "plan", Stores: []string{"other", "team"}}); err != nil || page.Total != 1 {

@@ -225,6 +225,46 @@ func TestGetFollowsAMovedIndex(t *testing.T) {
 	})
 }
 
+// A document found in one store is no answer once another store moved, since the
+// input can be the id of a document that is new there.
+func TestALookupFollowsAnotherStoreThatMoved(t *testing.T) {
+	t.Parallel()
+	onEachBackend(t, func(t *testing.T, b *backend) {
+		s := b.stores(t)
+		st, far := b.init(t, s, "scratch", ""), b.init(t, s, "far", "")
+		b.commit(t, s, st, map[string]string{"benchmarks.md": "by name"})
+		other := b.open(t, s.layout, s.settings, nil)
+		q, err := s.parseInput(Input{Text: "benchmarks"}, AcceptFind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = s.withIndex(t.Context(), nil, coverage{pick: s.pick()}, func(ses *session) error {
+			runs := 0
+			res, lock, err := ses.settle(t.Context(), func() (Resolution, error) {
+				res, err := ses.resolve(t.Context(), q)
+				if runs++; runs == 1 {
+					if err != nil || !res.ByFragment {
+						t.Errorf("first answer = %+v, %v; want the name", res, err)
+					}
+					b.commit(t, s, far, map[string]string{"benchmarks-real.md": "by id"})
+					body(t, other, "far:real")
+				}
+				return res, err
+			})
+			if err != nil {
+				return err
+			}
+			if res.Address.String() != "far:real" || res.ByFragment || runs != 2 {
+				t.Errorf("found %s after %d runs, want far:real after 2", res.Address, runs)
+			}
+			return lock.Release()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // A lookup that fails over an index that moved meanwhile is run again, and one
 // that fails over an index that held still is not.
 func TestAFailedLookupFollowsAMovedIndex(t *testing.T) {

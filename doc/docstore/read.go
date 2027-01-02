@@ -6,8 +6,6 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/p3bot/x/clikit/atomicfile"
 	"github.com/p3bot/x/clikit/fault"
@@ -68,14 +66,21 @@ func (s *Stores) withCommitted(ctx context.Context, rd *reading, in Input, needs
 			return err
 		}
 		if res.New {
-			message := fmt.Sprintf("document %s was never checked in", res.Document.ID)
-			if live != nil {
-				message += ", and is being created at " + live.Path
-			}
-			return fault.CodeNotFound.New(message, command(s.settings.Vocabulary.Checkin, "check it in", choice("<path>"))+" to commit it")
+			return s.errNeverCheckedIn(res.Document.ID, live)
 		}
 		return use(ses, res, live)
 	})
+}
+
+// errNeverCheckedIn is the NOT_FOUND of a document that the checkout live is
+// creating. live is nil when that checkout has just ended.
+func (s *Stores) errNeverCheckedIn(id string, live *LiveCheckout) error {
+	message := fmt.Sprintf("document %s was never checked in", id)
+	if live == nil {
+		return fault.CodeNotFound.New(message, "run the command again, since the checkout that was creating it has just ended")
+	}
+	return fault.CodeNotFound.New(message+", and is being created at "+live.Path, s.settings.Vocabulary.checkedOutFix()).
+		WithDetails(live.details()...)
 }
 
 // AttachmentCopy is an attachment copied out of its store.
@@ -182,8 +187,8 @@ func (s *Stores) writeCopy(dest string, data []byte, mode fs.FileMode) error {
 }
 
 // Page is one page of results, as docindex pages them, with the notices of the
-// read. A Next cursor is valid only for the same request over an unchanged
-// index; any other is CURSOR_INVALID.
+// read. Repeat the same request with a Next cursor for the following page. A
+// request that could select other results, or a changed index, is CURSOR_INVALID.
 type Page[T any] struct {
 	docindex.Page[T]
 	// Notices is as in Resolution.
@@ -193,101 +198,13 @@ type Page[T any] struct {
 // Paging selects a page.
 type Paging = docindex.Paging
 
-// ListRequest is a listing of one directory.
-type ListRequest struct {
-	// Dir is an address, store:dir, or store: for the top of the store. Empty
-	// is the top of every registered store of the tool's own kind, where one that
-	// cannot be read is left out with a notice, unless no other is left. A store of
-	// another kind is WRONG_KIND.
-	Dir string
-	// Recursive lists every document below Dir, and no directories.
-	Recursive bool
-	Paging
-}
-
-// Entry is one line of a listing: a directory when Document is nil.
-type Entry struct {
-	Store Store
-	// Dir is the directory's path, or "" for a document.
-	Dir string
-	// Address is the canonical address of the document or directory, or zero
-	// for a path that has none.
-	Address  docaddress.Address
-	Document *Document
-}
-
-// List returns the subdirectories of a directory, then its documents by order
-// key, with ties broken by id. A directory exists when it holds a document at
-// any depth, and any other is NOT_FOUND, so that a mistyped path is not taken
-// for an empty directory. The top of a store always exists, and an empty one
-// lists nothing.
-func (s *Stores) List(ctx context.Context, req ListRequest) (Page[Entry], error) {
-	cover := coverage{pick: s.pick(), rule: kindOwn, apart: true}
-	dir := ""
-	if req.Dir != "" {
-		addr, err := s.parseAddress(req.Dir)
-		if err != nil {
-			return Page[Entry]{}, err
-		}
-		cover, dir = coverage{pick: s.pick(addr.Store()), rule: kindNamed}, addr.Path()
-	}
-	rd := newReading()
-	var page Page[Entry]
-	err := s.withIndex(ctx, rd, cover, func(ses *session) error {
-		if err := ses.answerPartly(); err != nil {
-			return err
-		}
-		found, err := ses.index.List(ctx, docindex.ListQuery{
-			Stores: ses.keys(), Dir: dir, Recursive: req.Recursive, Paging: req.Paging,
-		})
-		if err != nil {
-			return err
-		}
-		if dir != "" && found.Total == 0 {
-			return ses.noDirectory(ctx, ses.covered[0], dir)
-		}
-		page = convert(found, func(e docindex.Entry) Entry {
-			if e.Document != nil {
-				d := ses.document(*e.Document)
-				return Entry{Store: d.Store, Address: d.Address, Document: &d}
-			}
-			st := ses.reg.byKey(e.Store.Key)
-			return Entry{Store: st, Dir: e.Dir, Address: address(st, e.Dir)}
-		})
-		return nil
-	})
-	return paged(page, rd, err)
-}
-
-// noDirectory is the NOT_FOUND of a directory of st that holds no document.
-func (ses *session) noDirectory(ctx context.Context, st Store, dir string) error {
-	docs, err := ses.index.Candidates(ctx, []string{st.Key})
-	if err != nil {
-		return err
-	}
-	vocabulary := ses.stores.settings.Vocabulary
-	label := address(st, dir).String()
-	if slices.ContainsFunc(docs, func(c docindex.Candidate) bool { return c.Address == dir }) {
-		return fault.CodeNotFound.New(label+" is a document, not a directory", vocabulary.readFix(label))
-	}
-	// It starts at dir itself, which another process can have indexed since the listing.
-	nearest := dir
-	for nearest != "" && !slices.ContainsFunc(docs, func(c docindex.Candidate) bool {
-		return strings.HasPrefix(c.Address, nearest+"/")
-	}) {
-		nearest = nearest[:max(strings.LastIndexByte(nearest, '/'), 0)]
-	}
-	return fault.CodeNotFound.New("no document is in "+label,
-		ses.orSync(vocabulary.listFix(address(st, nearest).String()), st))
-}
-
 // SearchRequest is a full-text search.
 type SearchRequest struct {
 	// Terms is plain words, never a query language. A match holds every one.
 	Terms string
 	// Stores limits the search to the stores named, by name or alias. Empty is
-	// every registered store of the tool's own kind, as for ListRequest.Dir. One of
-	// another kind is WRONG_KIND.
+	// every registered store of the tool's own kind, as for an empty
+	// ListRequest.Filter. One of another kind is WRONG_KIND.
 	Stores []string
 	Paging
 }

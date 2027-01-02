@@ -364,7 +364,7 @@ func refusesContent(t *testing.T, kb *Stores, co, config string, fix ...string) 
 		"get by id":  func() error { _, err := kb.Get(ctx, Input{Text: idA}); return err },
 		"meta get":   func() error { _, err := kb.MetaGet(ctx, doc); return err },
 		"attachment": func() error { _, err := kb.GetAttachment(ctx, doc, "x.png"); return err },
-		"list":       func() error { _, err := kb.List(ctx, ListRequest{Dir: "docs:"}); return err },
+		"list":       func() error { _, err := kb.List(ctx, ListRequest{Filter: "docs:"}); return err },
 		"search": func() error {
 			_, err := kb.Search(ctx, SearchRequest{Terms: "plan", Stores: []string{"docs"}})
 			return err
@@ -567,7 +567,7 @@ func TestBrokenStoreLeavesTheOthersReadable(t *testing.T) {
 				wantCode(t, wantLeftOut(t, code+", "+what, notices, docs), code, 78)
 			}
 
-			list, err := kb.List(ctx, ListRequest{Recursive: true})
+			list, err := kb.List(ctx, ListRequest{Tree: true})
 			if err != nil || list.Total != 2 {
 				t.Errorf("%s: List = %+v, %v", code, list, err)
 			}
@@ -603,7 +603,7 @@ func TestBrokenStoreLeavesTheOthersReadable(t *testing.T) {
 			}
 			_, err = kb.AddAliases(ctx, Input{Text: idD}, "rm")
 			wantCode(t, err, code, 78)
-			if page, err := oi.List(ctx, ListRequest{Recursive: true}); code != "KIND_MISMATCH" && (err != nil || page.Total != 1) {
+			if page, err := oi.List(ctx, ListRequest{Tree: true}); code != "KIND_MISMATCH" && (err != nil || page.Total != 2) {
 				t.Errorf("%s: the other tool's list = %+v, %v", code, page, err)
 			}
 

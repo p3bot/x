@@ -529,8 +529,12 @@ func (b *starter) abandon(ctx context.Context, cause error) error {
 }
 
 func (s *Stores) errCheckedOut(message string, live LiveCheckout) *fault.Error {
-	return CodeCheckedOut.New(message, s.settings.Vocabulary.checkedOutFix()).WithDetails(
-		[2]string{"checkout_path", live.Path}, [2]string{"age", duration.Format(live.Age)})
+	return CodeCheckedOut.New(message, s.settings.Vocabulary.checkedOutFix()).WithDetails(live.details()...)
+}
+
+// details is what Vocabulary.checkedOutFix has reported to the user.
+func (l LiveCheckout) details() [][2]string {
+	return [][2]string{{"checkout_path", l.Path}, {"age", duration.Format(l.Age)}}
 }
 
 func (s *Stores) errReadOnlyMachine(st Store) *fault.Error {

@@ -3,6 +3,7 @@ package docstore
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -114,7 +115,7 @@ func (s *Stores) resolveIdentity(ctx context.Context, own gitcli.Identity, store
 type Vocabulary struct {
 	Get    gitlock.Template
 	Search gitlock.Template
-	// List takes a directory, or no label for the top of every store.
+	// List takes a ListRequest.Filter, or no label for the top of every store.
 	List gitlock.Template
 	// Checkouts lists this machine's checkouts, and takes no label.
 	Checkouts   gitlock.Template
@@ -221,8 +222,18 @@ func (v Vocabulary) readFix(label string) string {
 	return command(v.Get, "read "+label, arg(label)) + " to see what it holds"
 }
 
+// listFix lists a directory, whose label ends in "/", or the top of a store.
 func (v Vocabulary) listFix(label string) string {
 	return command(v.List, "list "+label, arg(label)) + " to find the right path"
+}
+
+// anywhereFix looks for text in every name.
+func (v Vocabulary) anywhereFix(text string) string {
+	return command(v.List, fmt.Sprintf("list the names that contain %q", text), arg(text)) + " to look for the name in every store, at any depth"
+}
+
+func (v Vocabulary) contentFix() string {
+	return command(v.Search, "search for the document", choice("<terms>")) + " to find a document by its content"
 }
 
 func (v Vocabulary) storeFix() string {

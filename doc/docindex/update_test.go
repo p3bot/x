@@ -422,12 +422,15 @@ func TestKindDecidesDocumentsAndTitles(t *testing.T) {
 		r := newRepo()
 		head := r.commit("", files)
 		st := Store{Key: alpha.Key, Name: alpha.Name, Kind: tt.kind}
-		page, err := built(t, st, head, r).List(t.Context(), ListQuery{Stores: []string{st.Key}, Recursive: true})
+		page, err := built(t, st, head, r).List(t.Context(), ListQuery{Stores: []string{st.Key}, Tree: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var got []string
 		for _, e := range page.Items {
+			if e.Kind != EntryDocument {
+				continue
+			}
 			got = append(got, e.Document.Name+"|"+e.Document.Title)
 			if e.Store != st || e.Document.Store != st {
 				t.Errorf("%s: store %+v and %+v, want %+v", name, e.Store, e.Document.Store, st)

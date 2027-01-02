@@ -267,9 +267,12 @@ func TestCandidatesAndAttachments(t *testing.T) {
 func entryNames(entries []Entry) []string {
 	var out []string
 	for _, e := range entries {
-		if e.Document == nil {
+		switch e.Kind {
+		case EntryStore:
+			out = append(out, e.Store.Name+":")
+		case EntryDirectory:
 			out = append(out, e.Store.Name+":"+e.Dir+"/")
-		} else {
+		case EntryDocument:
 			out = append(out, e.Store.Name+":"+e.Document.Path)
 		}
 	}
@@ -333,7 +336,7 @@ func TestListPagesSubdirectoriesThenDocumentsInOrder(t *testing.T) {
 		"alpha:d/plain.md", "alpha:d/" + idD + "-d.md",
 	}
 	for limit := range len(want) + 2 {
-		got := pages(t, x, ListQuery{Stores: []string{alpha.Key}, Dir: "d", Paging: Paging{Limit: limit}})
+		got := pages(t, x, ListQuery{Stores: []string{alpha.Key}, Filter: PrefixFilter("d/"), Paging: Paging{Limit: limit}})
 		if !slices.Equal(got, want) {
 			t.Errorf("limit %d: %q, want %q", limit, got, want)
 		}
@@ -363,11 +366,11 @@ func TestListBreaksEmptyOrderKeyTiesByID(t *testing.T) {
 		"alpha:d/" + noRow + "-missing.md",
 	}
 	for _, q := range []ListQuery{
-		{Stores: []string{alpha.Key}, Dir: "d"},
-		{Stores: []string{alpha.Key}, Dir: "d", Recursive: true},
+		{Stores: []string{alpha.Key}, Filter: PrefixFilter("d/")},
+		{Stores: []string{alpha.Key}, Filter: PrefixFilter("d/"), Tree: true},
 	} {
 		if got := pages(t, x, q); !slices.Equal(got, want) {
-			t.Errorf("recursive %v: %q, want %q", q.Recursive, got, want)
+			t.Errorf("tree %v: %q, want %q", q.Tree, got, want)
 		}
 	}
 }
@@ -386,19 +389,68 @@ func TestListStoresInNameOrder(t *testing.T) {
 		t.Errorf("plain = %q, want %q", got, want)
 	}
 
-	recursive := func(store string) []string {
+	tree := func(store string) []string {
 		var out []string
 		for _, p := range []string{
+			"d/a/", "d/a/deep/", "d/a/deep/plain.md", "d/a-z/", "d/a-z/plain.md", "d/b/", "d/b/" + idE + "-e.md",
 			"d/" + idB + "-b.md", "d/" + idC + "-c.md", "d/" + idA + "-a.md", "d/plain.md", "d/" + idD + "-d.md",
-			"d/a/deep/plain.md", "d/a-z/plain.md", "d/b/" + idE + "-e.md",
 		} {
 			out = append(out, store+":"+p)
 		}
 		return out
 	}
-	got = pages(t, x, ListQuery{Stores: stores, Dir: "d", Recursive: true, Paging: Paging{Limit: 3}})
-	if want := append(recursive("aardvark"), recursive("alpha")...); !slices.Equal(got, want) {
-		t.Errorf("recursive = %q, want %q", got, want)
+	got = pages(t, x, ListQuery{Stores: stores, Filter: PrefixFilter("d/"), Tree: true, Paging: Paging{Limit: 3}})
+	if want := append(tree("aardvark"), tree("alpha")...); !slices.Equal(got, want) {
+		t.Errorf("tree = %q, want %q", got, want)
+	}
+}
+
+func TestListMatches(t *testing.T) {
+	t.Parallel()
+	r := newRepo()
+	head := r.commit("", edit{
+		"plans/" + idA + "-rollout.md": "a", "plans/sub/" + idB + "-old-plan.md": "b", "plan/x.md": "x",
+		"deploy/plan/y.md": "y", "100%_a.md": "odd", "Upper/Case.md": "u",
+	})
+	x := built(t, alpha, head, r)
+	empty := newRepo()
+	update(t, x, bravo, empty.commit("", edit{}), empty)
+	stores := []string{alpha.Key, bravo.Key, "unknown"}
+	names := map[string][]string{alpha.Key: {"first"}, "unknown": {"first"}}
+	rollout, old, xmd, ymd := "alpha:plans/"+idA+"-rollout.md", "alpha:plans/sub/"+idB+"-old-plan.md", "alpha:plan/x.md", "alpha:deploy/plan/y.md"
+	for _, tc := range []struct {
+		filter Filter
+		tree   bool
+		want   []string
+	}{
+		{TextFilter("plan"), false, []string{"alpha:deploy/plan/", "alpha:plan/", "alpha:plans/", old}},
+		{TextFilter("plan"), true, []string{"alpha:deploy/plan/", ymd, "alpha:plan/", xmd, "alpha:plans/", "alpha:plans/sub/", old, rollout}},
+		{TextFilter("/plan/"), false, []string{"alpha:deploy/plan/", "alpha:plan/"}},
+		{TextFilter("s/r"), false, []string{rollout}},
+		{TextFilter("/"), false, []string{"alpha:Upper/", "alpha:deploy/", "alpha:deploy/plan/", "alpha:plan/", "alpha:plans/", "alpha:plans/sub/"}},
+		{TextFilter("%"), false, []string{"alpha:100%_a.md"}},
+		{TextFilter("_"), false, []string{"alpha:100%_a.md"}},
+		{TextFilter("UPPER/C"), false, []string{"alpha:Upper/Case.md"}},
+		{TextFilter("upper"), false, []string{"alpha:Upper/Case.md"}},
+		// The one match is opened, and the one directory in it is not.
+		{TextFilter("depl"), false, []string{"alpha:deploy/plan/"}},
+		{TextFilter("depl"), true, []string{"alpha:deploy/plan/", ymd}},
+		{PrefixFilter("deploy/"), false, []string{"alpha:deploy/plan/"}},
+		{PrefixFilter("dep"), false, []string{"alpha:deploy/plan/"}},
+		{PrefixFilter("upper/"), false, []string{"alpha:Upper/Case.md"}},
+		{TextFilter("first"), false, []string{"alpha:Upper/", "alpha:deploy/", "alpha:plan/", "alpha:plans/", "alpha:100%_a.md"}},
+		{TextFilter("bravo"), true, nil},
+		{IDFilter(idA), true, []string{rollout}},
+	} {
+		got := pages(t, x, ListQuery{Stores: stores, Names: names, Filter: tc.filter, Tree: tc.tree, Paging: Paging{Limit: 1}})
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%+v, tree %t = %q, want %q", tc.filter, tc.tree, got, tc.want)
+		}
+	}
+	for _, f := range []Filter{TextFilter("?"), TextFilter("alpha/"), TextFilter(idA), PrefixFilter("x"), PrefixFilter("none/"), IDFilter(""), IDFilter(idC)} {
+		if page, err := x.List(t.Context(), ListQuery{Stores: stores, Names: names, Filter: f}); !errors.Is(err, ErrNoMatch) || len(page.Items) != 0 {
+			t.Errorf("%+v = %+v, %v; want ErrNoMatch", f, page, err)
+		}
 	}
 }
 
@@ -435,22 +487,26 @@ func TestCursorIsBoundToItsQueryAndBuild(t *testing.T) {
 		assertCursorInvalid(t, "altered "+bad, err)
 	}
 
-	listed, err := x.List(ctx, ListQuery{Stores: stores, Dir: "d", Paging: Paging{Limit: 1}})
+	listed, err := x.List(ctx, ListQuery{Stores: stores, Filter: PrefixFilter("d/"), Paging: Paging{Limit: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	listNext := Paging{Cursor: listed.Next}
 	_, err = searchPage(SearchQuery{Stores: stores, Input: "plain", Paging: listNext})
 	assertCursorInvalid(t, "list cursor on search", err)
-	_, err = x.List(ctx, ListQuery{Stores: stores, Dir: "d", Recursive: true, Paging: listNext})
-	assertCursorInvalid(t, "plain cursor on recursive", err)
-	_, err = x.List(ctx, ListQuery{Stores: stores, Dir: "other", Paging: listNext})
+	_, err = x.List(ctx, ListQuery{Stores: stores, Filter: PrefixFilter("d/"), Tree: true, Paging: listNext})
+	assertCursorInvalid(t, "plain cursor on a tree", err)
+	_, err = x.List(ctx, ListQuery{Stores: stores, Filter: PrefixFilter("other/"), Paging: listNext})
 	assertCursorInvalid(t, "other directory", err)
+	_, err = x.List(ctx, ListQuery{Stores: stores, Filter: TextFilter("d/"), Paging: listNext})
+	assertCursorInvalid(t, "the same text in another form", err)
+	_, err = x.List(ctx, ListQuery{Stores: stores, Names: map[string][]string{alpha.Key: {"other"}}, Filter: PrefixFilter("d/"), Paging: listNext})
+	assertCursorInvalid(t, "another name of the store", err)
 
 	update(t, x, alpha, r.commit(head, edit{"new.md": "n"}), r)
 	_, err = searchPage(SearchQuery{Stores: stores, Input: "plain", Paging: next})
 	assertCursorInvalid(t, "search after the index moved", err)
-	_, err = x.List(ctx, ListQuery{Stores: stores, Dir: "d", Paging: listNext})
+	_, err = x.List(ctx, ListQuery{Stores: stores, Filter: PrefixFilter("d/"), Paging: listNext})
 	assertCursorInvalid(t, "list after the index moved", err)
 }
 

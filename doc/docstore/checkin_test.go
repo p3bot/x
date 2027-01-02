@@ -822,7 +822,7 @@ func TestCreate(t *testing.T) {
 		if got := rowOf(t, s, st, co.ID); !maps.Equal(got, want) {
 			t.Errorf("row = %v, want %v", got, want)
 		}
-		page, err := s.List(t.Context(), ListRequest{Dir: "scratch:notes"})
+		page, err := s.List(t.Context(), ListRequest{Filter: "scratch:notes/"})
 		if err != nil || page.Items[0].Address.String() != "scratch:notes/first" || page.Items[1].Address.String() != "scratch:notes/cli-design" {
 			t.Errorf("listing = %+v, %v", page.Items, err)
 		}

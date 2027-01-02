@@ -14,7 +14,7 @@ import (
 // listed names the documents of scratch:notes in order.
 func listed(t *testing.T, s *Stores) []string {
 	t.Helper()
-	page, err := s.List(t.Context(), ListRequest{Dir: "scratch:notes", Paging: Paging{Limit: 50}})
+	page, err := s.List(t.Context(), ListRequest{Filter: "scratch:notes/", Paging: Paging{Limit: 50}})
 	if err != nil {
 		t.Fatal(err)
 	}

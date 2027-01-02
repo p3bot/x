@@ -355,8 +355,8 @@ func TestNamedStoreOfAnotherKindIsRefused(t *testing.T) {
 			wantWrongKind(t, name+" of an address with no document", err, "")
 		}
 		for name, err := range map[string]error{
-			"list":             op(kb.List(ctx, ListRequest{Dir: "tools:bin"})),
-			"list of nothing":  op(kb.List(ctx, ListRequest{Dir: "tools:none"})),
+			"list":             op(kb.List(ctx, ListRequest{Filter: "tools:bin/"})),
+			"list of nothing":  op(kb.List(ctx, ListRequest{Filter: "tools:none/"})),
 			"search":           op(kb.Search(ctx, SearchRequest{Terms: "sync", Stores: []string{"docs", "tools"}})),
 			"id prefix":        op(kb.ResolveIDPrefix(ctx, "tools:bin", idC[:5])),
 			"locks":            op(kb.ListLocks(ctx, "tools")),
@@ -718,7 +718,7 @@ func TestStoreWithNoReadableKind(t *testing.T) {
 			for what, err := range map[string]error{
 				"read":           op(kb.Get(ctx, Input{Text: "tools:bin/sync"})),
 				"read by id":     op(kb.Get(ctx, Input{Text: idC})),
-				"list":           op(kb.List(ctx, ListRequest{Dir: "tools:"})),
+				"list":           op(kb.List(ctx, ListRequest{Filter: "tools:"})),
 				"search":         op(kb.Search(ctx, SearchRequest{Terms: "plan", Stores: []string{"tools"}})),
 				"create":         op(kb.Create(ctx, "tools:x")),
 				"locks":          op(kb.ListLocks(ctx, "tools")),

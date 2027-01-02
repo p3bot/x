@@ -316,8 +316,8 @@ func TestAFailedSyncIsTheNoticeOfEachStoreOfTheRepository(t *testing.T) {
 	b, s, _, _, clock := twins(t)
 	clock.add(DefaultSyncTTL)
 	b.down(true)
-	page, err := s.List(t.Context(), ListRequest{Recursive: true})
-	if err != nil || page.Total != 4 || len(page.Notices) != 2 {
+	page, err := s.List(t.Context(), ListRequest{Tree: true})
+	if err != nil || page.Total != 6 || len(page.Notices) != 2 {
 		t.Fatalf("List = %+v, %v; want a notice for each store", page, err)
 	}
 	for _, n := range page.Notices {
@@ -652,7 +652,7 @@ func TestEachNoticeHasTheAddressThatARepositoryMovedTo(t *testing.T) {
 	b.host.move(team, movedRepo(team))
 	clock.add(DefaultSyncTTL)
 	s.hook(hooks{fetchCommits: func() error { return errors.New("unreachable") }})
-	page, err := s.List(t.Context(), ListRequest{Recursive: true})
+	page, err := s.List(t.Context(), ListRequest{Tree: true})
 	if err != nil || len(page.Notices) != 2 {
 		t.Fatalf("List = %+v, %v; want a notice for each store", page, err)
 	}

@@ -109,7 +109,7 @@ data 4
 b.md
 M 160000 %s scratch/sub.md
 `, head), "fast-import", "--quiet")
-	page, err := s.List(t.Context(), ListRequest{Dir: "scratch:"})
+	page, err := s.List(t.Context(), ListRequest{Filter: "scratch:"})
 	if err != nil || page.Total != 1 || page.Items[0].Address.String() != "scratch:b" {
 		t.Errorf("List = %+v, %v; want only b", page, err)
 	}
@@ -165,7 +165,7 @@ func TestUnusableCommitDates(t *testing.T) {
 			if string(got.Body) != "shared words" || !got.Document.Modified.IsZero() {
 				t.Errorf("Get = %q modified %v, want no modified time", got.Body, got.Document.Modified)
 			}
-			if page, err := s.List(t.Context(), ListRequest{Dir: "scratch:"}); err != nil || page.Total != 1 {
+			if page, err := s.List(t.Context(), ListRequest{Filter: "scratch:"}); err != nil || page.Total != 1 {
 				t.Errorf("List = %+v, %v", page, err)
 			}
 			if page, err := s.Search(t.Context(), SearchRequest{Terms: "shared"}); err != nil || page.Total != 2 {

@@ -1,6 +1,6 @@
 // Package docindex is the document store's read model: one SQLite FTS5 file,
 // partitioned by store, updated from a stream of changes in each store and
-// never running git. It answers search, directory listings, lookups by id,
+// never running git. It answers search, filtered listings, lookups by id,
 // alias, id prefix, and address, and back-links across stores.
 //
 // Every query covers exactly the store keys it is given: a key that is not
@@ -34,6 +34,9 @@ var (
 	// ErrNewerSchema is Open's error for an index written by a newer version of
 	// this package. The file is left as it was.
 	ErrNewerSchema = errors.New("index schema is newer than this binary")
+	// ErrNoMatch is List's error when its filter matches nothing. A filter that
+	// matches only a store that holds no document is an empty listing instead.
+	ErrNoMatch = errors.New("nothing matches the filter")
 	// ErrFilesystem is the error for an index on a network or FUSE filesystem,
 	// which Open refuses.
 	ErrFilesystem = errors.New("index is not on a local filesystem")

@@ -63,12 +63,15 @@ func planWithAttachments(t *testing.T) map[string]string {
 	}
 }
 
+// listAll lists every document, with no entry for their directories.
 func listAll(t *testing.T, s *Stores) Page[Entry] {
 	t.Helper()
-	page, err := s.List(t.Context(), ListRequest{Recursive: true})
+	page, err := s.List(t.Context(), ListRequest{Tree: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	page.Items = slices.DeleteFunc(page.Items, func(e Entry) bool { return e.Kind != EntryDocument })
+	page.Total = len(page.Items)
 	return page
 }
 

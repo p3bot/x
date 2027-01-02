@@ -29,6 +29,10 @@
 // that kind alone: a document of another is refused as WRONG_KIND, never as not
 // found. Links between documents cross kinds, as does the management of stores.
 //
+// A listing takes one filter: part of a path at one level of a named store, the id
+// of a document, or text to find in the names of every store, directory, and
+// document. One that matches nothing is NOT_FOUND, never an empty result.
+//
 // A checkout is one edit session: a copy of a document and its attachments
 // under the agent root, with a record of the commit it was made from and, under
 // an exclusive policy, of its lock. Checkin writes it back in one commit and
